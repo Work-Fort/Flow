@@ -5,7 +5,7 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { PriorityLabel } from './priority-label';
 import { StepState } from './step-state';
-import { toneColor } from '../lib/step-tone';
+import { stepTone, toneColor } from '../lib/step-tone';
 import { AssigneePicker } from './assignee-picker';
 import { GateSubject, hasGateSubject } from './gate-subject';
 import { Markdown } from './markdown';
@@ -190,7 +190,7 @@ export function ActionDrawer(props: Props) {
       <void-drawer-title>{title()}</void-drawer-title>
       <void-drawer-description>
         <span data-void-type="caption">
-          <ItemID id={props.itemId ?? ''} />
+          <Show when={props.itemId}><ItemID id={props.itemId!} /></Show>
           <Show when={entry()?.projectName || entry()?.projectId}>{` · ${entry()!.projectName || entry()!.projectId}`}</Show>
           <Show when={instance()?.name || entry()?.instanceName}>{` · ${instance()?.name || entry()!.instanceName}`}</Show>
         </span>
@@ -225,11 +225,11 @@ export function ActionDrawer(props: Props) {
                 <dl>
                   <div>
                     <dt>Due</dt>
-                    <dd data-field="due_at">{due() ? formatDateTime(due()) : '—'}</dd>
+                    <dd data-field="due_at">{due() ? formatDateTime(due()) : 'No due date'}</dd>
                   </div>
                   <div>
                     <dt>Requester</dt>
-                    <dd data-field="requester">{requester() ? assigneeLabel(props.directory?.principals, requester()) : '—'}</dd>
+                    <dd data-field="requester">{requester() ? assigneeLabel(props.directory?.principals, requester()) : 'None'}</dd>
                   </div>
                   <div>
                     <dt>Updated</dt>
@@ -237,7 +237,7 @@ export function ActionDrawer(props: Props) {
                   </div>
                   <div>
                     <dt>Workflow</dt>
-                    <dd>{instance()?.name || entry()?.instanceName || current()?.instance_id || '—'}</dd>
+                    <dd>{instance()?.name || entry()?.instanceName || current()?.instance_id || 'None'}</dd>
                   </div>
                 </dl>
               </void-description-list>
@@ -306,7 +306,7 @@ export function ActionDrawer(props: Props) {
                         {([k, v]) => (
                           <div>
                             <dt>{k}</dt>
-                            <dd>{formatFieldValue(v)}</dd>
+                            <dd>{formatFieldValue(v) || 'None'}</dd>
                           </div>
                         )}
                       </For>
@@ -320,6 +320,7 @@ export function ActionDrawer(props: Props) {
                 version={`${current()!.updated_at}|${current()!.current_step_id}`}
                 directory={props.directory}
                 stepName={(id) => (template() ? stepName(template(), id) : id)}
+                stepColor={(id) => toneColor(stepTone(template(), id))}
                 compact
               />
 

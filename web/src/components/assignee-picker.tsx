@@ -85,7 +85,7 @@ export function AssigneePicker(props: PickerProps) {
         name={props.name ?? 'assigned_agent_id'}
         size={props.size}
         allow-custom
-        placeholder={props.placeholder ?? 'Unassigned — search people and agents'}
+        placeholder={props.placeholder ?? 'Unassigned. Search people and agents'}
         value={props.value}
         disabled={props.disabled}
         data-assignee-picker=""

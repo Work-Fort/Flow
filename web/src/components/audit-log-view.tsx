@@ -26,7 +26,7 @@ export function AuditLogView(props: Props) {
   return (
     <>
       <void-page-head>
-        <h1>Audit Log{props.project ? ` — ${props.project.name}` : ''}</h1>
+        <h1>Audit Log{props.project ? `: ${props.project.name}` : ''}</h1>
         <void-actions>
           <void-button variant="outline" size="sm" data-action="refresh" onClick={() => refetch()}>Refresh</void-button>
         </void-actions>

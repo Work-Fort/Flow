@@ -7,7 +7,7 @@ import { ActionDrawer } from './action-drawer';
 import { AssigneeFilter, usePrincipals } from './assignee-picker';
 import { flowAPI } from '../client';
 import type { QueueFilters } from '../lib/deeplink';
-import { formatDateTime, formatShortDateTime } from '../lib/datetime';
+import { formatDateTime, formatShortDate, formatShortDateTime } from '../lib/datetime';
 import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
 import { parseTags } from '../lib/tags';
@@ -31,6 +31,7 @@ import {
 } from '../lib/queue-filters';
 import { createResource } from '../lib/resource';
 import { toneColor } from '../lib/step-tone';
+import { VISUALLY_HIDDEN } from '../lib/visually-hidden';
 import type { Instance } from '../stores/instances';
 import { assigneeLabel } from '../stores/principals';
 import type { Project } from '../stores/projects';
@@ -354,7 +355,7 @@ export function ActionQueue(props: Props) {
                         </td>
                         <td>
                           <void-row-text>
-                            <span>{entry.projectName || entry.projectId || '—'}</span>
+                            <span>{entry.projectName || entry.projectId}</span>
                             <span data-void-type="caption">{entry.instanceName}</span>
                           </void-row-text>
                         </td>
@@ -371,8 +372,15 @@ export function ActionQueue(props: Props) {
                         <td>
                           <PriorityLabel priority={entry.priority} />
                         </td>
-                        <td style={{ 'white-space': 'nowrap' }} title={entry.dueAt ? formatDateTime(entry.dueAt) : undefined}>
-                          {entry.dueAt ? formatShortDateTime(entry.dueAt) : '—'}
+                        <td style={{ 'white-space': 'nowrap' }} data-due="">
+                          <Show when={entry.dueAt} fallback={<span style={VISUALLY_HIDDEN}>No due date</span>}>
+                            <void-tooltip>
+                              <void-tooltip-trigger>
+                                <time datetime={entry.dueAt} tabindex={0}>{formatShortDate(entry.dueAt)}</time>
+                              </void-tooltip-trigger>
+                              <void-tooltip-content>{formatDateTime(entry.dueAt)}</void-tooltip-content>
+                            </void-tooltip>
+                          </Show>
                         </td>
                         <td style={{ 'white-space': 'nowrap' }} title={formatDateTime(timestampISO(entry.updatedAt))}>{formatShortDateTime(timestampISO(entry.updatedAt))}</td>
                         <td>
@@ -405,7 +413,7 @@ export function ActionQueue(props: Props) {
         <Show when={total() > 0}>
           <void-actions>
             <span data-void-type="caption" data-total="">
-              {offset() + 1}–{Math.min(offset() + items().length, total())} of {total()}
+              {offset() + 1} to {Math.min(offset() + items().length, total())} of {total()}
             </span>
             <Show when={pages() > 1}>
               <void-pagination

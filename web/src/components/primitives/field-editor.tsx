@@ -217,7 +217,7 @@ function FieldControl(props: FieldControlProps) {
               disabled={props.disabled}
               onChange={(e: Event) => props.onValue((e.target as HTMLSelectElement).value)}
             >
-              <option value="">—</option>
+              <option value="">Not set</option>
               <For each={props.hint?.options ?? []}>{(o) => <option value={o}>{o}</option>}</For>
             </select>
           </void-select>

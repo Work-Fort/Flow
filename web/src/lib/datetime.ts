@@ -48,6 +48,26 @@ export function formatDateTime(iso: string | null | undefined, opts: FormatOptio
   return new Intl.DateTimeFormat(opts.locale, fmt).format(d);
 }
 
+/** Whether two dates fall in different years in the zone shown. */
+function otherYear(a: Date, b: Date, timeZone?: string): boolean {
+  const year = (x: Date) => new Intl.DateTimeFormat('en', { year: 'numeric', timeZone }).format(x);
+  return year(a) !== year(b);
+}
+
+/**
+ * Formats an ISO 8601 timestamp as its day only, plus the year when it is not
+ * the current one. Returns the input unchanged when it does not parse.
+ */
+export function formatShortDate(iso: string | null | undefined, opts: FormatOptions & { now?: Date } = {}): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const fmt: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
+  if (opts.timeZone) fmt.timeZone = opts.timeZone;
+  if (otherYear(d, opts.now ?? new Date(), opts.timeZone)) fmt.year = 'numeric';
+  return new Intl.DateTimeFormat(opts.locale, fmt).format(d);
+}
+
 /**
  * Formats an ISO 8601 timestamp compactly for dense tables: month, day and
  * time, plus the year when it is not the current one, without the zone.
@@ -60,8 +80,7 @@ export function formatShortDateTime(iso: string | null | undefined, opts: Format
   const hourCycle = opts.hourCycle ?? hourCyclePreference();
   const fmt: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
   if (opts.timeZone) fmt.timeZone = opts.timeZone;
-  const year = (x: Date) => new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: opts.timeZone }).format(x);
-  if (year(d) !== year(opts.now ?? new Date())) fmt.year = 'numeric';
+  if (otherYear(d, opts.now ?? new Date(), opts.timeZone)) fmt.year = 'numeric';
   if (hourCycle) fmt.hourCycle = hourCycle;
   return new Intl.DateTimeFormat(opts.locale, fmt).format(d);
 }

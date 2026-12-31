@@ -8,7 +8,7 @@ import { StepState } from './step-state';
 import type { JSX } from '@solidjs/web';
 import { DataTable, type DataTableColumn } from './primitives/data-table';
 import { ItemLink } from './primitives/item-link';
-import { LaneBoard } from './primitives/lane-board';
+import { CARD_HEADER, LaneBoard } from './primitives/lane-board';
 import { StackedSections, type StackedSection } from './primitives/stacked-sections';
 import { TagList } from './tag-list';
 import {
@@ -108,7 +108,7 @@ export function MilestoneItems(props: MilestoneItemsProps) {
   function card(item: WorkItem, showStep: boolean) {
     return (
       <void-card padding="sm" data-item={item.id} style={{ '--void-card-header-rule': 'none' }}>
-        <void-card-header>
+        <void-card-header style={CARD_HEADER}>
           <void-card-title>{link(item)}</void-card-title>
         </void-card-header>
         <void-card-body>

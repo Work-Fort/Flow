@@ -17,7 +17,7 @@ export function AgentPoolView() {
   const { agents } = createAgentsStore(filter);
 
   function leaseCountdown(expiresAt: string | null | undefined): string {
-    if (!expiresAt) return '—';
+    if (!expiresAt) return 'no lease';
     const diff = new Date(expiresAt).getTime() - Date.now();
     if (diff <= 0) return 'expired';
     const s = Math.floor(diff / 1000);

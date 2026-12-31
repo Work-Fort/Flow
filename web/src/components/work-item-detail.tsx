@@ -35,6 +35,7 @@ import { formatDateTime } from '../lib/datetime';
 import { ScheduledWakes } from './scheduled-wakes';
 import { SharkfinButton, WorkItemActivity } from './work-item-activity';
 import { eventValue, listen } from '../lib/events';
+import { stepTone, toneColor } from '../lib/step-tone';
 import { parseTags } from '../lib/tags';
 import { TagList } from './tag-list';
 import { createResource } from '../lib/resource';
@@ -974,6 +975,7 @@ export function WorkItemDetail(props: Props) {
                 version={`${item()!.updated_at}|${item()!.current_step_id}`}
                 directory={principals()}
                 stepName={sName}
+                stepColor={(id) => toneColor(stepTone(template(), id))}
                 readOnly={!canComment()}
                 keepFiles={!canWrite()}
               />

@@ -4,12 +4,13 @@
 import { createSignal, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 
-/** A long lane scrolls its own cards once the board is this tall. */
+/** Height of a filling board, and the most any board grows to: a long lane
+ *  scrolls its own cards beyond it. */
 const BOARD_HEIGHT = 'max(24rem, 75dvh)';
 
-/** Width of the fade at an edge with more lanes behind it; wider than the gap
- *  between lanes, so the cut always shows. */
-const FADE = '2.5rem';
+/** Width of the fade at an edge with more lanes behind it; short, so the start
+ *  of the next lane stays readable. */
+const FADE = '0.5rem';
 
 /** Fades the edges of a board that has lanes scrolled out of view there. */
 function edgeFade(edges: { start: boolean; end: boolean }): string | undefined {
@@ -18,6 +19,10 @@ function edgeFade(edges: { start: boolean; end: boolean }): string | undefined {
   const to = edges.end ? `#000 calc(100% - ${FADE}), transparent` : '#000';
   return `linear-gradient(to right, ${from}, ${to})`;
 }
+
+/** Header of a card on the board. Its title starts at the top: centred, as the
+ *  theme has it, a title of two lines would start higher than one of one. */
+export const CARD_HEADER = { 'min-height': '0', 'align-content': 'start', 'padding-block-start': 'var(--void-space-3)' };
 
 /** Cards a lane draws at first, and adds at a time: a lane may hold thousands. */
 const LANE_PAGE = 50;
@@ -38,6 +43,9 @@ export interface LaneBoardProps<T> {
   card: (item: T) => JSX.Element;
   /** Shown in a lane without cards. */
   emptyText?: string;
+  /** The main thing on a page: takes its full height even with few cards, and
+   *  runs through the page's gutter, so the fade is over that and not a lane. */
+  fill?: boolean;
   /** Heading level of the lanes; default 2. */
   level?: 2 | 4;
 }
@@ -75,22 +83,36 @@ export function LaneBoard<T>(props: LaneBoardProps<T>) {
       tabindex={isEmpty() ? 0 : undefined}
       style={{
         '--void-board-height': BOARD_HEIGHT,
+        'block-size': props.fill ? BOARD_HEIGHT : undefined,
+        'margin-inline-end': props.fill ? 'calc(var(--void-gutter) * -1)' : undefined,
+        'padding-inline-end': props.fill ? 'var(--void-gutter)' : undefined,
         '--void-board-column-width': '16rem',
         '--void-board-column-gap': 'var(--void-gap-tight)',
-        '--void-board-gap': 'var(--void-gap-inside)',
+        // On each side of the line between two lanes.
+        '--void-board-gap': '16px',
+        '--void-board-column-head-rule': 'none',
         'mask-image': edgeFade(edges()),
         // The lane the board snaps to rests clear of the fade.
         'scroll-padding-inline': FADE,
       }}
     >
-      <For each={props.lanes} keyed={(l) => l.id}>{(l) => lane(l)}</For>
+      <For each={props.lanes} keyed={(l) => l.id}>
+        {(l, i) => (
+          <>
+            <Show when={i() > 0}>
+              <div aria-hidden="true" data-lane-separator="" style={{ flex: 'none', 'inline-size': '1px', background: 'var(--void-color-border)' }} />
+            </Show>
+            {lane(l)}
+          </>
+        )}
+      </For>
     </void-board>
   );
 
   function lane(l: () => BoardLane) {
     const items = () => props.itemsOf(l().id);
     return (
-      <void-board-column ref={(el: HTMLElement) => observer?.observe(el)} data-lane={l().id} style={{ 'flex-basis': items().length === 0 || isCollapsed(l()) ? 'auto' : undefined }}>
+      <void-board-column ref={(el: HTMLElement) => observer?.observe(el)} data-lane={l().id}>
         <void-board-column-head>
           <Show when={props.level === 4} fallback={<h2>{l().label}</h2>}>
             <h4>{l().label}</h4>

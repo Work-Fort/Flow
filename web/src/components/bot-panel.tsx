@@ -88,8 +88,8 @@ export function BotPanel(props: Props) {
           >
             <void-description-list justify="start">
               <dl>
-                <div><dt>Key ID</dt><dd>{bot()!.api_key_id ?? '—'}</dd></div>
-                <div><dt>Roles</dt><dd>{(bot()!.hive_role_assignments ?? []).join(', ') || '—'}</dd></div>
+                <div><dt>Key ID</dt><dd>{bot()!.api_key_id ?? 'None'}</dd></div>
+                <div><dt>Roles</dt><dd>{(bot()!.hive_role_assignments ?? []).join(', ') || 'None'}</dd></div>
               </dl>
             </void-description-list>
             <void-actions>
