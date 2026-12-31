@@ -196,7 +196,7 @@ func oneStdin(c *cobra.Command, flags ...string) error {
 
 // addProtectedFlag registers --protected on cmd.
 func addProtectedFlag(cmd *cobra.Command, protected *bool) {
-	cmd.Flags().BoolVar(protected, "protected", false, "Let only policy:super_admin change it (setting or clearing this needs that too)")
+	cmd.Flags().BoolVar(protected, "protected", false, "Let only policy:operate change it (setting or clearing this needs that too)")
 }
 
 func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {

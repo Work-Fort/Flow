@@ -62,11 +62,11 @@ flow items attach <item-id> ./shot.png  # attach a file to the item
 flow items attachments <item-id>       # the item's attachments and their IDs
 flow items attachment get <item-id> <att-id>  # download one under its own filename (never over an existing file); -o <path> picks the file or directory, -o - prints it
 flow policy show                       # policy:read
-flow policy groups add-member <group> <principal>   # policy:operate; groups with an admin or a privileged permission need policy:super_admin
+flow policy groups add-member <group> <principal>   # policy:operate; a group of super admins needs policy:super_admin
 flow policy rules list
 flow policy eval work_item:read --username <name> --project <id-or-name>  # same answer as a real request; unknown project = error
 flow policy check permissions.hujson tests.hujson  # offline
-flow policy import permissions.hujson  # policy:super_admin; prints "warnings" for rules with an unknown project ID
+flow policy import permissions.hujson  # policy:operate (policy:super_admin if it changes who is a super admin); prints "warnings" for rules with an unknown project ID
 ```
 
 A rule's `instances` (`--instance <id-or-key>`, repeatable) limits it to those instances: only `instance:read`, `work_item:read`, `work_item:create`, `work_item:write` (here the same as `work_item:create`), `ceremony:link`, `peer:intake` and `work_item:transition` (move, approve, assign, edit) can be given. In a rule without `instances`, `work_item:write` includes `work_item:transition`. `work_item:create` only creates items (in the first step) and comments on them, in every rule.
@@ -111,7 +111,7 @@ flow instances update <instance> --rules-file rules.json   # replaces all rules;
 flow instances get <instance> --json                       # shows the current rules
 flow instances update <instance> --lead <hive-agent-id>    # agent to wake for its gates and reviews
 flow instances update <instance> --max-wip 1               # at most 1 item past the first step and not done; 0 removes the limit
-flow instances update <instance> --protected               # only policy:super_admin may change it from then on, and set or clear this; also on templates
+flow instances update <instance> --protected               # only policy:operate may change it from then on, and set or clear this; also on templates
 flow instances update <instance> --team <team-id> --project <project>   # moves the board with its items; --project '' clears the project
 ```
 
@@ -281,4 +281,4 @@ flow config apply -f flow.yaml [-f dir/ ...] [--yes] [--allow-deletes] [--allow-
 - Exit status: 0, or 1 on errors. With `--detailed-exitcode`: 0 no changes, 2 changes.
 - A fresh export plans to no changes.
 - `apply`: prints the plan, asks for `yes` (or `--yes`/`--auto-approve`; `--json` needs `--yes`), then applies in dependency order and stops at the first error. Refused before any write: deletes without `--allow-deletes` (or `--allow-destructive`), removals of sub-objects without `--allow-destructive`, removing a step that holds work items or deleting an instance with items (never), changing an instance's template, project or team. Exit 0 on success, 1 on errors or refusal.
-- Needs `policy:operate` (the policy itself needs `policy:super_admin`; `--skip-policy` leaves it alone). Applied objects, and declared ones that already match, are marked as deployed from config files: hand edits of them (REST, UI, CLI) then need `policy:operate` or `policy:super_admin`, and show as drift in the next `plan`; adopt the edit in the files or `apply` again to undo it. No `managed` flag in the files.
+- Needs `policy:operate` (changing who is a super admin in the policy needs `policy:super_admin`; `--skip-policy` leaves it alone). Applied objects, and declared ones that already match, are marked as deployed from config files: hand edits of them (REST, UI, CLI) then need `policy:operate`, and show as drift in the next `plan`; adopt the edit in the files or `apply` again to undo it. No `managed` flag in the files.

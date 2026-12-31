@@ -64,7 +64,7 @@ func registerRuntimeSettingsTools(s *server.MCPServer, deps MCPDeps) {
 
 	s.AddTool(
 		mcp.NewTool("get_nexus_origins",
-			mcp.WithDescription("Read which Nexus servers may get which of Flow's credentials and for what, and what is blocked because an approval is missing. Needs settings:read or policy:super_admin."),
+			mcp.WithDescription("Read which Nexus servers may get which of Flow's credentials and for what, and what is blocked because an approval is missing. Needs settings:read or policy:operate."),
 		),
 		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if deps.RuntimeSettings == nil {
@@ -77,7 +77,7 @@ func registerRuntimeSettingsTools(s *server.MCPServer, deps MCPDeps) {
 	const approvals = `Each is {"url": "https://host:port", "credential": "NEXUS_CREDENTIAL_...", "purpose": "NEXUS_PURPOSE_..."}`
 	s.AddTool(
 		mcp.NewTool("update_nexus_origins",
-			mcp.WithDescription("Approve Nexus servers for a credential and a purpose, or take approvals back. Without an approval Flow sends a server nothing, also for active runs and jobs, which then wait. Needs policy:super_admin."),
+			mcp.WithDescription("Approve Nexus servers for a credential and a purpose, or take approvals back. Without an approval Flow sends a server nothing, also for active runs and jobs, which then wait. Needs policy:operate."),
 			mcp.WithString("expected_revision", mcp.Required(), mcp.Description("revision from get_nexus_origins")),
 			mcp.WithArray("add", mcp.Description("Approvals to add. "+approvals), mcp.Items(map[string]any{"type": "object"})),
 			mcp.WithArray("remove", mcp.Description("Approvals to take back. "+approvals), mcp.Items(map[string]any{"type": "object"})),

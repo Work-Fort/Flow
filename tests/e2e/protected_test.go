@@ -3,6 +3,7 @@ package e2e_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ const protectedPolicy = `{
 		{"id": "r-write", "project": "*", "principals": ["dev", "ops"], "capabilities": ["project:read", "project:write", "template:read", "template:write",
 			"instance:read", "instance:write", "work_item:read", "work_item:write"]},
 		{"id": "r-ops", "project": "*", "principals": ["ops"], "capabilities": ["policy:operate", "bot:manage"]},
+		{"id": "r-mint", "project": "*", "principals": ["minter"], "capabilities": ["bot:manage"]},
 		{"id": "r-merge", "project": "*", "principals": ["group:onlookers"], "capabilities": ["forge:merge"]},
 		{"id": "r-team", "project": "*", "principals": ["group:team"], "capabilities": ["agent:read"]},
 		{"id": "r-all", "project": "*", "principals": ["*"], "capabilities": ["vocabulary:read"]}
@@ -39,7 +41,8 @@ func protectedEnv(t *testing.T, opts ...harness.EnvOption) func(name string) *ha
 	return as
 }
 
-// Only policy:super_admin changes a protected template or instance, or the mark.
+// Only an admin (policy:operate) changes a protected template or instance, or the
+// mark.
 func TestProtectedTemplateAndInstance(t *testing.T) {
 	as := protectedEnv(t)
 	boss, dev, ops := as("boss"), as("dev"), as("ops")
@@ -65,7 +68,7 @@ func TestProtectedTemplateAndInstance(t *testing.T) {
 
 	mark, clear := map[string]any{"protected": true}, map[string]any{"protected": false}
 	for _, path := range []string{tplPath, instPath} {
-		// Unprotected objects change as before; the mark is for super admins.
+		// Unprotected objects change as before; the mark is for admins.
 		expect(t, dev, http.StatusOK, "PATCH", path, map[string]any{"name": "sudo2"}, nil)
 		expect(t, dev, http.StatusOK, "PATCH", path, clear, nil)
 		for _, c := range []*harness.Client{dev, ops} {
@@ -77,10 +80,12 @@ func TestProtectedTemplateAndInstance(t *testing.T) {
 			t.Fatalf("%s is not marked", path)
 		}
 	}
-	expect(t, ops, http.StatusForbidden, "POST", "/v1/templates", map[string]any{"name": "x", "protected": true}, nil)
-	expect(t, ops, http.StatusForbidden, "POST", "/v1/instances", map[string]any{"template_id": tpl.ID, "team_id": "tm", "name": "x", "protected": true}, nil)
+	expect(t, dev, http.StatusForbidden, "POST", "/v1/templates", map[string]any{"name": "x", "protected": true}, nil)
+	expect(t, dev, http.StatusForbidden, "POST", "/v1/instances", map[string]any{"template_id": tpl.ID, "team_id": "tm", "name": "x", "protected": true}, nil)
+	expect(t, ops, http.StatusCreated, "POST", "/v1/templates", map[string]any{"name": "x", "protected": true}, nil)
+	expect(t, ops, http.StatusCreated, "POST", "/v1/instances", map[string]any{"template_id": tpl.ID, "team_id": "tm", "name": "x", "protected": true}, nil)
 
-	for _, c := range []*harness.Client{dev, ops} {
+	for _, c := range []*harness.Client{dev} {
 		for _, path := range []string{tplPath, instPath} {
 			for _, body := range []map[string]any{clear, mark, {"name": "x"}, {"ui_config": map[string]any{"a": 1}}, {"protected": false, "name": "x"}} {
 				expect(t, c, http.StatusForbidden, "PATCH", path, body, nil)
@@ -93,13 +98,6 @@ func TestProtectedTemplateAndInstance(t *testing.T) {
 		// Deleting the project would take the instance out of it.
 		expect(t, c, http.StatusForbidden, "DELETE", "/v1/projects/"+prj.ID, nil, nil)
 	}
-	// Neither does config apply, which ops may otherwise use.
-	for _, path := range []string{tplPath, instPath} {
-		st, raw, err := ops.DoWithHeaders("PATCH", path, map[string]string{"X-Flow-Config-Apply": "true"}, map[string]any{"name": "x"}, nil)
-		if err != nil || st != http.StatusForbidden || !strings.Contains(string(raw), "is protected") {
-			t.Errorf("config apply of %s = %d %s %v", path, st, raw, err)
-		}
-	}
 	for _, path := range []string{tplPath, instPath} {
 		inst.Protected, inst.Name = false, ""
 		expect(t, dev, http.StatusOK, "GET", path, nil, &inst)
@@ -110,66 +108,75 @@ func TestProtectedTemplateAndInstance(t *testing.T) {
 	// Work goes on.
 	expect(t, dev, http.StatusCreated, "POST", instPath+"/items", map[string]any{"title": "item"}, nil)
 
-	// A super admin changes them, which keeps the mark, and clears it.
+	// An admin changes them, also with config apply, which keeps the mark, and
+	// clears it. So does a super admin.
 	for _, path := range []string{tplPath, instPath} {
+		st, raw, err := ops.DoWithHeaders("PATCH", path, map[string]string{"X-Flow-Config-Apply": "true"}, map[string]any{"name": "sudo2"}, nil)
+		if err != nil || st != http.StatusOK {
+			t.Errorf("config apply of %s = %d %s %v", path, st, raw, err)
+		}
 		inst.Protected = false
-		expect(t, boss, http.StatusOK, "PATCH", path, map[string]any{"name": "sudo3"}, &inst)
+		expect(t, ops, http.StatusOK, "PATCH", path, map[string]any{"name": "sudo3"}, &inst)
 		if !inst.Protected {
 			t.Errorf("a change of %s cleared the mark", path)
 		}
+		expect(t, ops, http.StatusOK, "PATCH", path, clear, nil)
+		expect(t, boss, http.StatusOK, "PATCH", path, mark, nil)
 		expect(t, boss, http.StatusOK, "PATCH", path, clear, nil)
-		expect(t, dev, http.StatusOK, "PATCH", path, map[string]any{"name": "sudo4"}, nil)
 	}
 }
 
-// The older routes refuse a delegated admin what the shared ones do.
-func TestDelegatedAdmin_DirectRoutes(t *testing.T) {
+// On the older routes too, an admin grants and revokes everything but being a
+// super admin.
+func TestAdmin_DirectRoutes(t *testing.T) {
 	ops := protectedEnv(t)("ops")
-	rule := func(principal, capability string) map[string]any {
-		return map[string]any{"project": "alpha", "principals": []string{principal}, "capabilities": []string{capability}}
+	n := 0
+	rule := func(project, principal, capability string) map[string]any {
+		n++
+		return map[string]any{"id": fmt.Sprintf("r-%d", n), "project": project, "principals": []string{principal}, "capabilities": []string{capability}}
 	}
-	for _, capability := range []string{
-		"*", "policy:super_admin", "policy:operate", "policy:read", "provider:manage", "agent_control:delegate", "audit:read", "worker_trace:read", "usage:read",
-		"bot:manage", "forge:merge", "webhook:receive:sharkfin", "webhook:receive:combine", "schedule:write", "agent:schedule", "agent:wake", "runtime:agents:write",
-	} {
-		expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/rules", rule("eve", capability), nil)
-		expect(t, ops, http.StatusForbidden, "PATCH", "/v1/policy/rules/r-team", map[string]any{"capabilities": []string{capability}}, nil)
-	}
-	for _, capability := range []string{"agent_control:delegate_hold", "agent_control:delegate_release"} { // only for one project by ID, or one agent
-		for _, target := range []string{"prj_1", "agent:agt-1"} {
-			r := rule("eve", capability)
-			r["project"] = target
-			expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/rules", r, nil)
-		}
-	}
-	for _, capability := range []string{"provisioning:delegate_create", "provisioning:delegate_cleanup"} { // only for one team by ID
-		r := rule("eve", capability)
-		r["project"] = "team:tm_1"
+	// Refused: whatever makes somebody a super admin, or changes who is one.
+	for _, r := range []map[string]any{rule("*", "eve", "*"), rule("*", "ops", "policy:super_admin"), rule("alpha", "eve", "policy:super_admin"), rule("*", "team:flow", "*")} {
 		expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/rules", r, nil)
+		expect(t, ops, http.StatusForbidden, "PATCH", "/v1/policy/rules/r-team", map[string]any{"project": r["project"], "capabilities": r["capabilities"]}, nil)
 	}
-	for _, principal := range []string{"boss", "bo*", "group:admin", "*", "team:flow", "ops", "id-ops", "id-*", "kazw"} {
-		expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/rules", rule(principal, "project:read"), nil)
-		expect(t, ops, http.StatusForbidden, "PATCH", "/v1/policy/rules/r-team", map[string]any{"principals": []string{principal}}, nil)
+	for _, change := range []map[string]any{{"description": "x"}, {"principals": []string{"group:admin", "ops"}}, {"capabilities": []string{"policy:operate"}}} {
+		expect(t, ops, http.StatusForbidden, "PATCH", "/v1/policy/rules/r-admin", change, nil)
 	}
-	for _, id := range []string{"r-admin", "r-write", "r-ops", "r-merge", "r-all"} {
-		expect(t, ops, http.StatusForbidden, "PATCH", "/v1/policy/rules/"+id, map[string]any{"description": "x"}, nil)
-		expect(t, ops, http.StatusForbidden, "DELETE", "/v1/policy/rules/"+id, nil, nil)
-	}
-	for group, principal := range map[string]string{"admin": "eve", "onlookers": "eve", "team": "boss", "new": "id-ops"} {
-		expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/groups/"+group+"/members", map[string]any{"principals": []string{principal}}, nil)
-	}
-	expect(t, ops, http.StatusForbidden, "DELETE", "/v1/policy/groups/onlookers/members/olga", nil, nil)
+	expect(t, ops, http.StatusForbidden, "DELETE", "/v1/policy/rules/r-admin", nil, nil)
+	expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/groups/admin/members", map[string]any{"principals": []string{"ops"}}, nil)
+	expect(t, ops, http.StatusForbidden, "DELETE", "/v1/policy/groups/admin/members/boss", nil, nil)
 
-	// Ordinary onboarding still works.
-	expect(t, ops, http.StatusOK, "POST", "/v1/policy/groups/team/members", map[string]any{"principals": []string{"eve"}}, nil)
-	expect(t, ops, http.StatusCreated, "POST", "/v1/policy/rules", rule("eve", "work_item:write"), nil)
-	expect(t, ops, http.StatusOK, "PATCH", "/v1/policy/rules/r-team", map[string]any{"capabilities": []string{"agent:read", "project:read"}}, nil)
+	// Every other capability, for anyone.
+	for _, r := range []map[string]any{
+		rule("*", "eve", "policy:operate"), rule("*", "eve", "policy:read"), rule("*", "eve", "provider:manage"), rule("*", "eve", "audit:read"),
+		rule("*", "eve", "worker_trace:read"), rule("*", "eve", "usage:read"), rule("*", "eve", "bot:manage"), rule("*", "eve", "forge:merge"),
+		rule("*", "eve", "webhook:receive:sharkfin"), rule("*", "eve", "webhook:receive:combine"), rule("*", "eve", "schedule:write"), rule("*", "eve", "agent:schedule"),
+		rule("*", "eve", "agent:wake"), rule("*", "eve", "runtime:agents:write"), rule("*", "eve", "settings:read"), rule("*", "eve", "settings:write"),
+		rule("*", "eve", "worker_lease:read"), rule("*", "eve", "ceremony:request"), rule("*", "eve", "peer:intake"),
+		rule("agent:agt-1", "eve", "agent_control:delegate_hold"), rule("agent:agt-1", "eve", "agent_control:delegate_release"),
+		rule("team:tm_1", "eve", "provisioning:delegate_create"), rule("team:tm_1", "eve", "provisioning:delegate_cleanup"),
+		rule("alpha", "eve", "*"), rule("alpha", "boss", "project:read"), rule("alpha", "bo*", "project:read"), rule("alpha", "group:admin", "project:read"),
+		rule("alpha", "*", "bot:manage"), rule("alpha", "team:flow", "bot:manage"), rule("alpha", "ops", "project:read"), rule("alpha", "kazw", "project:read"),
+	} {
+		expect(t, ops, http.StatusCreated, "POST", "/v1/policy/rules", r, nil)
+		expect(t, ops, http.StatusOK, "PATCH", fmt.Sprintf("/v1/policy/rules/%s", r["id"]), map[string]any{"description": "x"}, nil)
+		expect(t, ops, http.StatusNoContent, "DELETE", fmt.Sprintf("/v1/policy/rules/%s", r["id"]), nil, nil)
+	}
+	for group, principal := range map[string]string{"onlookers": "eve", "team": "boss", "new": "ops"} {
+		expect(t, ops, http.StatusOK, "POST", "/v1/policy/groups/"+group+"/members", map[string]any{"principals": []string{principal}}, nil)
+	}
+	expect(t, ops, http.StatusOK, "DELETE", "/v1/policy/groups/onlookers/members/olga", nil, nil)
+	for _, id := range []string{"r-write", "r-merge", "r-all"} {
+		expect(t, ops, http.StatusOK, "PATCH", "/v1/policy/rules/"+id, map[string]any{"description": "x"}, nil)
+	}
 }
 
-// Without policy:super_admin, a key is only for a new identity without rights.
+// Without policy:operate, a key is only for a new identity without rights. With
+// it, for anyone but a super admin.
 func TestKeysForExistingIdentities(t *testing.T) {
 	as := protectedEnv(t)
-	boss, ops := as("boss"), as("ops")
+	boss, ops, minter := as("boss"), as("ops"), as("minter")
 	key := func(principal string, groups ...string) map[string]any {
 		return map[string]any{"name": "k", "principal": principal, "groups": groups}
 	}
@@ -178,16 +185,21 @@ func TestKeysForExistingIdentities(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"key"`
 	}
-	expect(t, ops, http.StatusCreated, "POST", "/v1/keys", key("fresh"), &first)
-	expect(t, ops, http.StatusForbidden, "POST", "/v1/keys", key("fresh"), nil)
-	expect(t, ops, http.StatusForbidden, "POST", "/v1/keys", key("Fresh"), nil)
-	expect(t, ops, http.StatusNoContent, "DELETE", "/v1/keys/"+first.Key.ID, nil, nil)
-	expect(t, ops, http.StatusForbidden, "POST", "/v1/keys", key("fresh"), nil)
-	for _, body := range []map[string]any{key("dev"), key("olga"), key("ops"), key("boss"), key("kazw"), key("bot_1"), key("new", "team"), key("new", "onlookers")} {
-		expect(t, ops, http.StatusForbidden, "POST", "/v1/keys", body, nil)
+	expect(t, minter, http.StatusCreated, "POST", "/v1/keys", key("fresh"), &first)
+	expect(t, minter, http.StatusForbidden, "POST", "/v1/keys", key("fresh"), nil)
+	expect(t, minter, http.StatusForbidden, "POST", "/v1/keys", key("Fresh"), nil)
+	expect(t, minter, http.StatusNoContent, "DELETE", "/v1/keys/"+first.Key.ID, nil, nil)
+	expect(t, minter, http.StatusForbidden, "POST", "/v1/keys", key("fresh"), nil)
+	for _, body := range []map[string]any{key("dev"), key("olga"), key("ops"), key("bot_1"), key("new", "team"), key("new", "onlookers")} {
+		expect(t, minter, http.StatusForbidden, "POST", "/v1/keys", body, nil)
+		expect(t, ops, http.StatusCreated, "POST", "/v1/keys", body, nil)
 	}
-	expect(t, boss, http.StatusCreated, "POST", "/v1/keys", key("fresh"), nil)
-	expect(t, boss, http.StatusCreated, "POST", "/v1/keys", key("dev", "team"), nil)
+	expect(t, ops, http.StatusCreated, "POST", "/v1/keys", key("fresh"), nil)
+	for _, body := range []map[string]any{key("boss"), key("kazw"), key("new", "admin")} {
+		expect(t, minter, http.StatusForbidden, "POST", "/v1/keys", body, nil)
+		expect(t, ops, http.StatusForbidden, "POST", "/v1/keys", body, nil)
+		expect(t, boss, http.StatusCreated, "POST", "/v1/keys", body, nil)
+	}
 }
 
 func mcpAs(t *testing.T, p *planEnv, name string) *harness.MCPClient {
@@ -210,7 +222,7 @@ func TestProtected_MCP(t *testing.T) {
 	if _, err := mcpAs(t, p, "dev").Call("update_instance", move); err == nil || !strings.Contains(err.Error(), "is protected") {
 		t.Errorf("dev moved a protected instance: %v", err)
 	}
-	if _, err := mcpAs(t, p, "boss").Call("update_instance", move); err != nil {
-		t.Errorf("a super admin could not: %v", err)
+	if _, err := mcpAs(t, p, "ops").Call("update_instance", move); err != nil {
+		t.Errorf("an admin could not: %v", err)
 	}
 }

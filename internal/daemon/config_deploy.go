@@ -88,8 +88,8 @@ func (g configGuard) edit(ctx context.Context, apply bool, kind domain.ConfigKin
 		return nil
 	}
 	return g.requireOperate(ctx, fmt.Sprintf(
-		"%s %q is deployed from config files; hand edits need %s or %s (or change the files and run 'flow config apply')",
-		kind, ref, policy.CapPolicyOperate, policy.CapPolicySuperAdmin))
+		"%s %q is deployed from config files; hand edits need %s (or change the files and run 'flow config apply')",
+		kind, ref, policy.CapPolicyOperate))
 }
 
 // written marks an object created or updated by config apply. A failure to

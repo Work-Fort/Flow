@@ -271,11 +271,11 @@ Refused before anything is written:
   - declared objects whose live state can't be read in full.
 
 Flow marks every object apply writes, and every declared object that already
-matches, as deployed from config files. Writes need policy:operate (or
-policy:super_admin); hand edits of marked objects need it too, and show as
-drift in the next plan. The policy is applied when the files declare it
-(--skip-policy leaves it alone) and is replaced in one revision, which needs
-policy:super_admin.
+matches, as deployed from config files. Writes need policy:operate; hand
+edits of marked objects need it too, and show as drift in the next plan. The
+policy is applied when the files declare it (--skip-policy leaves it alone)
+and is replaced in one revision, which needs policy:super_admin if it changes
+who is a super admin.
 
 Exit status: 0 on success (also with nothing to change), 1 on errors or when
 the plan is refused or not confirmed.`,

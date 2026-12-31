@@ -22,7 +22,7 @@ const CREDENTIALS: [NexusCredential, string][] = [
 ];
 
 const PROBLEMS: Partial<Record<OriginSaveState['kind'], string>> = {
-  'read-only': 'Only super admins can change trusted Nexus servers.',
+  'read-only': 'Only admins can change trusted Nexus servers.',
   stale: 'Approvals changed elsewhere. Reloaded the latest list.',
   invalid: 'Check the server URL, purpose, and credential and try again.',
   failed: 'Could not update trusted Nexus servers.',

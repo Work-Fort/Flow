@@ -26,14 +26,14 @@ import (
 
 const storageTestPolicy = `{"flow": [
 	{"project": "*", "principals": ["admin"], "capabilities": ["*"]},
-	{"project": "*", "principals": ["billing"], "capabilities": ["policy:super_admin"]},
+	{"project": "*", "principals": ["billing"], "capabilities": ["policy:operate"]},
 	{"project": "*", "principals": ["reader", "reader2"], "capabilities": ["work_item:read"]},
 	{"project": "*", "principals": ["cleaner"], "capabilities": ["work_item:read", "work_item:transition"]},
 	{"project": "*", "principals": ["auditor"], "capabilities": ["work_item:read", "policy:super_admin"]},
 	{"project": "alpha", "principals": ["member"], "capabilities": ["work_item:read"]},
 	{"project": "alpha", "principals": ["maintainer"], "capabilities": ["work_item:read", "work_item:transition"]},
 	{"project": "alpha", "principals": ["operator"], "capabilities": ["work_item:read", "work_item:transition"]},
-	{"project": "*", "principals": ["operator"], "capabilities": ["policy:super_admin"]},
+	{"project": "*", "principals": ["operator"], "capabilities": ["policy:operate"]},
 	{"project": "alpha", "instances": ["ins_a2"], "principals": ["tester"], "capabilities": ["work_item:read"]},
 	{"project": "*", "principals": ["guest"], "capabilities": ["project:read", "instance:read"]},
 ]}`

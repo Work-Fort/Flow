@@ -109,7 +109,7 @@ func (a *runtimeSettingsAPI) handlePatch(w http.ResponseWriter, r *http.Request)
 // what they can choose from.
 func (a *runtimeSettingsAPI) getOrigins(ctx context.Context) (*flowv1.GetTrustedNexusOriginsResponse, error) {
 	if _, err := a.caller(ctx, policy.CapSettingsRead); err != nil {
-		if _, err := a.caller(ctx, policy.CapPolicySuperAdmin); err != nil {
+		if _, err := a.caller(ctx, policy.CapPolicyOperate); err != nil {
 			return nil, originsAccess(err)
 		}
 	}
@@ -118,7 +118,7 @@ func (a *runtimeSettingsAPI) getOrigins(ctx context.Context) (*flowv1.GetTrusted
 
 // patchOrigins is patch for the approvals.
 func (a *runtimeSettingsAPI) patchOrigins(ctx context.Context, read func() ([]byte, error)) (*flowv1.GetTrustedNexusOriginsResponse, error) {
-	actor, err := a.caller(ctx, policy.CapPolicySuperAdmin)
+	actor, err := a.caller(ctx, policy.CapPolicyOperate)
 	if err != nil {
 		return nil, originsAccess(err)
 	}
@@ -137,7 +137,7 @@ func (a *runtimeSettingsAPI) patchOrigins(ctx context.Context, read func() ([]by
 	return a.settings.nexus.snapshot(ctx)
 }
 
-var errOriginsAccess = fmt.Errorf("%w: seeing the approved Nexus servers needs settings:read or policy:super_admin, and changing them policy:super_admin, from a policy rule for all projects", domain.ErrPermissionDenied)
+var errOriginsAccess = fmt.Errorf("%w: seeing the approved Nexus servers needs settings:read or policy:operate, and changing them policy:operate, from a policy rule for all projects", domain.ErrPermissionDenied)
 
 func originsAccess(err error) error {
 	if errors.Is(err, domain.ErrPermissionDenied) {
@@ -180,7 +180,7 @@ func runtimeSettingsProblem(err error) *commonv1.Problem {
 	case errors.Is(err, domain.ErrStaleRevision), errors.Is(err, domain.ErrNotFound):
 		status, code, detail = http.StatusConflict, "stale_revision", domain.ErrStaleRevision.Error()
 	case errors.Is(err, domain.ErrUntrustedOrigin):
-		status, code, detail = http.StatusUnprocessableEntity, "untrusted_origin", err.Error()+"; somebody with policy:super_admin can approve it"
+		status, code, detail = http.StatusUnprocessableEntity, "untrusted_origin", err.Error()+"; somebody with policy:operate can approve it"
 	case errors.Is(err, domain.ErrSettingInUse):
 		status, code, detail = http.StatusUnprocessableEntity, "in_use", err.Error()
 	case errors.Is(err, domain.ErrRuntimeUnavailable):

@@ -29,8 +29,7 @@ func TestManagerSavesInstanceKeysAsIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Revision 1 is from before keys were saved as IDs. Its rule "admins" is
-	// protected.
+	// Revision 1 is from before keys were saved as IDs.
 	groups := json.RawMessage(`{"admin":["boss"]}`)
 	rules := json.RawMessage(`[
 		{"id":"root","project":"*","principals":["group:admin"],"capabilities":["*"]},
@@ -58,25 +57,25 @@ func TestManagerSavesInstanceKeysAsIDs(t *testing.T) {
 	check("read of an old policy", old, 2, want)
 	check("the old policy itself", m.Current(), 2, []string{"feedback", "ins_a", "gone"})
 
-	// Resolving the protected rule is no change by the operator.
+	// An edit elsewhere resolves it too.
 	if _, err := m.Mutate(ctx, as("ops"), func(p *policy.Policy) error {
 		p.Flow = append(p.Flow, policy.Rule{ID: "new", Project: "*", Instances: []string{"feedback"}, Principals: []string{"tess"}, Capabilities: []string{"work_item:read"}})
 		return nil
 	}); err != nil {
 		t.Fatalf("operator's edit: %v", err)
 	}
-	check("protected rule after an edit", m.Current(), 2, want)
+	check("old rule after an edit", m.Current(), 2, want)
 	check("new rule", m.Current(), 3, []string{"ins_a"})
 	if w, err := m.UnknownInstances(ctx, m.Current()); err != nil || len(w) != 1 || !strings.Contains(w[0], `"gone"`) {
 		t.Errorf("UnknownInstances = %q, %v; want one for gone", w, err)
 	}
 
-	// A real change is still refused in a protected rule.
+	// An admin may change a rule for super admins that makes nobody one.
 	if _, err := m.Mutate(ctx, as("ops"), func(p *policy.Policy) error {
 		p.Flow[2].Instances = []string{"feedback"}
 		return nil
-	}); !errors.Is(err, domain.ErrPermissionDenied) {
-		t.Errorf("operator changed a protected rule: %v", err)
+	}); err != nil {
+		t.Errorf("operator's change of the old rule: %v", err)
 	}
 
 	if _, err := m.Rollback(ctx, as("boss"), 1); err != nil {

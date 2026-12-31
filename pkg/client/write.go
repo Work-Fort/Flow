@@ -17,7 +17,7 @@ type configApplyKey struct{}
 // WithConfigApply returns a context whose writes are config-apply writes:
 // every request made with it carries [ConfigApplyHeader], so Flow marks the
 // objects it creates or updates as deployed from config files. Flow requires
-// policy:operate (or policy:super_admin) for such writes.
+// policy:operate for such writes.
 func WithConfigApply(ctx context.Context) context.Context {
 	return context.WithValue(ctx, configApplyKey{}, true)
 }
@@ -85,7 +85,7 @@ type TemplateCreate struct {
 	Key         string          `json:"key,omitempty"`
 	Description string          `json:"description,omitempty"`
 	UIConfig    json.RawMessage `json:"ui_config,omitempty"`
-	// Protected needs policy:super_admin.
+	// Protected needs policy:operate.
 	Protected bool `json:"protected,omitempty"`
 }
 
@@ -150,7 +150,7 @@ type TemplatePatch struct {
 	Transitions      *[]TransitionInput      `json:"transitions,omitempty"`
 	IntegrationHooks *[]IntegrationHookInput `json:"integration_hooks,omitempty"`
 	UIConfig         json.RawMessage         `json:"ui_config,omitempty"`
-	// Protected: nil leaves the mark; changing it needs policy:super_admin.
+	// Protected: nil leaves the mark; changing it needs policy:operate.
 	Protected *bool `json:"protected,omitempty"`
 }
 
@@ -263,7 +263,7 @@ type InstanceCreate struct {
 	Rules              []Rule                   `json:"rules,omitempty"`
 	AcceptsItemsFrom   []string                 `json:"accepts_items_from,omitempty"`
 	MaxWIP             int                      `json:"max_wip,omitempty"`
-	// Protected needs policy:super_admin.
+	// Protected needs policy:operate.
 	Protected bool `json:"protected,omitempty"`
 }
 
@@ -290,7 +290,7 @@ type InstancePatch struct {
 	AcceptsItemsFrom *[]string `json:"accepts_items_from,omitempty"`
 	// MaxWIP: nil leaves it, 0 removes the limit.
 	MaxWIP *int `json:"max_wip,omitempty"`
-	// Protected: nil leaves the mark; changing it needs policy:super_admin.
+	// Protected: nil leaves the mark; changing it needs policy:operate.
 	Protected *bool `json:"protected,omitempty"`
 }
 
@@ -362,7 +362,8 @@ type PolicyRevision struct {
 }
 
 // ReplacePolicy replaces the whole policy (groups and Flow rules) in one
-// revision. Flow requires policy:super_admin.
+// revision. Flow requires policy:operate, and policy:super_admin if it changes
+// who is a super admin.
 func (c *APIClient) ReplacePolicy(ctx context.Context, in PolicyReplace) (*PolicyRevision, error) {
 	if in.Groups == nil {
 		in.Groups = map[string][]string{}

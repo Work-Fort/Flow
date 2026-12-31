@@ -2,7 +2,6 @@
 package policy
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -128,20 +127,6 @@ func TestRuleInstancesShared(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("grants = %q, want %q", got, want)
-	}
-}
-
-// Taking the limit off a rule is a change like any other: a delegated operator
-// may not make it to a rule that names a protected principal.
-func TestDelegatedChangeOfInstances(t *testing.T) {
-	doc := func(instances []string) *Policy {
-		return &Policy{
-			Groups: map[string][]string{"admin": {"bob"}},
-			Flow:   []Rule{instanceRule(instances, CapWorkItemRead)},
-		}
-	}
-	if err := ValidateDelegatedChange(doc([]string{"ins_a"}), doc(nil), nil, Caller{}); !errors.Is(err, domain.ErrPermissionDenied) {
-		t.Errorf("limit of a protected rule removed: %v", err)
 	}
 }
 

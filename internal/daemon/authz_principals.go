@@ -13,8 +13,7 @@ import (
 )
 
 // visiblePrincipals returns the part of Hive's principal directory that the
-// caller may see: all of it with agent:read on every project or as a super
-// admin, else themselves and the members of the teams they are in now. Of the
+// caller may see: all of it with agent:read on every project or as an admin, else themselves and the members of the teams they are in now. Of the
 // others' teams only the shared ones are shown. It does not change list, whose
 // team slices Flow's own directory cache shares.
 //
@@ -60,7 +59,7 @@ func (a *AuthzService) visiblePrincipals(ctx context.Context, list []domain.Prin
 // just on some projects. The empty target matches only rules for "*".
 func (a *AuthzService) seesAllPrincipals(ctx context.Context) bool {
 	return a.Authorize(ctx, "agent:read", policy.ProjectRef{}) == nil ||
-		a.Authorize(ctx, policy.CapPolicySuperAdmin, policy.ProjectRef{}) == nil
+		a.Authorize(ctx, policy.CapPolicyOperate, policy.ProjectRef{}) == nil
 }
 
 // directoryEntry returns the caller's own entry of list. A person's sign-in and

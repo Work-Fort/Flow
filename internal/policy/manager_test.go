@@ -68,20 +68,29 @@ func TestManagerCutoverAndTiers(t *testing.T) {
 	if _, err := m.Mutate(ctx, as("ops-bot"), addAgent); !errors.Is(err, domain.ErrInvalidState) {
 		t.Fatalf("mutate in file mode: %v, want ErrInvalidState", err)
 	}
-	// A delegated admin may not replace the file, even with the same policy.
-	draft := &policyv1.PolicyDraft{Source: &policyv1.PolicyDraft_Hujson{Hujson: managerDoc}}
-	if _, _, err := m.SaveDraft(ctx, as("ops-bot"), draft); !errors.Is(err, domain.ErrPermissionDenied) {
-		t.Fatalf("delegated save over the file: %v", err)
+	// An admin may replace the file, but not change who is a super admin.
+	draft := func(doc string) *policyv1.PolicyDraft {
+		return &policyv1.PolicyDraft{Source: &policyv1.PolicyDraft_Hujson{Hujson: doc}}
 	}
-	if r, err := m.CheckDraft(ctx, as("ops-bot").Caller, draft); err != nil || r.GetValid() {
-		t.Fatalf("delegated check over the file = %v, %v", r, err)
+	promoted := strings.Replace(managerDoc, `["alice"]`, `["alice", "ops-bot"]`, 1)
+	if _, _, err := m.SaveDraft(ctx, as("ops-bot"), draft(promoted)); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Fatalf("operator self-promotion over the file: %v", err)
 	}
-	if _, err := m.Replace(ctx, as("ops-bot"), m.Current()); !errors.Is(err, domain.ErrPermissionDenied) {
-		t.Fatalf("operator import: %v, want ErrPermissionDenied", err)
+	if r, err := m.CheckDraft(ctx, as("ops-bot").Caller, draft(promoted)); err != nil || r.GetValid() {
+		t.Fatalf("check of a self-promotion over the file = %v, %v", r, err)
 	}
-	rev, err := m.Replace(ctx, as("kazw"), m.Current())
+	if r, err := m.CheckDraft(ctx, as("ops-bot").Caller, draft(managerDoc)); err != nil || !r.GetValid() {
+		t.Fatalf("operator check over the file = %v, %v", r, err)
+	}
+	if _, err := m.Replace(ctx, as("ops-bot"), &policy.Policy{}); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Fatalf("operator import without the super admins: %v", err)
+	}
+	if _, err := m.Replace(ctx, as("agent-1"), m.Current()); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Fatalf("unprivileged import: %v", err)
+	}
+	rev, err := m.Replace(ctx, as("ops-bot"), m.Current())
 	if err != nil {
-		t.Fatalf("bootstrap import: %v", err)
+		t.Fatalf("operator import: %v", err)
 	}
 	if rev.Revision != 1 || m.Snapshot().Source != policy.SourceDatabase {
 		t.Fatalf("after import: revision %d, source %s", rev.Revision, m.Snapshot().Source)
@@ -116,14 +125,10 @@ func TestManagerCutoverAndTiers(t *testing.T) {
 	}); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("invalid rule: %v", err)
 	}
-	if _, err := m.Rollback(ctx, as("ops-bot"), 1); !errors.Is(err, domain.ErrPermissionDenied) {
-		t.Fatalf("operator rollback: %v", err)
+	if _, err := m.Rollback(ctx, as("agent-1"), 1); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Fatalf("unprivileged rollback: %v", err)
 	}
-	// Nor with the shared API, although this only takes back their own change.
-	if _, _, err := m.RestoreRevision(ctx, as("ops-bot"), 1); !errors.Is(err, domain.ErrPermissionDenied) {
-		t.Fatalf("operator restore: %v", err)
-	}
-	rolled, err := m.Rollback(ctx, as("alice"), 1)
+	rolled, err := m.Rollback(ctx, as("ops-bot"), 1)
 	if err != nil || rolled.Revision != 3 {
 		t.Fatalf("rollback: %+v %v", rolled, err)
 	}
@@ -151,6 +156,56 @@ func TestManagerCutoverAndTiers(t *testing.T) {
 	want := []domain.AuditEventType{domain.AuditEventPolicyUpdated, domain.AuditEventPolicyUpdated, domain.AuditEventPolicyRolledBack}
 	if len(types) != 3 || types[1] != want[1] || types[2] != want[2] {
 		t.Fatalf("audit types = %v", types)
+	}
+}
+
+// An admin edits every part of the document, and rolls back, as long as the
+// super admins stay who they are.
+func TestManagerAdminWritesWholeDocument(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	m, err := policy.NewManager(ctx, store, nil, []string{"kazw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(who, doc string) error {
+		t.Helper()
+		rev, report, err := m.SaveDraft(ctx, as(who), &policyv1.PolicyDraft{Source: &policyv1.PolicyDraft_Hujson{Hujson: doc}})
+		if err == nil && rev == nil {
+			t.Fatalf("%s: %v", who, report)
+		}
+		return err
+	}
+	const test = `"tests": [{"name": "a", "principal": "eve", "deny": ["flow:project:read"]}], "groups"`
+	tested := strings.Replace(managerDoc, `"groups"`, test, 1)
+	for _, doc := range []string{managerDoc, tested, strings.Replace(tested, `"a"`, `"b"`, 1), strings.Replace(managerDoc, `"general"`, `"other"`, 1)} { // revisions 1 to 4
+		who := "ops-bot"
+		if doc == managerDoc {
+			who = "kazw"
+		}
+		if err := save(who, doc); err != nil {
+			t.Fatalf("%s saves %s: %v", who, doc, err)
+		}
+	}
+	if _, _, err := m.RestoreRevision(ctx, as("ops-bot"), 2); err != nil { // revision 5
+		t.Fatalf("restore: %v", err)
+	}
+	if err := save("alice", strings.Replace(managerDoc, `["alice"]`, `["alice", "bea"]`, 1)); err != nil { // revision 6
+		t.Fatal(err)
+	}
+	// Bea is a super admin now, and going back would change that.
+	if _, _, err := m.RestoreRevision(ctx, as("ops-bot"), 5); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Errorf("restore of other super admins: %v", err)
+	}
+	if _, err := m.Rollback(ctx, as("ops-bot"), 5); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Errorf("rollback to other super admins: %v", err)
+	}
+	if rev := m.Snapshot().Revision; rev != 6 {
+		t.Errorf("revision = %d, want 6", rev)
 	}
 }
 

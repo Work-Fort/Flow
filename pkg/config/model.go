@@ -16,8 +16,8 @@
 //
 // Load, Export and Plan are read-only; only Apply writes to Flow. Flow marks
 // the objects Apply writes as deployed from config files: hand edits of them
-// need policy:operate (or policy:super_admin) and show as drift in the next
-// plan. There is no "managed" flag in the files.
+// need policy:operate and show as drift in the next plan. There is no "managed"
+// flag in the files.
 //
 // Declared kinds are projects, vocabularies, workflow templates, instances
 // (with their rules and accepts_items_from) and the policy. Objects are identified by their key, never by the IDs Flow
@@ -116,7 +116,7 @@ type Template struct {
 	Transitions      []Transition      `json:"transitions,omitempty" yaml:"transitions,omitempty"`
 	IntegrationHooks []IntegrationHook `json:"integration_hooks,omitempty" yaml:"integration_hooks,omitempty"`
 	// UIConfig is an opaque, client-owned JSON object (or nil).
-	// Protected lets only policy:super_admin change the template.
+	// Protected lets only policy:operate change the template.
 	Protected bool `json:"protected,omitempty" yaml:"protected,omitempty"`
 	UIConfig  any  `json:"ui_config,omitempty" yaml:"ui_config,omitempty"`
 }
@@ -213,7 +213,7 @@ type Instance struct {
 	// create items in this one.
 	AcceptsItemsFrom []string `json:"accepts_items_from,omitempty" yaml:"accepts_items_from,omitempty"`
 	// MaxWIP is how many items may be active (past the first step and not at
-	// Protected lets only policy:super_admin change the instance.
+	// Protected lets only policy:operate change the instance.
 	Protected bool `json:"protected,omitempty" yaml:"protected,omitempty"`
 	// a final one) at once; 0 is no limit.
 	MaxWIP int `json:"max_wip,omitempty" yaml:"max_wip,omitempty"`

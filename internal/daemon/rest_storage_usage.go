@@ -124,7 +124,7 @@ func (s *storageUsage) usage(ctx context.Context, req *commonv1.GetStorageUsageR
 	// Whoever may administer all of Flow reads the totals and may learn what
 	// references from elsewhere do. This looks at permissions only: an answer
 	// that depended on the references would give hidden ones away.
-	fortWide := s.authz.Authorize(ctx, policy.CapPolicySuperAdmin, policy.ProjectRef{}) == nil
+	fortWide := s.authz.Authorize(ctx, policy.CapPolicyOperate, policy.ProjectRef{}) == nil
 	if fortWide {
 		live, complete := all.LiveBytes()
 		out.Totals = &wiremap.StorageTotals{LiveBytes: live}
