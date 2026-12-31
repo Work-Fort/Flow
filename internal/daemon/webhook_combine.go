@@ -22,9 +22,35 @@ type combinePushPayload struct {
 	Repository struct {
 		Name string `json:"name"`
 	} `json:"repository"`
-	Ref    string `json:"ref"`
-	Before string `json:"before"`
-	After  string `json:"after"`
+	Sender struct {
+		Username string `json:"username"`
+	} `json:"sender"`
+	Ref     string              `json:"ref"`
+	Before  string              `json:"before"`
+	After   string              `json:"after"`
+	Commits []combinePushCommit `json:"commits"`
+}
+
+type combinePushCommit struct {
+	ID     string `json:"id"`
+	Author struct {
+		Name string `json:"name"`
+	} `json:"author"`
+}
+
+// author returns who pushed. Combine sends no sender for a push without an
+// identity; the author of the commit pushed is used then, or "" when that is
+// not known either.
+func (p combinePushPayload) author() string {
+	if name := strings.TrimSpace(p.Sender.Username); name != "" {
+		return name
+	}
+	for _, c := range p.Commits {
+		if c.ID == p.After {
+			return strings.TrimSpace(c.Author.Name)
+		}
+	}
+	return ""
 }
 
 type combineMergePayload struct {
@@ -114,14 +140,15 @@ func HandleCombineWebhookWithStore(audit domain.AuditEventStore, projects domain
 			recordCombineEvent(r.Context(), audit, domain.AuditEventCombinePushReceived, payload)
 			if dispatcher != nil && projects != nil {
 				branch := strings.TrimPrefix(body.Ref, "refs/heads/")
+				vocPayload := map[string]any{
+					"branch":     branch,
+					"commit_sha": body.After,
+				}
+				if author := body.author(); author != "" {
+					vocPayload["author"] = author
+				}
 				dispatchCombineEvent(r.Context(), projects, dispatcher, body.Repository.Name, "commit_landed",
-					domain.VocabularyContext{
-						Payload: map[string]any{
-							"branch":     branch,
-							"commit_sha": body.After,
-							"author":     "",
-						},
-					})
+					domain.VocabularyContext{Payload: vocPayload})
 			}
 
 		case "pull_request_merged":

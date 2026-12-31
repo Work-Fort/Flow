@@ -50,7 +50,13 @@ func decodeCombinePush(body []byte, standard bool) (combinePushPayload, error) {
 		return p, err
 	}
 	p.Repository.Name = m.GetRepository().GetName()
+	p.Sender.Username = m.GetSender().GetUsername()
 	p.Ref, p.Before, p.After = m.GetRef(), m.GetBeforeSha(), m.GetAfterSha()
+	for _, mc := range m.GetCommits() {
+		c := combinePushCommit{ID: mc.GetSha()}
+		c.Author.Name = mc.GetAuthor().GetName()
+		p.Commits = append(p.Commits, c)
+	}
 	return p, nil
 }
 
