@@ -329,7 +329,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       {n.label}
       <Show when={n.screen === 'work-items' && badgeCount(summary()) > 0}>
         {' '}
-        <void-badge size="sm" color="notice" data-count="nav">{badgeCount(summary())}</void-badge>
+        <void-badge size="sm" color="error" data-count="nav">{badgeCount(summary())}</void-badge>
       </Show>
     </a>
   );
@@ -359,7 +359,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
         </void-nav-menu>
       </void-nav-bar>
 
-      <void-page width="wide">
+      <void-page width="full">
         <Show when={!props.connected}>
           <void-banner color="warning">
             <void-banner-description>Flow service unreachable</void-banner-description>

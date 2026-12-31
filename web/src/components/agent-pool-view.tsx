@@ -94,9 +94,7 @@ export function AgentPoolView() {
                       <span data-void-type="caption">{agent.model}</span>
                     </Show>
                   </void-row-text>
-                  <void-badge color={agent.assigned ? 'info' : 'default'} variant="outline">
-                    {agent.assigned ? 'Claimed' : 'Idle'}
-                  </void-badge>
+                  <void-state color={agent.assigned ? 'success' : 'default'}>{agent.assigned ? 'Claimed' : 'Idle'}</void-state>
                 </void-row>
               )}
             </For>

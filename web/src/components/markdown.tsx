@@ -8,6 +8,9 @@ import { parseMarkdown, safeLink, type Block, type Inline, type ListItem } from 
 /** Above this, text is shown as written: rendering it would stall the page. */
 const MAX_LENGTH = 200_000;
 
+/** Running text keeps a readable line (about 80 characters); tables and code use the whole width. */
+const READING = { 'max-inline-size': 'var(--void-measure)' } as const;
+
 interface Props {
   text: string;
   /** Tighter spacing, for comments and the drawer. */
@@ -95,10 +98,12 @@ export function Markdown(props: Props) {
     );
   }
 
-  function block(b: Block): JSX.Element {
+  /** `top`: not inside a list or quote, which already limit their content. */
+  function block(b: Block, top = false): JSX.Element {
+    const reading = top ? READING : undefined;
     switch (b.t) {
       case 'p':
-        return <p>{inline(b.c)}</p>;
+        return <p style={reading}>{inline(b.c)}</p>;
       case 'heading':
         // The page's own title is the only <h1>.
         return <Dynamic component={`h${Math.min(6, b.level + 1)}` as 'h2'}>{inline(b.c)}</Dynamic>;
@@ -109,13 +114,13 @@ export function Markdown(props: Props) {
           </pre>
         );
       case 'quote':
-        return <blockquote>{b.c.map(block)}</blockquote>;
+        return <blockquote style={reading}>{b.c.map((c) => block(c))}</blockquote>;
       case 'list': {
         const items = b.items.map((it) => listItem(it, b.tight));
-        if (b.ordered) return <ol start={b.start === 1 ? undefined : b.start}>{items}</ol>;
+        if (b.ordered) return <ol style={reading} start={b.start === 1 ? undefined : b.start}>{items}</ol>;
         // A checklist without other entries needs no room for bullets.
         const checklist = b.items.every((it) => it.checked !== undefined);
-        return <ul style={checklist ? { 'padding-inline-start': '0' } : undefined}>{items}</ul>;
+        return <ul style={checklist ? { ...reading, 'padding-inline-start': '0' } : reading}>{items}</ul>;
       }
       case 'table':
         return (
@@ -139,10 +144,10 @@ export function Markdown(props: Props) {
     <>
       {blocks() ? (
         <void-prose width="full" compact={props.compact || undefined} data-markdown="">
-          {blocks()!.map(block)}
+          {blocks()!.map((b) => block(b, true))}
         </void-prose>
       ) : (
-        <void-prose width="full" preserve compact={props.compact || undefined} data-markdown="plain">
+        <void-prose preserve compact={props.compact || undefined} data-markdown="plain">
           {props.text}
         </void-prose>
       )}

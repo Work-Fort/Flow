@@ -180,7 +180,7 @@ export function actionBadge(kind: string | undefined): { label: string; color: '
   }
 }
 
-/** `<void-badge color>` of a step tone. */
+/** `<void-state color>` of a step tone. */
 export function toneColor(tone: string | undefined): 'default' | 'info' | 'success' | 'warning' | 'error' {
   switch (tone) {
     case 'info':

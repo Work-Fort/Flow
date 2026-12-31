@@ -366,9 +366,9 @@ export function ActionQueue(props: Props) {
                           </void-row-text>
                         </td>
                         <td>
-                          <void-badge size="sm" variant="outline" color={toneColor(entry.tone)}>
+                          <void-state color={toneColor(entry.tone)} data-step={entry.currentStepId}>
                             {entry.status || entry.currentStepId}
-                          </void-badge>
+                          </void-state>
                           <Show when={badge()}>
                             {' '}
                             <void-badge size="sm" color={badge()!.color} data-action-kind={entry.actionKind}>{badge()!.label}</void-badge>

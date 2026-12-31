@@ -161,6 +161,16 @@ describe('AppShell route sync', () => {
     expect(more.querySelector('svg[data-caret]')!.getAttribute('aria-hidden')).toBe('true');
   });
 
+  it('uses the whole width on every screen', async () => {
+    const el = mount('/flow');
+    await tick();
+    for (const screen of ['work-items', 'boards', 'milestones', 'projects', 'agents', 'audit']) {
+      nav(el, screen);
+      await tick();
+      expect(el.querySelector('void-page')!.getAttribute('width')).toBe('full');
+    }
+  });
+
   it('restores the initial route from props.route without touching history', async () => {
     const el = mount('/forts/main/flow/work-items/wi_7?project_id=prj_1', {
       route: '/forts/main/flow/work-items/wi_7?project_id=prj_1',
