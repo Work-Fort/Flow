@@ -3342,7 +3342,7 @@ Rule IDs don't count, so a document without them can be imported.
 a super admin, by subject or username, or a group of super admins: those need `policy:super_admin`. Other
 callers may only create the first key of a new identity without rights: no key (revoked ones count), no audit event, not
 in Hive's directory, not a configured service, and neither it nor the key's groups named in the policy. Rules for `*` do
-not count. While Hive cannot be reached, they cannot create keys.
+not count. While Hive cannot be reached, only super admins can create keys.
 
 A new key is an agent's if its principal is exactly the ID of an agent in Hive, and no person has that name. Only such a
 key can publish and merge as the agent. Keys from before this version, and keys made while Hive did not answer, are not
