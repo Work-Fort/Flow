@@ -411,6 +411,10 @@ const (
 	// in which a worker attempt's tools run. They never hold its exec token.
 	AuditEventWorkerToolVMCreated AuditEventType = "worker_tool_vm_created"
 	AuditEventWorkerToolVMRemoved AuditEventType = "worker_tool_vm_removed"
+	// AuditEventWorkerPauseHeld and AuditEventWorkerPauseReleased record that a pause
+	// in Hive holds a worker's VMs, and that it ended.
+	AuditEventWorkerPauseHeld     AuditEventType = "worker_pause_held"
+	AuditEventWorkerPauseReleased AuditEventType = "worker_pause_released"
 	// AuditEventRemoteDeviceAttached and AuditEventRemoteDeviceReleased record
 	// the remote devices Nexus leased to a worker VM or job, and their release
 	// when it stopped.

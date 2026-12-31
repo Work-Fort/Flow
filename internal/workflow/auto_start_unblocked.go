@@ -182,6 +182,9 @@ func (s *Service) startUnblockedItem(ctx context.Context, u unblockedItem) bool 
 		s.skipForPerson(ctx, u.inst, item, person)
 		return false
 	}
+	if s.startsPaused(ctx, u.inst) {
+		return false // the resume sweeps the instance
+	}
 	payload["transition_id"] = tr.ID
 	if held, ok := s.workerHeld(ctx, item.ID); ok {
 		err = fmt.Errorf("%s; release the hold, then start it: %w", held.Error(), domain.ErrInvalidState)

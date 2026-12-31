@@ -206,6 +206,9 @@ func (s *Service) authorizeToolVM(ctx context.Context, req WorkerToolVMRequest) 
 	if held, ok := s.workerHeld(ctx, item.ID); ok {
 		return nil, none, nil, fmt.Errorf("%w: %s", domain.ErrInvalidState, held.Error())
 	}
+	if s.vmsPaused(ctx, item.ID) {
+		return nil, none, nil, fmt.Errorf("%w: the worker is stopped in Hive", domain.ErrInvalidState)
+	}
 	return inst, cfg, run, nil
 }
 
@@ -337,8 +340,12 @@ func (s *Service) toolVMHeld(ctx context.Context, h *domain.Hold) {
 func (s *Service) holdToolVM(ctx context.Context, itemID string) {
 	s.toolVMOp(ctx, itemID, func(ctx context.Context, node string) {
 		h, err := s.ActiveHold(ctx, domain.HoldTargetWorker, "wkr_"+itemID)
-		if err == nil && h != nil {
+		switch {
+		case err != nil:
+		case h != nil:
 			err = s.workers.toolVMs.HoldToolVM(ctx, itemID, node, h.ID, h.Reason)
+		case s.vmsPaused(ctx, itemID):
+			err = s.workers.toolVMs.HoldToolVM(ctx, itemID, node, pauseHoldID(itemID), "paused in Hive")
 		}
 		if err != nil && !errors.Is(err, domain.ErrNotFound) {
 			log.Warn("tool VM of a held worker not held; Flow tries again", "work_item", itemID, "err", err)
@@ -346,12 +353,12 @@ func (s *Service) holdToolVM(ctx context.Context, itemID string) {
 	})
 }
 
-// toolVMReleased ends the hold of a released worker's tool VM. The worker then asks
-// for it again, which gives it a new token. That call ends a hold that is left, too.
-func (s *Service) toolVMReleased(h *domain.Hold) {
-	itemID := strings.TrimPrefix(h.TargetID, "wkr_")
+// letToolVMGo ends the hold of a worker's tool VM once neither a hold nor a pause in
+// Hive is left. The worker then asks for it again, which gives it a new token. That call
+// ends a hold that is left, too.
+func (s *Service) letToolVMGo(itemID string) {
 	s.toolVMOp(context.Background(), itemID, func(ctx context.Context, node string) {
-		if _, held := s.workerHeld(ctx, itemID); held {
+		if _, held := s.workerHeld(ctx, itemID); held || s.vmsPaused(ctx, itemID) {
 			return
 		}
 		if err := s.releaseToolVM(ctx, itemID, node); err != nil {
@@ -402,10 +409,14 @@ func (s *Service) releaseToolVM(ctx context.Context, itemID, node string) error 
 	return s.workers.toolVMs.ReleaseToolVM(ctx, *vm)
 }
 
-// isToolVMHold reports whether vm is held for a hold of the item's worker.
+// isToolVMHold reports whether vm is held for a hold of the item's worker, or
+// for a pause in Hive.
 func (s *Service) isToolVMHold(ctx context.Context, itemID string, vm *domain.ToolVM) (bool, error) {
 	if !vm.Held || vm.HoldID == "" {
 		return false, nil
+	}
+	if vm.HoldID == pauseHoldID(itemID) {
+		return true, nil
 	}
 	h, err := s.store.GetHold(ctx, vm.HoldID)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -420,7 +431,7 @@ func (s *Service) sweepHeldToolVM(ctx context.Context, cfg runtimeInstanceConfig
 	if s.workers.toolVMs == nil || len(cfg.ToolVM) == 0 {
 		return
 	}
-	if _, held := s.workerHeld(ctx, item.ID); !held {
+	if _, held := s.workerHeld(ctx, item.ID); !held && !s.vmsPaused(ctx, item.ID) {
 		return
 	}
 	vm, err := s.workers.toolVMs.InspectToolVM(ctx, item.ID, s.workerNode(ctx, item, cfg, nil))

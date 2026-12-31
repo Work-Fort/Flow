@@ -74,6 +74,8 @@ type Service struct {
 	agentWakes AgentWakes
 	// holds: see hold_delivery.go.
 	holds holdState
+	// pause: see fleet_pause.go.
+	pause fleetPauseState
 	// hints: see item_hints.go.
 	hints ItemHints
 	// ruleWakes: see WithRuleWakes.

@@ -760,6 +760,10 @@ func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor strin
 	if held, ok := s.workerHeld(ctx, item.ID); ok {
 		return nil, fmt.Errorf("worker of %s: %s; release the hold first: %w", item.ID, held.Error(), domain.ErrInvalidState)
 	}
+	// Flow itself only restarts an item without a worker; that start waits.
+	if held, ok := s.startPaused(ctx, item.ID); ok && actor != autoStartActor {
+		return nil, fmt.Errorf("worker of %s: %s; resume it in Hive first: %w", item.ID, held.Error(), domain.ErrInvalidState)
+	}
 	if person, ok := s.waitsForPerson(ctx, item); ok {
 		return nil, fmt.Errorf("%s is assigned to %s; assign an agent or clear the assignee first: %w", item.ID, person, domain.ErrInvalidState)
 	}

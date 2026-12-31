@@ -413,9 +413,25 @@ all credentials; the tool VM has none. The runner has to support it. Without `to
   only has the name stays.
 - A hold on the worker revokes the tokens and stops the VM, but keeps it and `/workspace`: Flow also holds the VM in Nexus,
   which then keeps it past `stopped_ttl_sec`. The release starts it again, and the same attempt gets it with a new token.
+- An immediate pause in Hive does the same (see [Pauses in Hive](#pauses-in-hive)).
 - `flow items worker inspect` shows it as `TOOL_VM`. Audit events: `worker_tool_vm_created` and `worker_tool_vm_removed`.
 - Flow's Nexus identity needs `vm:launch` and `vm:exec` for these VMs. The workers' own identity must not get `vm:exec`.
 - Workers of one project that share an identity are told apart only by the attempt ID, which is no credential.
+
+#### Pauses in Hive
+
+With Hive, workers follow its pauses of the Fort and of teams (`GET /v1/fleet/pause` and its long poll). An instance's team
+may be a Hive team ID or slug.
+
+- While the Fort or the instance's team is paused, no worker of the instance starts. Starts wait in the queue as `held`, and
+  `auto_start` leaves items in their step. Other teams go on.
+- `AGENT_PAUSE_MODE_AFTER_TURN` leaves running workers and their tool VMs alone. `AGENT_PAUSE_MODE_IMMEDIATE` also holds
+  their VMs in Nexus, revokes the exec tokens of their tool VMs and stops those. Nothing is deleted.
+- Once neither the Fort nor the team is paused, waiting workers start and the VMs are released. A worker with a
+  hold of its own stays held until that is released, and releasing it doesn't end a pause.
+- Flow stores the last known pauses. They count while Hive can't be reached, also after a restart. A Hive without the
+  endpoint pauses nothing. Flow's Hive identity must be allowed to see the pauses of the whole Fort.
+- Audit events: `worker_pause_held` and `worker_pause_released`.
 
 #### Worker images that start as root
 

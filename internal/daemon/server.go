@@ -42,6 +42,7 @@ type Hive struct {
 	Switches   domain.AgentSwitchReader
 	Principals domain.PrincipalDirectory
 	Teams      domain.TeamDirectory
+	Pauses     domain.FleetPauseSource
 	Memory     domain.AgentMemorySource
 	// Missing is set when Pylon was asked for Hive and named none. There may
 	// be one, so Flow must not take it for a setup without Hive.
@@ -398,7 +399,14 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		svc = svc.WithAgentWakes(pending)
 	}
 
+	if cfg.Hive.Teams != nil {
+		svc = svc.WithTeamDirectory(cfg.Hive.Teams)
+	}
 	if cfg.Workers != nil && cfg.BackgroundCtx != nil {
+		if cfg.Hive.Pauses != nil { // before anything starts workers
+			svc = svc.WithFleetPause(cfg.Hive.Pauses)
+			svc.PrepareFleetPause(cfg.BackgroundCtx)
+		}
 		// On this service, so reconciliation shares the per-item queue.
 		go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)
 		go svc.WarnRefusedWorkerResources(cfg.BackgroundCtx)
@@ -408,9 +416,6 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 
 	if cfg.ModelIssues != nil {
 		svc = svc.WithModelIssues(cfg.ModelIssues)
-	}
-	if cfg.Hive.Teams != nil {
-		svc = svc.WithTeamDirectory(cfg.Hive.Teams)
 	}
 	if cfg.Hive.Memory != nil {
 		svc = svc.WithAgentMemory(cfg.Hive.Memory)
@@ -428,6 +433,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		go svc.RunRuleSchedules(cfg.BackgroundCtx, cfg.RuleScheduleInterval)
 		go svc.RunModelIssues(cfg.BackgroundCtx, cfg.ModelIssueInterval)
 		go svc.RunStaleSweep(cfg.BackgroundCtx, cfg.StaleSweepInterval)
+		go svc.RunFleetPause(cfg.BackgroundCtx)
 		svc.StartAutoStart(cfg.BackgroundCtx)
 		go pub.Run(cfg.BackgroundCtx, publicationInterval)
 	}

@@ -92,6 +92,11 @@ type FakeHive struct {
 	// status; 0 answers 404 like an older Hive.
 	modelIssues     any
 	modelIssuesCode int
+	// pause is the body of GET /v1/fleet/pause, nil for an older Hive, and
+	// pauseChanged is closed at its next change.
+	pause        map[string]any
+	pauseRev     uint64
+	pauseChanged chan struct{}
 	// asleep holds the agents POST /v1/agents/{id}/wake can start; wakeCalls
 	// counts the calls per agent.
 	asleep    map[string]bool
@@ -136,6 +141,38 @@ func (h *FakeHive) SetModelIssues(code int, issues []map[string]any) {
 	defer h.mu.Unlock()
 	h.modelIssuesCode = code
 	h.modelIssues = map[string]any{"issues": append([]map[string]any{}, issues...)}
+}
+
+// SetPause sets Hive's pauses, with the next revision: fort is the AgentPauseState of the
+// Fort, and teams those of teams by their ID, as Hive's contract has them.
+func (h *FakeHive) SetPause(fort map[string]any, teams map[string]map[string]any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pauseRev++
+	rev := strconv.FormatUint(h.pauseRev, 10)
+	h.pause = map[string]any{"revision": rev, "fort": pauseState(fort, rev)}
+	list := []map[string]any{}
+	for id, st := range teams {
+		list = append(list, map[string]any{"target_id": id, "state": pauseState(st, rev)})
+	}
+	if len(list) > 0 {
+		h.pause["teams"] = list
+	}
+	if h.pauseChanged != nil {
+		close(h.pauseChanged)
+	}
+	h.pauseChanged = make(chan struct{})
+}
+
+func pauseState(st map[string]any, rev string) map[string]any {
+	out := map[string]any{"revision": rev}
+	for k, v := range st {
+		out[k] = v
+	}
+	if out["mode"] == "AGENT_PAUSE_MODE_IMMEDIATE" {
+		out["last_stop_revision"] = rev
+	}
+	return out
 }
 
 // The states of HivePrincipal.AgentAccessState.
@@ -521,6 +558,38 @@ func (h *FakeHive) Start() (baseURL string, stop func()) {
 		default:
 			writeHiveError(w, code, "refused")
 		}
+	})
+
+	mux.HandleFunc("GET /v1/fleet/pause", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.RLock()
+		body := h.pause
+		h.mu.RUnlock()
+		if body == nil {
+			writeHiveError(w, http.StatusNotFound, "no such endpoint")
+			return
+		}
+		writeJSON(w, http.StatusOK, body)
+	})
+	mux.HandleFunc("GET /v1/fleet/pause/watch", func(w http.ResponseWriter, r *http.Request) {
+		after, err := strconv.ParseUint(r.URL.Query().Get("after_revision"), 10, 64)
+		if err != nil {
+			writeHiveError(w, http.StatusBadRequest, "after_revision")
+			return
+		}
+		h.mu.RLock()
+		rev, changed := h.pauseRev, h.pauseChanged
+		h.mu.RUnlock()
+		if rev <= after {
+			select {
+			case <-changed:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		h.mu.RLock()
+		body := h.pause
+		h.mu.RUnlock()
+		writeJSON(w, http.StatusOK, body)
 	})
 
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {

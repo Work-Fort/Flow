@@ -113,7 +113,10 @@ func (s *Service) CheckAutoStart(ctx context.Context, instID string) {
 
 // StartAutoStart runs RunAutoStart in the background. WaitAutoStart waits for it.
 func (s *Service) StartAutoStart(ctx context.Context) {
-	s.autoStart.wg.Go(func() { s.RunAutoStart(ctx) })
+	s.autoStart.wg.Go(func() {
+		s.awaitFleetPause(ctx)
+		s.RunAutoStart(ctx)
+	})
 }
 
 // RunAutoStart checks every active instance once, for items that became ready
@@ -187,6 +190,9 @@ func (s *Service) autoStartCheck(ctx context.Context, instID string) {
 	cfg, ok := runtimeConfig(inst)
 	if !ok || cfg.AutoStart != autoStartAll || s.cannotStartWorkers() {
 		return
+	}
+	if s.startsPaused(ctx, inst) {
+		return // the resume starts another check
 	}
 	max := cfg.maxParallel()
 	if max < 1 {
