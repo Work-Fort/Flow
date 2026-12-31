@@ -19,6 +19,9 @@ function edgeFade(edges: { start: boolean; end: boolean }): string | undefined {
   return `linear-gradient(to right, ${from}, ${to})`;
 }
 
+/** Cards a lane draws at first, and adds at a time: a lane may hold thousands. */
+const LANE_PAGE = 50;
+
 export interface BoardLane {
   id: string;
   label: string;
@@ -33,12 +36,16 @@ export interface LaneBoardProps<T> {
   lanes: BoardLane[];
   itemsOf: (laneId: string) => T[];
   card: (item: T) => JSX.Element;
+  /** Shown in a lane without cards. */
+  emptyText?: string;
   /** Heading level of the lanes; default 2. */
   level?: 2 | 4;
 }
 
 export function LaneBoard<T>(props: LaneBoardProps<T>) {
   const [expanded, setExpanded] = createSignal<Record<string, boolean>>({});
+  const [limits, setLimits] = createSignal<Record<string, number>>({});
+  const limit = (id: string) => limits()[id] ?? LANE_PAGE;
   const isCollapsed = (l: BoardLane) => !!l.collapsible && !expanded()[l.id];
   const isEmpty = () => props.lanes.every((l) => props.itemsOf(l.id).length === 0);
 
@@ -68,6 +75,9 @@ export function LaneBoard<T>(props: LaneBoardProps<T>) {
       tabindex={isEmpty() ? 0 : undefined}
       style={{
         '--void-board-height': BOARD_HEIGHT,
+        '--void-board-column-width': '16rem',
+        '--void-board-column-gap': 'var(--void-gap-tight)',
+        '--void-board-gap': 'var(--void-gap-inside)',
         'mask-image': edgeFade(edges()),
         // The lane the board snaps to rests clear of the fade.
         'scroll-padding-inline': FADE,
@@ -105,7 +115,20 @@ export function LaneBoard<T>(props: LaneBoardProps<T>) {
           </Show>
         </void-board-column-head>
         <Show when={!isCollapsed(l())}>
-          <For each={items()}>{(item) => props.card(item)}</For>
+          <Show when={items().length === 0 && props.emptyText}>
+            <span data-void-type="caption" data-lane-empty="">{props.emptyText}</span>
+          </Show>
+          <For each={items().slice(0, limit(l().id))}>{(item) => props.card(item)}</For>
+          <Show when={items().length > limit(l().id)}>
+            <void-button
+              variant="ghost"
+              size="sm"
+              data-lane-more=""
+              onClick={() => setLimits((m) => ({ ...m, [l().id]: limit(l().id) + LANE_PAGE }))}
+            >
+              {items().length - limit(l().id)} more
+            </void-button>
+          </Show>
         </Show>
       </void-board-column>
     );

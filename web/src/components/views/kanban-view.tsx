@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createMemo, createSignal, For, Show } from 'solid-js';
-import { FilterPills } from '../primitives/filter-pills';
+import { createMemo, For, Show } from 'solid-js';
 import { TagList } from '../tag-list';
 import { LaneBoard, type BoardLane } from '../primitives/lane-board';
 import { DEFAULT_CARD_FIELDS, columnLabel, itemText, priorityColor } from '../../lib/item-columns';
@@ -10,12 +9,10 @@ import { milestoneLabel } from '../../stores/milestones';
 import type { Step } from '../../stores/templates';
 import type { WorkItem } from '../../stores/work-items';
 
-const ALL_ACTIVE = '__all_active';
-
 /**
  * Step lanes: one per template step, ordered by position, side by side. With
  * active milestones and the workspace in "active" scope, only their items
- * are shown, ordered by milestone rank; filter pills pick one milestone.
+ * are shown, ordered by milestone rank; the workspace may pick one of them.
  */
 export function KanbanView(props: WorkspaceViewProps) {
   const collapsible = (s: Step) => (props.config.collapsed_steps ?? []).some((c) => c === s.id || c === s.key);
@@ -38,8 +35,10 @@ export function KanbanView(props: WorkspaceViewProps) {
   const active = createMemo(() => milestones().filter((m) => m.status === 'active'));
   const activeOnly = () => props.planning?.scope === 'active' && active().length > 0;
 
-  const [pill, setPill] = createSignal(ALL_ACTIVE);
-  const selectedPill = () => (pill() === ALL_ACTIVE || active().some((m) => m.id === pill()) ? pill() : ALL_ACTIVE);
+  const picked = () => {
+    const id = props.planning?.milestoneId;
+    return id && active().some((m) => m.id === id) ? id : undefined;
+  };
 
   // Milestone rank order: index of the item's milestone in the stack, then item rank.
   const order = createMemo(() => new Map(milestones().map((m, i) => [m.id, i])));
@@ -47,7 +46,7 @@ export function KanbanView(props: WorkspaceViewProps) {
     let list = props.items;
     if (activeOnly()) {
       list = list.filter((i) => itemHorizon(i, milestoneById()) === 'active');
-      if (selectedPill() !== ALL_ACTIVE) list = list.filter((i) => i.milestone_id === selectedPill());
+      if (picked()) list = list.filter((i) => i.milestone_id === picked());
       const o = order();
       return [...list].sort(
         (a, b) => (o.get(a.milestone_id ?? '') ?? 1e9) - (o.get(b.milestone_id ?? '') ?? 1e9) || compareRank(a, b)
@@ -63,35 +62,18 @@ export function KanbanView(props: WorkspaceViewProps) {
     return map;
   });
 
-  const pills = createMemo(() => {
-    const counts = new Map<string, number>();
-    for (const i of props.items) if (i.milestone_id) counts.set(i.milestone_id, (counts.get(i.milestone_id) ?? 0) + 1);
-    const total = active().reduce((n, m) => n + (counts.get(m.id) ?? 0), 0);
-    return [
-      { id: ALL_ACTIVE, label: 'All active', count: total },
-      ...active().map((m) => ({ id: m.id, label: milestoneLabel(m), count: counts.get(m.id) ?? 0 })),
-    ];
-  });
-
   return (
-    <void-stack gap="inside">
-      <Show when={activeOnly() && active().length > 1}>
-        <void-toolbar label="Milestone filter">
-          <FilterPills label="Active milestone" options={pills()} value={selectedPill()} onChange={setPill} />
-        </void-toolbar>
-      </Show>
-      <LaneBoard label={props.name} lanes={lanes()} itemsOf={(id) => byStep().get(id) ?? []} card={card} />
-    </void-stack>
+    <LaneBoard label={props.name} lanes={lanes()} itemsOf={(id) => byStep().get(id) ?? []} card={card} emptyText="No items" />
   );
 
   function card(item: WorkItem) {
     const m = () => (item.milestone_id ? milestoneById().get(item.milestone_id) : undefined);
     const below = () => isBelowCutlineStarted(props.template, item, milestoneById());
     const blocked = () => !!props.blocked?.has(item.id);
-    const showMilestone = () => !!m() && !(activeOnly() && selectedPill() !== ALL_ACTIVE);
+    const showMilestone = () => !!m() && !(activeOnly() && picked());
     const bare = () => !blocked() && !below() && item.bucket !== 'icebox' && !showMilestone() && !item.tags?.length && cardFields(item).length === 0;
     return (
-      <void-card padding="sm" data-item={item.id}>
+      <void-card padding="sm" data-item={item.id} style={{ '--void-card-header-rule': 'none' }}>
         <void-card-header>
           <void-card-title>
             <button type="button" onClick={() => props.openItem(item)}>

@@ -322,7 +322,7 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
                     {(r) => (
                       <void-row>
                         <void-row-text>
-                          <void-button variant="ghost" size="sm" data-run-link={r().runId} onClick={() => props.onRun(r().runId)}>
+                          <void-button variant="outline" size="sm" data-run-link={r().runId} onClick={() => props.onRun(r().runId)}>
                             {r().displayName || r().runId}
                           </void-button>
                         </void-row-text>
@@ -552,7 +552,7 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
           </Show>
 
           <void-actions>
-            <void-button variant="ghost" onClick={back}>Back</void-button>
+            <void-button variant="outline" onClick={back}>Back</void-button>
             <Show
               when={page() === 'review'}
               fallback={

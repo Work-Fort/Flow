@@ -102,7 +102,7 @@ export function FieldEditor(props: FieldEditorProps) {
               <Show when={present()}>
                 <void-actions justify="end">
                   <void-button
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
                     color="error"
                     data-action="remove-field"

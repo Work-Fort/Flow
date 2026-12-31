@@ -15,6 +15,7 @@ import { approvalsAPI, commentsAPI, mediaAPI, type Attachment, type Comment, typ
 import { findPrincipal, principalName, type Principal, type PrincipalDirectory } from '../stores/principals';
 import { workItemsAPI, type WorkItemHistoryEntry } from '../stores/work-items';
 import { Markdown } from './markdown';
+import { OverflowMenu } from './primitives/overflow-menu';
 import { createMediaController, MediaGallery, type MediaController } from './media-gallery';
 
 /** "Open in Sharkfin" for an item with a linked Sharkfin message. */
@@ -347,7 +348,7 @@ export function WorkItemActivity(props: Props) {
     return (c.attachment_ids ?? []).map((id) => byId.get(id)).filter((a): a is Attachment => !!a);
   };
 
-  const Heading = (p: { children: string }) => (props.compact ? <h3>{p.children}</h3> : <h2>{p.children}</h2>);
+  const Heading = (p: { children: string }) => (props.compact ? <h3>{p.children}</h3> : <void-section-head><h2>{p.children}</h2></void-section-head>);
 
   function CommentEntry(p: { c: Comment }) {
     const c = () => p.c;
@@ -355,10 +356,10 @@ export function WorkItemActivity(props: Props) {
     const canDelete = () => !props.readOnly && !c().deleted && c().kind !== 'system';
     return (
       <void-row data-timeline="comment" data-comment={c().id} data-comment-kind={c().kind} data-deleted={c().deleted ? '' : undefined}>
-        <void-stack gap="tight">
+        <void-stack gap="tight" style={{ flex: '1', 'min-inline-size': '0' }}>
           <void-actions>
             <void-avatar size="sm" initials={initials(author(c()))} alt={author(c())}></void-avatar>
-            <void-row-text style={{ flex: '1' }}>
+            <void-row-text style={{ flex: '1', 'max-inline-size': 'none' }}>
               <span>
                 <strong data-author="">{author(c())}</strong>
                 <Show when={c().kind !== 'comment'}>
@@ -377,31 +378,31 @@ export function WorkItemActivity(props: Props) {
               </span>
             </void-row-text>
             <Show when={editing() !== c().id && confirmDelete() !== c().id}>
-              <Show when={canEdit()}>
-                <void-button
-                  size="sm"
-                  variant="ghost"
-                  data-action="edit-comment"
-                  disabled={!!rowBusy()}
-                  onClick={() => {
-                    setEditText(c().body);
-                    setEditing(c().id);
-                  }}
-                >
-                  Edit
-                </void-button>
-              </Show>
-              <Show when={canDelete()}>
-                <void-button size="sm" variant="ghost" color="error" data-action="delete-comment" disabled={!!rowBusy()} onClick={() => setConfirmDelete(c().id)}>
-                  Delete
-                </void-button>
-              </Show>
+              <OverflowMenu
+                size="sm"
+                actions={[
+                  ...(canEdit()
+                    ? [{
+                        id: 'edit-comment',
+                        label: 'Edit',
+                        disabled: !!rowBusy(),
+                        onSelect: () => {
+                          setEditText(c().body);
+                          setEditing(c().id);
+                        },
+                      }]
+                    : []),
+                  ...(canDelete()
+                    ? [{ id: 'delete-comment', label: 'Delete', destructive: true, disabled: !!rowBusy(), onSelect: () => setConfirmDelete(c().id) }]
+                    : []),
+                ]}
+              />
             </Show>
             <Show when={confirmDelete() === c().id}>
               <void-button size="sm" variant="filled" color="error" data-action="confirm-delete-comment" disabled={!!rowBusy()} onClick={() => void deleteComment(c().id)}>
                 Confirm delete
               </void-button>
-              <void-button size="sm" variant="ghost" data-action="cancel-delete-comment" disabled={!!rowBusy()} onClick={() => setConfirmDelete(null)}>
+              <void-button size="sm" variant="outline" data-action="cancel-delete-comment" disabled={!!rowBusy()} onClick={() => setConfirmDelete(null)}>
                 Cancel
               </void-button>
             </Show>
@@ -437,7 +438,7 @@ export function WorkItemActivity(props: Props) {
                   <void-button size="sm" variant="filled" data-action="save-comment" disabled={!!rowBusy()} onClick={() => void saveEdit(c().id)}>
                     Save
                   </void-button>
-                  <void-button size="sm" variant="ghost" data-action="cancel-edit" disabled={!!rowBusy()} onClick={() => setEditing(null)}>
+                  <void-button size="sm" variant="outline" data-action="cancel-edit" disabled={!!rowBusy()} onClick={() => setEditing(null)}>
                     Cancel
                   </void-button>
                 </void-actions>
@@ -535,32 +536,35 @@ export function WorkItemActivity(props: Props) {
 
   return (
     <void-stack gap="stack" data-activity={props.itemId}>
-      <section data-drawer-section="attachments" aria-label="Attachments">
-        <void-stack gap="tight">
-          <Heading>Media &amp; files</Heading>
-          <Show when={attachments.error && !attachments()}>
-            <void-banner color="error">
-              <void-banner-description>Could not load attachments: {errorText(attachments.error)}</void-banner-description>
-            </void-banner>
-          </Show>
-          <Show when={refreshError()}>
-            <void-banner color="warning">
-              <void-banner-description>{refreshError()}</void-banner-description>
-            </void-banner>
-          </Show>
-          <Show when={attachments()} fallback={<Show when={attachments.loading}><void-skeleton shape="text" /></Show>}>
-            <MediaGallery
-              itemId={props.itemId}
-              attachments={attachments()!}
-              controller={controller}
-              onExpire={expire}
-              onCapture={props.readOnly ? undefined : insertTimestamp}
-              onDelete={props.readOnly || props.keepFiles ? undefined : deleteAttachment}
-              disabled={sending()}
-            />
-          </Show>
-        </void-stack>
-      </section>
+      {/* The full page leaves out an empty gallery: files are added in the composer. */}
+      <Show when={props.compact || !attachments() || attachments()!.length > 0 || refreshError()}>
+        <section data-drawer-section="attachments" aria-label="Attachments">
+          <void-stack gap="tight">
+            <Heading>Media &amp; files</Heading>
+            <Show when={attachments.error && !attachments()}>
+              <void-banner color="error">
+                <void-banner-description>Could not load attachments: {errorText(attachments.error)}</void-banner-description>
+              </void-banner>
+            </Show>
+            <Show when={refreshError()}>
+              <void-banner color="warning">
+                <void-banner-description>{refreshError()}</void-banner-description>
+              </void-banner>
+            </Show>
+            <Show when={attachments()} fallback={<Show when={attachments.loading}><void-skeleton shape="text" /></Show>}>
+              <MediaGallery
+                itemId={props.itemId}
+                attachments={attachments()!}
+                controller={controller}
+                onExpire={expire}
+                onCapture={props.readOnly ? undefined : insertTimestamp}
+                onDelete={props.readOnly || props.keepFiles ? undefined : deleteAttachment}
+                disabled={sending()}
+              />
+            </Show>
+          </void-stack>
+        </section>
+      </Show>
 
       <section data-drawer-section="comments" aria-label="Activity">
         <void-stack gap="tight">
@@ -663,7 +667,7 @@ export function WorkItemActivity(props: Props) {
                   <void-compose-input-description>Enter to send · Shift+Enter for a new line · drop or paste files</void-compose-input-description>
                   <void-compose-input-actions>
                     <void-dropzone-trigger>
-                      <void-button size="sm" variant="ghost" data-action="attach">
+                      <void-button size="sm" variant="outline" data-action="attach">
                         Attach
                       </void-button>
                     </void-dropzone-trigger>

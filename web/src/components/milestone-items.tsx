@@ -96,6 +96,7 @@ export function MilestoneItems(props: MilestoneItemsProps) {
       <LaneBoard
         label={`${label} board`}
         level={4}
+        emptyText="No items"
         lanes={b.lanes.map((l) => ({ id: l.id, label: l.name || l.key, badge: l.type === 'gate' ? 'gate' : undefined }))}
         itemsOf={(id) => b.items.get(id) ?? []}
         card={(i) => card(i, b.lifecycle)}
@@ -105,7 +106,7 @@ export function MilestoneItems(props: MilestoneItemsProps) {
 
   function card(item: WorkItem, showStep: boolean) {
     return (
-      <void-card padding="sm" data-item={item.id}>
+      <void-card padding="sm" data-item={item.id} style={{ '--void-card-header-rule': 'none' }}>
         <void-card-header>
           <void-card-title>{link(item)}</void-card-title>
         </void-card-header>

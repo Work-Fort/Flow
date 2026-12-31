@@ -50,7 +50,8 @@ async function mount() {
   return el;
 }
 
-const button = (el: Element, sel: string) => el.querySelector(`void-button${sel}`);
+// A button in the head or an item of its menu.
+const button = (el: Element, sel: string) => el.querySelector(sel);
 // Solid 2 binds primitive custom-element props as attributes (the element
 // class reflects them); <void-button> is not defined in jsdom.
 const disabled = (el: Element | null) => !!el?.hasAttribute('disabled');
@@ -64,7 +65,8 @@ describe('WorkItemDetail', () => {
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} />, el);
     await tick();
     expect(el.querySelector('[data-testid="current-step"]')!.textContent).toBe('To Do');
-    expect(button(el, '[data-transition="trn_start"]')!.textContent).toContain('Doing');
+    expect(button(el, '[data-testid="head-actions"] void-button[data-transition="trn_start"]')!.textContent).toBe('Start');
+    expect(el.querySelector('[data-testid="callout"]')).toBeNull();
     expect(button(el, '[data-transition="trn_submit"]')).toBeNull();
     expect(el.querySelector('a[href="https://example.test/pr/12"]')).not.toBeNull();
     expect(button(el, '[data-action="approve"]')).toBeNull();
@@ -77,7 +79,7 @@ describe('WorkItemDetail', () => {
     render(() => <WorkItemDetail itemId="wi_1" onBack={() => {}} boardHref={(id) => `/forts/main/flow/b/${id}`} onOpenBoard={(id) => opened.push(id)} />, el);
     await tick();
     const link = el.querySelector('a[data-action="open-board"]')!;
-    expect(link.textContent).toBe('flow-sdlc board');
+    expect(link.textContent).toBe('flow-sdlc');
     expect(link.getAttribute('href')).toBe('/forts/main/flow/b/ins_1');
     click(link);
     expect(opened).toEqual(['ins_1']);
@@ -278,12 +280,13 @@ describe('WorkItemDetail read view', () => {
     expect(el.querySelector('void-input, void-textarea, select')).toBeNull();
     expect(el.querySelector('h1')!.textContent).toBe('Fix bug');
     const summary = el.querySelector('[data-testid="summary"]')!;
-    for (const t of ['To Do', 'normal', 'Unassigned', 'flow-sdlc', 'Flow Project']) expect(summary.textContent).toContain(t);
+    for (const t of ['normal', 'Unassigned', 'flow-sdlc', 'Flow Project']) expect(summary.textContent).toContain(t);
     expect(summary.querySelector('time')!.getAttribute('datetime')).toBe('2026-01-02T00:00:00Z');
 
     const desc = el.querySelector('[data-testid="description"] void-prose')!;
     expect(desc.querySelector('h3')!.textContent).toBe('Goal');
-    expect(desc.querySelector('li input[type="checkbox"]')).not.toBeNull();
+    expect(desc.querySelector('li input')).toBeNull();
+    expect(desc.querySelector('li [role="img"]')!.getAttribute('aria-label')).toBe('Done');
     expect(desc.querySelector('script')).toBeNull();
     expect(desc.textContent).toContain('<script>alert(1)</script>');
 
@@ -302,7 +305,7 @@ describe('WorkItemDetail read view', () => {
   it('says so when there is no description or field', async () => {
     routes(template, undefined, { description: ' ', fields: {} });
     const el = await mount();
-    expect(el.querySelector('[data-testid="no-description"]')!.textContent).toBe('No description');
+    expect(el.querySelector('[data-testid="no-description"]')!.textContent).toBe('No description yet.');
     expect(el.querySelector('[data-testid="item-fields"]')).toBeNull();
   });
 

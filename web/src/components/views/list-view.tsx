@@ -5,6 +5,7 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { DataTable, type DataTableColumn } from '../primitives/data-table';
 import { ItemLink } from '../primitives/item-link';
+import { OverflowMenu, type OverflowAction } from '../primitives/overflow-menu';
 import { StackedSections, type StackedSection } from '../primitives/stacked-sections';
 import { errorText } from '../../lib/errors';
 import { TagList } from '../tag-list';
@@ -31,6 +32,8 @@ export function ListView(props: WorkspaceViewProps) {
 
   const [pending, setPending] = createSignal<string | null>(null);
   const [error, setError] = createSignal('');
+  /** The item whose milestone is being picked. */
+  const [picking, setPicking] = createSignal<string | null>(null);
 
   async function place(item: WorkItem, body: PlacementBody | null) {
     if (!body || !props.planning) return;
@@ -104,82 +107,62 @@ export function ListView(props: WorkspaceViewProps) {
       const m = item.milestone_id ? milestoneById().get(item.milestone_id) : undefined;
       return m && m.status !== 'completed' ? m.id : '';
     };
+    const firstInTop = () => firstOf(top!.id);
+    const actions = (): OverflowAction[] => [
+      { id: 'rank-up', label: 'Move up', disabled: busy() || idx() <= 0, onSelect: () => void place(item, rankMove(group, item, -1)) },
+      { id: 'rank-down', label: 'Move down', disabled: busy() || idx() < 0 || idx() >= group.length - 1, onSelect: () => void place(item, rankMove(group, item, 1)) },
+      { id: 'change-milestone', label: 'Change milestone', disabled: busy(), onSelect: () => setPicking(item.id) },
+      ...(canPromote
+        ? [{
+            id: 'promote',
+            label: 'Move to Active',
+            title: `Move to ${milestoneLabel(top!)}`,
+            disabled: busy(),
+            onSelect: () => void place(item, { ...moveToMilestone(top!.id), ...(firstInTop() ? { before_item_id: firstInTop() } : {}) }),
+          }]
+        : []),
+      ...(iced ? [] : [{ id: 'icebox', label: 'Move to Icebox', destructive: true, disabled: busy(), onSelect: () => void place(item, { bucket: 'icebox' }) }]),
+    ];
     return (
-      <void-actions data-plan={item.id}>
-        <void-button
-          variant="ghost"
-          size="sm"
-          data-action="rank-up"
-          aria-label={`Move ${item.title || item.id} up`}
-          title="Move up"
-          disabled={busy() || idx() <= 0}
-          onClick={() => void place(item, rankMove(group, item, -1))}
-        >
-          ↑
-        </void-button>
-        <void-button
-          variant="ghost"
-          size="sm"
-          data-action="rank-down"
-          aria-label={`Move ${item.title || item.id} down`}
-          title="Move down"
-          disabled={busy() || idx() < 0 || idx() >= group.length - 1}
-          onClick={() => void place(item, rankMove(group, item, 1))}
-        >
-          ↓
-        </void-button>
-        <void-select size="sm" aria-label={`Milestone for ${item.title || item.id}`}>
-          <select
-            data-action="move-milestone"
-            disabled={busy()}
-            onChange={(e: Event) => {
-              const el = e.currentTarget as HTMLSelectElement;
-              const v = el.value;
-              // The item's placement is the source of truth: show it until
-              // the move lands and the item comes back updated.
-              el.value = placement();
-              if (v === placement()) return;
-              if (v === '__icebox') void place(item, { bucket: 'icebox' });
-              else void place(item, moveToMilestone(v));
-            }}
-          >
-            <For each={openMilestones()}>
-              {(m) => (
-                <option value={m.id} selected={placement() === m.id}>
-                  {milestoneLabel(m)}
-                </option>
-              )}
-            </For>
-            <option value="" selected={placement() === ''}>
-              Unassigned
-            </option>
-            <option value="__icebox" selected={placement() === '__icebox'}>Icebox</option>
-          </select>
-        </void-select>
-        <Show when={canPromote}>
-          <void-button
-            size="sm"
-            variant="ghost"
-            data-action="promote"
-            title={`Move to ${milestoneLabel(top!)}`}
-            disabled={busy()}
-            onClick={() => void place(item, { ...moveToMilestone(top!.id), ...(firstOf(top!.id) ? { before_item_id: firstOf(top!.id) } : {}) })}
-          >
-            Promote
-          </void-button>
+      <void-actions data-plan={item.id} justify="end" style={{ 'flex-wrap': 'nowrap' }}>
+        <Show when={picking() === item.id}>
+          <void-select size="sm" aria-label={`Milestone for ${item.title || item.id}`}>
+            <select
+              data-action="move-milestone"
+              disabled={busy()}
+              ref={(el: HTMLSelectElement) => setTimeout(() => el.focus())}
+              onKeyDown={(e: KeyboardEvent) => {
+                if (e.key === 'Escape') setPicking(null);
+              }}
+              onBlur={() => setPicking(null)}
+              onChange={(e: Event) => {
+                const v = (e.currentTarget as HTMLSelectElement).value;
+                setPicking(null);
+                if (v !== placement()) void place(item, moveToMilestone(v));
+              }}
+            >
+              <Show when={iced}>
+                <option value="__icebox" selected disabled>Icebox</option>
+              </Show>
+              <For each={openMilestones()}>
+                {(m) => (
+                  <option value={m.id} selected={placement() === m.id}>
+                    {milestoneLabel(m)}
+                  </option>
+                )}
+              </For>
+              <option value="" selected={placement() === ''}>
+                Unassigned
+              </option>
+            </select>
+          </void-select>
         </Show>
-        <Show
-          when={iced}
-          fallback={
-            <void-button size="sm" variant="ghost" data-action="icebox" disabled={busy()} onClick={() => void place(item, { bucket: 'icebox' })}>
-              Icebox
-            </void-button>
-          }
-        >
-          <void-button size="sm" variant="outline" color="info" data-action="unicebox" disabled={busy()} onClick={() => void place(item, { bucket: 'backlog' })}>
+        <Show when={iced && picking() !== item.id}>
+          <void-button size="sm" variant="outline" data-action="unicebox" disabled={busy()} onClick={() => void place(item, { bucket: 'backlog' })}>
             Un-icebox
           </void-button>
         </Show>
+        <OverflowMenu size="sm" actions={actions()} />
       </void-actions>
     );
   }

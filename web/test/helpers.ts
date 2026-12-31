@@ -77,10 +77,34 @@ export function choose(el: Element | null | undefined, value: string) {
   flush();
 }
 
+/** Clicks a control; an item of a `<void-dropdown-menu>` is chosen instead (fires `void-select`). */
 export function click(el: Element | null | undefined) {
   if (!el) throw new Error('element not found');
+  if (el.tagName === 'VOID-DROPDOWN-MENU-ITEM') {
+    if (!el.hasAttribute('disabled')) el.dispatchEvent(new CustomEvent('void-select', { bubbles: true, detail: { value: el.getAttribute('value') } }));
+    flush();
+    return;
+  }
   el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
   flush();
+}
+
+const CONTROL = 'void-button, void-select, void-input, void-combobox, void-segmented-control, void-switch, void-nav-menu, void-nav-links > a';
+
+/**
+ * The rows of controls under `root` that show more than `max` of them. What a
+ * closed menu or popover holds is not on the row; its trigger is.
+ */
+export function crowdedRows(root: Element, max = 4): string[] {
+  const rows = root.querySelectorAll('void-toolbar, void-actions, void-nav-bar, void-page-head, void-section-head, void-row, void-drawer-actions');
+  return Array.from(rows).flatMap((row) => {
+    const folded = (c: Element) => {
+      const panel = c.closest('void-dropdown-menu-content, void-popover-content, void-nav-menu-content');
+      return !!panel && row.contains(panel);
+    };
+    const shown = Array.from(row.querySelectorAll(CONTROL)).filter((c) => !folded(c));
+    return shown.length > max ? [`${row.tagName.toLowerCase()}: ${shown.map((c) => c.getAttribute('data-action') ?? c.tagName.toLowerCase()).join(', ')}`] : [];
+  });
 }
 
 export const template = {
