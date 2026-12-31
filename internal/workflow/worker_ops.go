@@ -185,9 +185,12 @@ type WorkerInfo struct {
 	// waiting_for_person (a person is assigned), spawn_failed,
 	// start_pending (a start is running, or Flow runs it again after a restart),
 	// exited, reaped, stopped, torn_down, missing or unknown (runtime unreachable).
-	State        string               `json:"state"`
-	Live         *domain.WorkerStatus `json:"live,omitempty"`
-	InspectError string               `json:"inspect_error,omitempty"`
+	State string               `json:"state"`
+	Live  *domain.WorkerStatus `json:"live,omitempty"`
+	// ToolVM is the VM in which the worker's tools run, if it has one. Only
+	// InspectItemWorker sets it.
+	ToolVM       *WorkerToolVMInfo `json:"tool_vm,omitempty"`
+	InspectError string            `json:"inspect_error,omitempty"`
 
 	LastEvent   string     `json:"last_event,omitempty"`
 	LastEventAt *time.Time `json:"last_event_at,omitempty"`
@@ -609,6 +612,7 @@ func (s *Service) InspectItemWorker(ctx context.Context, workItemID string) (*Wo
 		return nil, err
 	}
 	info.WipBranch = s.wipBranch(ctx, inst, cfg, item)
+	info.ToolVM = s.toolVMInfo(ctx, cfg, item)
 	return &info, nil
 }
 
@@ -935,6 +939,7 @@ func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.Workflow
 		return
 	case !domain.WorkerStateDead(st.State):
 		s.heartbeatWorker(ctx, st, item.ID, spawnID)
+		s.sweepHeldToolVM(ctx, cfg, item)
 		return
 	case w.sparedByGrace(item.ID, h.spawned, st):
 		return

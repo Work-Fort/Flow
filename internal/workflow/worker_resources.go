@@ -42,7 +42,7 @@ func keepsResourcesInScope(inst *domain.WorkflowInstance) bool {
 	return cfg.KeepResourcesInScope == nil || *cfg.KeepResourcesInScope
 }
 
-// CheckInstanceRuntimeConfig refuses bad review_flags, bad nodes and more than one runtime
+// CheckInstanceRuntimeConfig refuses bad review_flags, bad nodes, a bad tool_vm and more than one runtime
 // config. Only the first
 // one counts, and which one is first can change when the instance is loaded
 // again: the checks of a save would look at another one than its workers use.
@@ -55,6 +55,9 @@ func (s *Service) CheckInstanceRuntimeConfig(configs []domain.IntegrationConfig)
 				return err
 			}
 			if err := s.checkWorkerNodes(ic.Config); err != nil {
+				return err
+			}
+			if err := checkToolVM(ic.Config); err != nil {
 				return err
 			}
 		}
@@ -238,6 +241,9 @@ func (s *Service) namedResources(inst *domain.WorkflowInstance) []domain.WorkerR
 	}
 	add(domain.WorkerResourceDrive, spec.MasterDrive)
 	add(domain.WorkerResourceDrive, spec.SecretsDrive)
+	if tool, err := parseToolVM(cfg.ToolVM); err == nil && tool != nil {
+		add(domain.WorkerResourceDrive, tool.DependencyDrive)
+	}
 	shares := slices.Concat(spec.Shares, cfg.RoutingShares, slices.Sorted(maps.Values(cfg.CredentialSourceShares)))
 	for _, share := range shares {
 		if strings.TrimSpace(share) != s.workerDefaults().AuthParentShare { // never mounted

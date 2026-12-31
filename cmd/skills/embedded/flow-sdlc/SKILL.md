@@ -277,6 +277,23 @@ Add a `"runtime"` integration config to an instance to give each work item its o
   ```
 - With quota routing, a worker that exits with code 80 (its account's quota is used up) starts again on the next account in the same workspace: Flow removes the VM and `sec-<item>`, keeps `wrk-<item>`, and starts the next worker on the node that has it. While that node is full or does not answer, the item waits as `waiting_for_slot`; do not use `restart` then, since it discards the unpushed work. With no account left it waits as `waiting_for_budget`; `restart` starts it at once and keeps the workspace. If the drive is gone, the worker starts in a fresh workspace and a chat notice says that unpushed work was lost (`worker_spawn_queued` with `"workspace_lost": true`). Leaving the worker steps, `stop` and any other `restart` remove the drive, so push after every working part.
 
+### Tool VMs
+
+`tool_vm` in the `runtime` config gives each worker attempt a second VM in which the agent's tools run. The runner keeps every credential in its own VM. It needs a worker runtime that uses it (Adjutant's native runner); other workers never ask for one. Without `tool_vm`, nothing changes.
+
+```json
+{"tool_vm":{"image":"registry.example.com/tools:v1","dependency_drive":"app-deps","cores":4,"memory_mib":8192,"root_size":"20G","network_id":"strict","max_duration_sec":7200,"stopped_ttl_sec":600,"user":"1000:1000"}}
+```
+
+- Only `image` is required. `dependency_drive` (toolchains and package caches) is attached read-only and must belong to the instance or its project, like the other drives. `root_size` is also the size of the empty scratch drive at `/workspace` (default `20G`). `max_duration_sec` defaults to the worker's. `user` is a numeric UID or UID:GID.
+- Saving is refused with `shares`, `secret_files`, a root `user` or any other field.
+- The runner calls `POST /v1/items/<id>/worker/tool-vm` with its `FLOW_SPAWN_ATTEMPT_ID`. Flow creates `tool-<item>` and a drive `tls-<item>-…` on the worker's node, and answers with the VM, its node and an exec token for that VM only. A repeat returns the same VM with a new token and ends the earlier ones. The token is in no other answer, log or audit event.
+- Stopping, restarting or losing the worker and leaving the worker step revoke the token and remove the VM with its drive. What was not fetched from it is lost.
+- Holding the worker revokes the token and stops the VM, which ends its processes, but keeps it with `/workspace`, also past `stopped_ttl_sec`. While held, the endpoint answers 409. The release starts the VM again; the same attempt then calls the endpoint again and gets the same VM with a new token.
+- `flow items worker inspect` shows it as `TOOL_VM`. The audit events are `worker_tool_vm_created` and `worker_tool_vm_removed`.
+
+**If you are an agent whose tools run in a tool VM:** the `flow`, `sharkfin` and `combine` CLIs and all credentials are missing there on purpose. You have two tools for Flow, which the runner carries out: comment on your own item, and attach a file to your own item. Commit your work in `/workspace`; the runner fetches, pushes and hands it in. Don't look for keys or try to push.
+
 ### Agent providers (local workers)
 
 With `--worker-runtime=local`, each worker uses one agent provider (`flow providers list`). Flow takes the first of these that is set, and never falls back to another provider:

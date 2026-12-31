@@ -191,6 +191,9 @@ type runtimeInstanceConfig struct {
 	// (review_flags.go). It is parsed there, so that a mistake in it doesn't
 	// turn workers off.
 	ReviewFlags json.RawMessage `json:"review_flags,omitempty"`
+	// ToolVM sets up the VM in which the agent's tools run (tool_vm.go). It is
+	// parsed there, so that a mistake in it doesn't turn workers off.
+	ToolVM json.RawMessage `json:"tool_vm,omitempty"`
 	// KeepResourcesInScope false lets the workers use any share and drive, not
 	// only those that the instance or its project owns (default true;
 	// worker_resources.go).
@@ -245,6 +248,7 @@ type workerState struct {
 	stopper     domain.WorkerStopper
 	cleaner     domain.WorkerCleanupReporter
 	tester      domain.ProviderTester
+	toolVMs     domain.ToolVMLauncher
 
 	testLimits providerTestLimits
 	testing    map[string]bool // provider IDs with a running test, guarded by mu
@@ -297,6 +301,7 @@ func (s *Service) WithWorkers(launcher domain.WorkerLauncher, defaults WorkerDef
 	w.stopper, _ = launcher.(domain.WorkerStopper)
 	w.cleaner, _ = launcher.(domain.WorkerCleanupReporter)
 	w.tester, _ = launcher.(domain.ProviderTester)
+	w.toolVMs, _ = launcher.(domain.ToolVMLauncher)
 	_, w.limitsResources = launcher.(domain.WorkerDriveResolver)
 	s.workers = w
 	return s
@@ -627,12 +632,17 @@ func (s *Service) tryTeardown(ctx context.Context, inst *domain.WorkflowInstance
 	// if the removal fails and is tried again later.
 	s.closeTraces(ctx, rec.WorkItemID)
 	s.workers.dropWatch(rec.WorkItemID)
+	// After the stop, in which the worker may still fetch its work from the tool VM.
+	toolErr := s.removeToolVM(ctx, inst, rec.InstanceID, rec.WorkItemID, rec.NodeURL)
 	var clone *domain.SecretsClone
 	var err error
 	if c := s.workers.cleaner; c != nil {
 		clone, err = c.RemoveWorker(ctx, rec.WorkItemID, rec.NodeURL, rec.KeepWorkspace)
 	} else {
 		err = remove(ctx, rec.WorkItemID, rec.NodeURL)
+	}
+	if toolErr != nil {
+		err = errors.Join(err, toolErr)
 	}
 	if errors.Is(err, domain.ErrNexusBlocked) {
 		// Not a failure: it goes on when the node is approved again.

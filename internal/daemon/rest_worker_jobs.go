@@ -212,6 +212,7 @@ func registerWorkerJobRoutes(api huma.API, svc *workflow.Service, authz *AuthzSe
 	})
 
 	registerJobDetailRoutes(api, svc, authz, mayRead)
+	registerWorkerToolVMRoute(api, svc, authz)
 }
 
 // registerJobDetailRoutes registers what needs access to a job itself: Nexus
