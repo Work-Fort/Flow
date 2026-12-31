@@ -3,6 +3,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -26,12 +27,14 @@ func newProjectsCmd() *cobra.Command {
 	opts := &cliOptions{}
 	cmd := &cobra.Command{
 		Use:   "projects",
-		Short: "Inspect Flow projects, work items, and project audit logs",
+		Short: "Inspect Flow projects, their work items, storage and audit logs, and set the audit retention",
 	}
 	opts.bindPersistentFlags(cmd)
 	cmd.AddCommand(
 		newProjectsListCmd(opts),
 		newProjectsGetCmd(opts),
+		newProjectsUpdateCmd(opts),
+		newProjectsStorageCmd(opts),
 		newProjectsWorkItemsCmd(opts),
 		newProjectsAuditCmd(opts),
 	)
@@ -59,11 +62,7 @@ func newProjectsListCmd(opts *cliOptions) *cobra.Command {
 			tw := newTabWriter(c.OutOrStdout())
 			_, _ = fmt.Fprintln(tw, "ID\tKEY\tNAME\tTEMPLATE\tCHANNEL\tRETENTION_DAYS")
 			for _, p := range items {
-				ret := "permanent"
-				if p.RetentionDays != nil {
-					ret = fmt.Sprintf("%d", *p.RetentionDays)
-				}
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.ID, p.Key, p.Name, p.TemplateID, p.ChannelName, ret)
+				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.ID, p.Key, p.Name, p.TemplateID, p.ChannelName, retentionText(p.RetentionDays))
 			}
 			return tw.Flush()
 		},
@@ -88,11 +87,15 @@ func newProjectsGetCmd(opts *cliOptions) *cobra.Command {
 			if opts.JSON {
 				return writeJSONBytes(c.OutOrStdout(), raw)
 			}
-			tw := newTabWriter(c.OutOrStdout())
-			_, _ = fmt.Fprintf(tw, "ID\t%s\nKEY\t%s\nNAME\t%s\nTEMPLATE\t%s\nCHANNEL\t%s\n", p.ID, p.Key, p.Name, p.TemplateID, p.ChannelName)
-			return tw.Flush()
+			return printProject(c.OutOrStdout(), &p)
 		},
 	}
+}
+
+func printProject(w io.Writer, p *projectVM) error {
+	tw := newTabWriter(w)
+	_, _ = fmt.Fprintf(tw, "ID\t%s\nKEY\t%s\nNAME\t%s\nTEMPLATE\t%s\nCHANNEL\t%s\nRETENTION_DAYS\t%s\n", p.ID, p.Key, p.Name, p.TemplateID, p.ChannelName, retentionText(p.RetentionDays))
+	return tw.Flush()
 }
 
 func newProjectsWorkItemsCmd(opts *cliOptions) *cobra.Command {

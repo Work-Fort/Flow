@@ -1952,6 +1952,7 @@ new flag is needed, or an S3-compatible bucket.
 flow items attach <item-id> ./render.mp4          # or --sharkfin att_... to copy a Sharkfin attachment
 flow items attachments <item-id>
 flow items attachment get <item-id> <att-id> [-o <path>]   # download it
+flow items attachment delete <item-id> <att-id>            # delete it and its file for good
 flow items comment <item-id> "Audio pops at 0:42 @showrunner-lead" [--kind review] [--attachment att_...] [--no-notify]
 flow items comments <item-id>
 ```
@@ -2647,7 +2648,11 @@ flow settings runtime set --nexus-urls=https://a.example:8377,https://b.example:
 flow settings runtime set --nexus-worker-shares=        # an empty value clears a Nexus setting
 flow settings nexus-origins get
 flow settings nexus-origins approve https://b.example:8377 --purpose workers --credential worker-key
+flow settings nexus-origins revoke https://b.example:8377 --purpose workers --credential worker-key
 ```
+
+The server is an argument, because `--url` is the address of Flow in every command. The purposes are `workers`, `jobs` and
+`webhook-replay` (or `replays`).
 
 | Endpoint | |
 | --- | --- |
@@ -2915,6 +2920,23 @@ service that stores objects, and answers with a `workfort.common.v1.StorageUsage
 - `pending_gc_bytes` and `locked_backup_bytes` are always absent: Flow doesn't record them.
 - `page_size` is 50 by default and at most 200. A `page_token` works for an hour, and only for the same caller and
   `bucket_kind`; otherwise it gets 400.
+
+`flow projects storage [<project>]` shows the projects of this answer.
+
+### Projects' retention and bots
+
+```sh
+flow projects update <project> --retention-days 90          # or permanent; older audit events are deleted for good
+flow bots list
+flow bots get <project>
+flow bots create <project> --roles developer,reviewer       # shows the new API key once
+flow bots create <project> --api-key-file ./bot.key         # use a key that you already have
+flow bots rotate-key <project>                              # the old key stops working
+flow bots delete <project>
+```
+
+Reading takes `project:read`, changing the retention `project:write`, and changing a bot `bot:manage`. A project has at most
+one bot.
 
 ### Worker leases
 

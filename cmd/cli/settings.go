@@ -291,6 +291,16 @@ var (
 	}
 )
 
+// nexusPurpose returns the purpose with the CLI's name. "replays" is short for
+// webhook-replay.
+func nexusPurpose(name string) (flowv1.NexusPurpose, bool) {
+	if name = strings.TrimSpace(name); name == "replays" {
+		name = "webhook-replay"
+	}
+	p, ok := nexusPurposes[name]
+	return p, ok
+}
+
 // nameOf returns the CLI's name of v, or "unknown".
 func nameOf[V comparable](names map[string]V, v V) string {
 	for name, have := range names {
@@ -304,9 +314,10 @@ func nameOf[V comparable](names map[string]V, v V) string {
 func newSettingsNexusOriginsCmd(opts *cliOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "nexus-origins", Short: "The Nexus servers that Flow may send its credentials to"}
 	cmd.AddCommand(&cobra.Command{
-		Use:   "get",
-		Short: "Show the approved servers and what is blocked (settings:read or policy:super_admin)",
-		Args:  cobra.NoArgs,
+		Use:     "get",
+		Aliases: []string{"list"},
+		Short:   "Show the approved servers and what is blocked (settings:read or policy:super_admin)",
+		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			var out flowv1.GetTrustedNexusOriginsResponse
 			raw, err := doSettings(c, opts, nexusOriginsPath, nil, &out)
@@ -328,13 +339,18 @@ func newSettingsNexusOriginsChangeCmd(opts *cliOptions, use, short string, put f
 	var credentials []string
 	var expected uint64
 	cmd := &cobra.Command{
-		Use:   use + " <url>",
+		Use:   use + " <server-url>",
 		Short: short,
-		Args:  cobra.ExactArgs(1),
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) != 1 {
+				return errors.New("name one Nexus server as the argument; --url is the address of Flow")
+			}
+			return nil
+		},
 		RunE: func(c *cobra.Command, args []string) error {
-			p, ok := nexusPurposes[purpose]
+			p, ok := nexusPurpose(purpose)
 			if !ok {
-				return errors.New("--purpose: use workers, jobs or webhook-replay")
+				return errors.New("--purpose: use workers, jobs or replays (also called webhook-replay)")
 			}
 			var list []*flowv1.TrustedNexusOrigin
 			for _, name := range trimmed(credentials) {
@@ -364,7 +380,7 @@ func newSettingsNexusOriginsChangeCmd(opts *cliOptions, use, short string, put f
 			return printNexusOrigins(c.OutOrStdout(), opts, &out, raw)
 		},
 	}
-	cmd.Flags().StringVar(&purpose, "purpose", "", "What Flow uses the server for: workers, jobs or webhook-replay")
+	cmd.Flags().StringVar(&purpose, "purpose", "", "What Flow uses the server for: workers, jobs or replays (also called webhook-replay)")
 	cmd.Flags().StringSliceVar(&credentials, "credential", nil, "Credential that Flow may send: none, worker-key, jobs-key, service-token or client-certificate; comma-separated for more")
 	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "Fail unless this is the saved revision (default: the one read just before)")
 	return cmd
@@ -384,6 +400,23 @@ func printNexusOrigins(w io.Writer, opts *cliOptions, s *flowv1.GetTrustedNexusO
 			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\tblocked, not approved (%d references)\n", b.GetUrl(), nameOf(nexusPurposes, b.GetPurpose()), nameOf(nexusCredentials, c), b.GetBlockedReferences())
 		}
 	}
-	_, _ = fmt.Fprintf(tw, "Revision %d\n", s.GetRevision())
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	for _, u := range s.GetCredentialsInUse() {
+		var names []string
+		for _, c := range u.GetCredentials() {
+			names = append(names, nameOf(nexusCredentials, c))
+		}
+		_, _ = fmt.Fprintf(w, "Flow sends for %s: %s\n", nameOf(nexusPurposes, u.GetPurpose()), strings.Join(names, ", "))
+	}
+	_, err := fmt.Fprintf(w, "Revision %d", s.GetRevision())
+	if at := s.GetUpdatedAt(); at != nil {
+		_, err = fmt.Fprintf(w, ", changed %s by %s", at.AsTime().Format(time.RFC3339), cmp.Or(s.GetUpdatedBy(), "the startup flags"))
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(w)
+	return err
 }
