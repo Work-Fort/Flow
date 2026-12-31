@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -66,5 +67,93 @@ func TestCheckInstanceWorkerResources_ToolVMDrive(t *testing.T) {
 		if allowed && err != nil || !allowed && !errors.Is(err, domain.ErrPermissionDenied) {
 			t.Errorf("drive %s: %v, want allowed = %v", drive, err, allowed)
 		}
+	}
+}
+
+// toolLauncher is an inspectingLauncher with tool VMs.
+type toolLauncher struct {
+	*inspectingLauncher
+	vm        *domain.ToolVM
+	specs     []domain.ToolVMSpec
+	removeErr error
+}
+
+func (l *toolLauncher) EnsureToolVM(_ context.Context, spec domain.ToolVMSpec) (*domain.ToolVMGrant, error) {
+	l.specs = append(l.specs, spec)
+	l.vm = &domain.ToolVM{VMID: "tvm-1", VMName: "tool-wi-wk", Node: spec.NodeURL, State: domain.WorkerStateRunning}
+	return &domain.ToolVMGrant{ToolVM: *l.vm, Token: "nxe_secret", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
+func (l *toolLauncher) InspectToolVM(context.Context, string, string) (*domain.ToolVM, error) {
+	if l.vm == nil {
+		return nil, domain.ErrNotFound
+	}
+	return l.vm, nil
+}
+
+func (l *toolLauncher) RemoveToolVM(context.Context, string, string) (*domain.ToolVM, error) {
+	if l.removeErr != nil {
+		return nil, l.removeErr
+	}
+	vm := l.vm
+	l.vm = nil
+	return vm, nil
+}
+
+// The audit log names the VM and never the token or the attempt. A tool VM that
+// can't be removed keeps the teardown open, which tries again.
+func TestToolVM_AuditAndRemovalRetry(t *testing.T) {
+	f := newWorkerFixture(t, `{"node_url":"http://n1","worker_identity":"app-dev","tool_vm":{"image":"img"}}`, `{"combine_repo":"flow"}`, false)
+	l := &toolLauncher{inspectingLauncher: newInspectingLauncher()}
+	f.svc.WithWorkers(l, WorkerDefaults{Image: "img", WorkerSizing: domain.WorkerSizing{MaxDurationSec: 7200}})
+	f.svc.workers.sync = true
+	ctx := context.Background()
+	f.transition(t, "trn_df_start")
+	cur, err := f.svc.CurrentHoldAttempt(ctx, domain.HoldTargetWorker, "wkr_wi_wk")
+	if err != nil || cur == nil {
+		t.Fatalf("attempt = %v, %v", cur, err)
+	}
+	for range 2 {
+		if _, err := f.svc.CreateWorkerToolVM(ctx, WorkerToolVMRequest{WorkItemID: "wi_wk", CallerIDs: []string{"app-dev"}, SpawnAttemptID: cur.SpawnAttemptID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if l.specs[0].MaxDurationSec != 7200 || l.specs[0].NodeURL != "http://n1" {
+		t.Errorf("spec = %+v", l.specs[0])
+	}
+
+	l.removeErr = errors.New("nexus http 500")
+	if _, err := f.svc.StopItemWorker(ctx, "wi_wk", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if f.teardownRecord(t) == nil || l.vm == nil {
+		t.Fatal("the teardown ended although the tool VM is still there")
+	}
+	l.removeErr = nil
+	f.svc.ReconcileWorkerTeardowns(ctx, true)
+	if f.teardownRecord(t) != nil || l.vm != nil {
+		t.Fatal("the retry left the teardown or the tool VM")
+	}
+
+	events, err := f.store.ListAuditEventsByWorkflow(ctx, "ins_wk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := map[domain.AuditEventType]int{}
+	for _, e := range events {
+		count[e.Type]++
+		payload := string(e.Payload)
+		if strings.Contains(payload, "nxe_") {
+			t.Errorf("%s has the token", e.Type)
+		}
+		switch e.Type {
+		case domain.AuditEventWorkerToolVMCreated, domain.AuditEventWorkerToolVMRemoved:
+			if !strings.Contains(payload, `"tvm-1"`) || strings.Contains(payload, cur.SpawnAttemptID) {
+				t.Errorf("%s: %s", e.Type, payload)
+			}
+		}
+	}
+	if count[domain.AuditEventWorkerToolVMCreated] != 1 || count[domain.AuditEventWorkerToolVMRemoved] != 1 {
+		t.Errorf("events = %v, want one creation and one removal", count)
 	}
 }
