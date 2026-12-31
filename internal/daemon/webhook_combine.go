@@ -32,23 +32,20 @@ type combinePushPayload struct {
 }
 
 type combinePushCommit struct {
-	ID     string `json:"id"`
 	Author struct {
 		Name string `json:"name"`
 	} `json:"author"`
 }
 
 // author returns who pushed. Combine sends no sender for a push without an
-// identity; the author of the commit pushed is used then, or "" when that is
-// not known either.
+// identity; the author of the newest commit, which Combine lists first, is used
+// then, or "" when that is not known either.
 func (p combinePushPayload) author() string {
 	if name := strings.TrimSpace(p.Sender.Username); name != "" {
 		return name
 	}
-	for _, c := range p.Commits {
-		if c.ID == p.After {
-			return strings.TrimSpace(c.Author.Name)
-		}
+	if len(p.Commits) > 0 {
+		return strings.TrimSpace(p.Commits[0].Author.Name)
 	}
 	return ""
 }

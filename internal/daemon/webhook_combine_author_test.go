@@ -41,9 +41,9 @@ func TestCombineWebhook_PushAuthor(t *testing.T) {
 		"json sender":  {"push", readSample(t, "combine/webhook_push.json"), "pusher"},
 		"proto sender": {"", readSample(t, "combine/webhook_push.proto.json"), "pusher"},
 		"json commit author": {"push", []byte(`{"repository":{"name":"combine"},"sender":{"username":""},"ref":"refs/heads/master","after":"` + sha + `",
-			"commits":[{"id":"1111","author":{"name":"Bob"}},{"id":"` + sha + `","author":{"name":"Alice"}}]}`), "Alice"},
+			"commits":[{"id":"` + sha + `","author":{"name":"Alice"}},{"id":"1111","author":{"name":"Bob"}}]}`), "Alice"},
 		"proto commit author": {"", []byte(`{"type":"repo.pushed","timestamp":"2026-12-20T10:00:00Z","data":{"repository":{"name":"combine"},"ref":"refs/heads/master","after_sha":"` + sha + `",
-			"commits":[{"sha":"1111","author":{"name":"Bob"}},{"sha":"` + sha + `","author":{"name":"Alice"}}]}}`), "Alice"},
+			"commits":[{"sha":"` + sha + `","author":{"name":"Alice"}},{"sha":"1111","author":{"name":"Bob"}}]}}`), "Alice"},
 		"json none":  {"push", []byte(`{"repository":{"name":"combine"},"sender":{"username":""},"ref":"refs/heads/master","after":"` + sha + `","commits":null}`), ""},
 		"proto none": {"", []byte(`{"type":"repo.pushed","timestamp":"2026-12-20T10:00:00Z","data":{"repository":{"name":"combine"},"ref":"refs/heads/master","after_sha":"` + sha + `"}}`), ""},
 	}
