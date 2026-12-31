@@ -258,16 +258,21 @@ describe('ActionQueue', () => {
     const before = navs.length;
     const pill = q('tr[data-item="wi_3a91c0de"] [data-id-pill]')!;
     const button = pill.querySelector('button[data-action="copy-id"]')!;
-    expect(button.getAttribute('aria-label')).toBe('Copy ID');
-    expect(pill.querySelector('void-tooltip-content')!.textContent).toBe('Copy ID');
-    // The row itself must not hear of it.
-    const heard = vi.fn();
-    q('tr[data-item="wi_3a91c0de"]')!.addEventListener('click', heard);
-    click(button);
+    const result = pill.querySelector('[role="status"]')!;
+    expect(button.getAttribute('aria-label')).toBe('Copy ID wi_3a91c0de');
+    expect(button.getAttribute('title')).toBe('Copy ID');
+    expect(result.textContent).toBe('');
+    // The ID and the icon are one button.
+    click(button.querySelector('[data-item-id]'));
     await tick();
     expect(copied).toEqual(['wi_3a91c0de']);
-    expect(pill.querySelector('void-tooltip-content')!.textContent).toBe('Copied');
-    expect(pill.querySelector('[role="status"]')!.textContent).toBe('Copied');
+    click(button.querySelector('svg'));
+    await tick();
+    expect(copied).toEqual(['wi_3a91c0de', 'wi_3a91c0de']);
+    expect(result.textContent).toBe('Copied');
+    // Tapping the result opens nothing either.
+    click(result);
+    await tick();
     expect(navs).toHaveLength(before);
     expect(q('void-drawer[data-drawer="action"]')!.hasAttribute('open')).toBe(false);
   });

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // A work item's ID exactly as people type and copy it: in the monospace face
-// and its own case, also inside labels that the theme sets in capitals. A quiet
-// button beside it copies the ID.
+// and its own case, also inside labels that the theme sets in capitals. The ID
+// and the icon beside it are one quiet button that copies the ID.
 import { createSignal, onCleanup } from 'solid-js';
-import { VISUALLY_HIDDEN } from '../../lib/visually-hidden';
 
 const COPY = 'M9 9h11v11H9zM5 15H4V4h11v1';
 const CHECK = 'M5 12.5l4.5 4.5L19 7.5';
@@ -21,9 +20,7 @@ export function ItemID(props: { id: string }) {
 
   const resultText = () => (result() === 'copied' ? 'Copied' : result() === 'failed' ? 'Could not copy' : '');
 
-  async function copy(e: MouseEvent) {
-    // The ID may stand in a row or card that opens on click.
-    e.stopPropagation();
+  async function copy() {
     let next: 'copied' | 'failed' = 'copied';
     try {
       await navigator.clipboard.writeText(props.id);
@@ -37,37 +34,64 @@ export function ItemID(props: { id: string }) {
   }
 
   return (
-    <span style={{ position: 'relative', display: 'inline-flex', 'align-items': 'center', gap: '0.25em', 'white-space': 'nowrap', ...OWN_CASE }}>
-      <span data-item-id="" style={{ 'font-family': 'var(--void-font-mono)', ...OWN_CASE }}>
-        {props.id}
+    // The ID may stand in a row that opens on click: neither the button nor the
+    // result beside it may open it.
+    <span
+      onClick={(e: MouseEvent) => e.stopPropagation()}
+      style={{ position: 'relative', display: 'inline-flex', 'align-items': 'center', 'white-space': 'nowrap', ...OWN_CASE }}
+    >
+      <button
+        type="button"
+        data-action="copy-id"
+        title="Copy ID"
+        aria-label={`Copy ID ${props.id}`}
+        onClick={copy}
+        style={{
+          display: 'inline-flex',
+          'align-items': 'center',
+          gap: '0.375em',
+          // A taller target that does not make its line taller or move the ID.
+          // It grows downwards only: the title above is often a link.
+          padding: '0 0.375rem 0.625rem',
+          margin: '0 -0.375rem -0.625rem',
+          border: '0',
+          background: 'none',
+          color: 'inherit',
+          font: 'inherit',
+          cursor: 'pointer',
+          // No zoom on a double tap, so a tap copies at once.
+          'touch-action': 'manipulation',
+          ...OWN_CASE,
+        }}
+      >
+        <span data-item-id="" style={{ 'font-family': 'var(--void-font-mono)', ...OWN_CASE }}>
+          {props.id}
+        </span>
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d={result() === 'copied' ? CHECK : result() === 'failed' ? CROSS : COPY} />
+        </svg>
+      </button>
+      {/* To the right and no taller than the line: a tooltip would reach into
+          the title, which stands above the ID in the queue and the drawer and
+          below it on the item's page. Over what follows, so nothing moves. */}
+      <span
+        role="status"
+        style={{
+          position: 'absolute',
+          'inset-block': '0',
+          'inset-inline-start': '100%',
+          'z-index': '1',
+          display: 'inline-flex',
+          'align-items': 'center',
+          'margin-inline-start': '0.375rem',
+          'padding-inline': result() ? '0.375rem' : '0',
+          'border-radius': 'var(--void-radius-sm)',
+          background: 'var(--void-color-text)',
+          color: 'var(--void-color-text-on-accent)',
+        }}
+      >
+        {resultText()}
       </span>
-      {/* Open while there is a result to show: a touch screen has no hover. */}
-      <void-tooltip open={result() ? true : undefined}>
-        <void-tooltip-trigger>
-          <button
-            type="button"
-            data-action="copy-id"
-            aria-label="Copy ID"
-            onClick={copy}
-            style={{
-              display: 'inline-flex',
-              padding: '0.375rem',
-              // A target of 24px that does not make its line taller.
-              'margin-block': '-0.375rem',
-              border: '0',
-              background: 'none',
-              color: 'inherit',
-              cursor: 'pointer',
-            }}
-          >
-            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d={result() === 'copied' ? CHECK : result() === 'failed' ? CROSS : COPY} />
-            </svg>
-          </button>
-        </void-tooltip-trigger>
-        <void-tooltip-content>{resultText() || 'Copy ID'}</void-tooltip-content>
-      </void-tooltip>
-      <span role="status" style={VISUALLY_HIDDEN}>{resultText()}</span>
     </span>
   );
 }

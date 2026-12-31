@@ -95,17 +95,17 @@ describe('work item callout', () => {
     const { el } = await open();
     const crumb = el.querySelector('void-breadcrumbs')!;
     const button = crumb.querySelector('button[data-action="copy-id"]')!;
-    const tooltip = crumb.querySelector('void-tooltip')!;
+    const result = crumb.querySelector<HTMLElement>('[role="status"]')!;
     vi.useFakeTimers();
     try {
       click(button);
       await vi.advanceTimersByTimeAsync(0);
       expect(copied).toEqual(['wi_1']);
-      expect(tooltip.querySelector('void-tooltip-content')!.textContent).toBe('Copied');
-      expect(tooltip.hasAttribute('open')).toBe(true);
+      expect(result.textContent).toBe('Copied');
+      // To the right of the ID, never over a title above or below it.
+      expect(result.style.insetInlineStart || result.style.getPropertyValue('inset-inline-start')).toBe('100%');
       await vi.advanceTimersByTimeAsync(2000);
-      expect(tooltip.querySelector('void-tooltip-content')!.textContent).toBe('Copy ID');
-      expect(tooltip.hasAttribute('open')).toBe(false);
+      expect(result.textContent).toBe('');
     } finally {
       vi.useRealTimers();
     }
