@@ -624,6 +624,7 @@ func (s *Service) NexusHoldEvent(ctx context.Context, vmID, event string, vh *ne
 			}
 			if created {
 				s.recordHoldAudit(ctx, holdAudit(domain.AuditEventHoldCreated, stored, actor, domain.HoldActor{}, ""), stored)
+				s.toolVMHeld(ctx, stored)
 				s.notifyHold(stored)
 			}
 			open = stored

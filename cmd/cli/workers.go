@@ -28,6 +28,15 @@ type workerStatusVM struct {
 	StoppedAt    *time.Time `json:"stopped_at,omitempty"`
 }
 
+// workerToolVM mirrors tool_vm in GET /v1/items/{id}/worker.
+type workerToolVM struct {
+	VMID   string `json:"vm_id,omitempty"`
+	VMName string `json:"vm_name"`
+	Node   string `json:"node,omitempty"`
+	State  string `json:"state"`
+	Error  string `json:"error,omitempty"`
+}
+
 // workerVM mirrors GET /v1/workers and GET /v1/items/{id}/worker.
 type workerVM struct {
 	WorkItemID      string          `json:"work_item_id"`
@@ -37,6 +46,7 @@ type workerVM struct {
 	InWorkerSteps   bool            `json:"in_worker_steps"`
 	State           string          `json:"state"`
 	Live            *workerStatusVM `json:"live,omitempty"`
+	ToolVM          *workerToolVM   `json:"tool_vm,omitempty"`
 	InspectError    string          `json:"inspect_error,omitempty"`
 	LastEvent       string          `json:"last_event,omitempty"`
 	LastEventAt     *time.Time      `json:"last_event_at,omitempty"`
@@ -415,6 +425,11 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 				if l.StoppedAt != nil {
 					row("STOPPED", fmtTime(l.StoppedAt))
 				}
+			}
+			if v := w.ToolVM; v != nil {
+				row("TOOL_VM", strings.Join(strings.Fields(v.VMName+" "+v.VMID+" "+v.State), " "))
+				row("TOOL_VM_NODE", v.Node)
+				row("TOOL_VM_ERROR", oneLine(v.Error, 300))
 			}
 			row("LAST_EVENT", strings.TrimSpace(w.LastEvent+" "+fmtTimeIf(w.LastEventAt)))
 			if w.SpawnedAt != nil {

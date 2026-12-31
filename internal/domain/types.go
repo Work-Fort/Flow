@@ -407,6 +407,10 @@ const (
 	// whether the worker pushed to its WipBranch while it was stopping. It is
 	// not one of WorkerLifecycleEvents: it changes nothing about the worker.
 	AuditEventWorkerWorkSave AuditEventType = "worker_work_save"
+	// AuditEventWorkerToolVMCreated and AuditEventWorkerToolVMRemoved record the VM
+	// in which a worker attempt's tools run. They never hold its exec token.
+	AuditEventWorkerToolVMCreated AuditEventType = "worker_tool_vm_created"
+	AuditEventWorkerToolVMRemoved AuditEventType = "worker_tool_vm_removed"
 	// AuditEventRemoteDeviceAttached and AuditEventRemoteDeviceReleased record
 	// the remote devices Nexus leased to a worker VM or job, and their release
 	// when it stopped.

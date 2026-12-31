@@ -53,6 +53,7 @@ func (s *Service) CreateHold(ctx context.Context, in CreateHoldInput) (*domain.H
 	}
 	if created {
 		s.recordHoldAudit(ctx, holdAudit(domain.AuditEventHoldCreated, stored, in.Actor, in.Delegate, ""), stored)
+		s.toolVMHeld(ctx, stored)
 		// The worker's VM may have been recorded since the attempt was read.
 		// The hold is stored, so this runs even if the caller is gone.
 		ctx := context.WithoutCancel(ctx)
