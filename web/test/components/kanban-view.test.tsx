@@ -6,7 +6,8 @@ import { KanbanView } from '../../src/components/views/kanban-view';
 import type { WorkspaceViewProps } from '../../src/lib/view-registry';
 import { orderedSteps, type Template } from '../../src/stores/templates';
 import type { WorkItem } from '../../src/stores/work-items';
-import { click, planningTemplate, workItem } from '../helpers';
+import type { Milestone } from '../../src/stores/milestones';
+import { click, planningMilestones, planningTemplate, workItem } from '../helpers';
 
 let dispose: (() => void) | undefined;
 afterEach(() => dispose?.());
@@ -84,7 +85,7 @@ describe('KanbanView', () => {
   it('keeps cards to what matters', () => {
     const { card } = mount(
       [{ id: 'wi_1' }, { id: 'wi_2', priority: 'high', assigned_agent_id: 'agt_1' }, { id: 'wi_3' }],
-      { blocked: new Set(['wi_3']), ownerName: () => 'Infra Dev' }
+      { blocked: new Map([['wi_3', 'Blocked by Move DB']]), ownerName: () => 'Infra Dev' }
     );
     expect(card('wi_1').textContent).toBe('Fix bug');
     expect(card('wi_1').querySelector('void-card-body')).toBeNull();
@@ -93,6 +94,16 @@ describe('KanbanView', () => {
     // Keys a board asks for are always shown.
     dispose!();
     expect(mount([{ id: 'wi_1' }], { config: { card_fields: ['priority'] } }).card('wi_1').textContent).toContain('normal');
+  });
+
+  it('colours only the priority: the milestone is grey text', () => {
+    const { card } = mount([{ id: 'wi_1', priority: 'high', milestone_id: 'ms_a1' }, { id: 'wi_2', milestone_id: 'ms_a1' }], {
+      planning: { milestones: planningMilestones as unknown as Milestone[], scope: 'all', place: async () => {} },
+    });
+    const m = card('wi_1').querySelector('[data-milestone="ms_a1"]')!;
+    expect([m.tagName, m.getAttribute('data-void-type'), m.textContent]).toEqual(['SPAN', 'caption', '#1 GA']);
+    expect(Array.from(card('wi_1').querySelectorAll('void-badge')).map((b) => b.textContent)).toEqual(['high']);
+    expect(card('wi_2').querySelector('void-badge')).toBeNull();
   });
 
   it('has no cutline without an active milestone', () => {

@@ -261,6 +261,38 @@ describe('ActionQueue', () => {
     expect(badges('wi_2')).toEqual(['high']);
   });
 
+  it('colours only high and critical priorities', async () => {
+    routes({ items: ['low', 'normal', 'high', 'critical'].map((priority) => entry({ id: `wi_${priority}`, priority })) });
+    mount({ mode: 'all' });
+    await tick();
+    const shown = ['low', 'normal', 'high', 'critical'].map((p) => {
+      const l = q(`tr[data-item="wi_${p}"] [data-priority]`)!;
+      return [l.textContent, l.tagName, l.getAttribute('color')];
+    });
+    expect(shown).toEqual([
+      ['low', 'SPAN', null],
+      ['normal', 'SPAN', null],
+      ['high', 'VOID-BADGE', 'warning'],
+      ['critical', 'VOID-BADGE', 'error'],
+    ]);
+  });
+
+  it('shows titles bold, as row text without an underline', async () => {
+    routes();
+    mount({ mode: 'all' });
+    await tick();
+    expect(q('td > void-row-text > strong > a[data-action="open-item"]')!.textContent).toBe('Rotate the key');
+  });
+
+  it('keeps 24px around the toolbar', async () => {
+    routes();
+    mount({ mode: 'all' });
+    await tick();
+    const stack = q('void-toolbar')!.parentElement!;
+    expect([stack.tagName, stack.getAttribute('gap')]).toEqual(['VOID-STACK', 'stack']);
+    expect(stack.contains(q('void-table'))).toBe(true);
+  });
+
   it('shows the tags of each item in both modes', async () => {
     for (const mode of ['needs', 'all'] as const) {
       routes({ items: [entry({ tags: ['docs', 'ga'] }), entry({ id: 'wi_2' })] });

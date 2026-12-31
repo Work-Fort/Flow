@@ -26,7 +26,7 @@ export function AgentPoolView() {
   }
 
   return (
-    <>
+    <void-stack gap="stack">
       <void-page-head>
         <h1>Agent Pool</h1>
       </void-page-head>
@@ -101,6 +101,6 @@ export function AgentPoolView() {
           </void-rows>
         </Show>
       </Show>
-    </>
+    </void-stack>
   );
 }

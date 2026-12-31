@@ -10,7 +10,6 @@ import type { QueueFilters } from '../lib/deeplink';
 import { formatDateTime, formatShortDateTime } from '../lib/datetime';
 import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
-import { priorityColor } from '../lib/item-columns';
 import { parseTags } from '../lib/tags';
 import {
   ACTION_KINDS,
@@ -27,11 +26,11 @@ import {
   setFacet,
   SORTS,
   STATES,
-  toneColor,
   type QueueMode,
   type QuickFilter,
 } from '../lib/queue-filters';
 import { createResource } from '../lib/resource';
+import { toneColor } from '../lib/step-tone';
 import type { Instance } from '../stores/instances';
 import { assigneeLabel } from '../stores/principals';
 import type { Project } from '../stores/projects';
@@ -40,6 +39,8 @@ import type { Template } from '../stores/templates';
 import { workItemsAPI, type WorkItem } from '../stores/work-items';
 import { FilterChips, FilterPopover } from './primitives/filter-popover';
 import { ItemID } from './primitives/item-id';
+import { ItemLink } from './primitives/item-link';
+import { PriorityLabel } from './priority-label';
 import { TagList } from './tag-list';
 
 /** The built-in human-action template and its one-click completion. */
@@ -114,10 +115,6 @@ function FacetSelect(props: FacetSelectProps) {
 
 const asOptions = <T extends { id: string; name: string }>(list: readonly T[] | undefined) => (list ?? []).map((x) => ({ value: x.id, label: x.name }));
 const plain = (list: readonly string[]) => list.map((v) => ({ value: v, label: v }));
-
-function isPlainClick(e: MouseEvent) {
-  return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
-}
 
 export function ActionQueue(props: Props) {
   const directory = usePrincipals();
@@ -208,7 +205,7 @@ export function ActionQueue(props: Props) {
     (e.templateId === HUMAN_ACTION.template || e.templateKey === 'human-action') && e.currentStepId === HUMAN_ACTION.open;
 
   return (
-    <>
+    <void-stack gap="stack">
       <void-page-head>
         <h1>{props.mode === 'needs' ? 'Action Queue' : 'All Issues'}</h1>
         <void-actions>
@@ -343,17 +340,13 @@ export function ActionQueue(props: Props) {
                         }}
                       >
                         <td>
-                          <a
-                            href={props.itemHref(entry.id, entry.projectId)}
-                            data-action="open-item"
-                            onClick={(e: MouseEvent) => {
-                              if (!isPlainClick(e)) return;
-                              e.preventDefault();
-                              openDrawer(entry);
-                            }}
-                          >
-                            {entry.title || entry.id}
-                          </a>
+                          <void-row-text>
+                            <strong>
+                              <ItemLink href={props.itemHref(entry.id, entry.projectId)} onOpen={() => openDrawer(entry)}>
+                                {entry.title || entry.id}
+                              </ItemLink>
+                            </strong>
+                          </void-row-text>
                           <void-actions>
                             <span data-void-type="caption" data-id-pill=""><ItemID id={entry.id} /></span>
                             <TagList tags={entry.tags} />
@@ -376,7 +369,7 @@ export function ActionQueue(props: Props) {
                         </td>
                         <td data-assignee="">{assigneeLabel(directory()?.principals, entry.assignedAgentId)}</td>
                         <td>
-                          <void-badge size="sm" variant="outline" color={priorityColor(entry.priority)}>{entry.priority}</void-badge>
+                          <PriorityLabel priority={entry.priority} />
                         </td>
                         <td style={{ 'white-space': 'nowrap' }} title={entry.dueAt ? formatDateTime(entry.dueAt) : undefined}>
                           {entry.dueAt ? formatShortDateTime(entry.dueAt) : '—'}
@@ -440,6 +433,6 @@ export function ActionQueue(props: Props) {
         onClose={() => props.onNavigate({ drawerItemId: null }, 'push')}
         onChanged={(_item: WorkItem) => refresh()}
       />
-    </>
+    </void-stack>
   );
 }

@@ -46,7 +46,7 @@ describe('Workspace', () => {
   it('shows tags on cards and in the list, and keeps the items that have all picked tags', async () => {
     routes({ items: [workItem({ tags: ['docs', 'ga'] }), workItem({ id: 'wi_2', title: 'Write tests', tags: ['docs'] }), workItem({ id: 'wi_3', title: 'No tags' })] });
     const el = document.createElement('div');
-    render(() => <Workspace instanceId="ins_1" onOpenItem={() => {}} onOpenItemId={() => {}} />, el);
+    render(() => <Workspace instanceId="ins_1" onOpenItem={() => {}} />, el);
     await tick();
     const cards = () => Array.from(el.querySelectorAll('[data-item]')).map((c) => c.getAttribute('data-item'));
     const tagsOf = (id: string) => Array.from(el.querySelectorAll(`[data-item="${id}"] void-tag`)).map((t) => t.textContent);
@@ -71,7 +71,7 @@ describe('Workspace', () => {
   it('defaults to a kanban board with lanes ordered by step position', async () => {
     routes();
     const el = document.createElement('div');
-    render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} onOpenItemId={() => {}} />, el);
+    render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} />, el);
     await tick();
     const lanes = Array.from(el.querySelectorAll('[data-lane]')).map((l) => l.getAttribute('data-lane'));
     expect(lanes).toEqual(['stp_todo', 'stp_doing', 'stp_review']);
@@ -84,12 +84,12 @@ describe('Workspace', () => {
   it('heads the board with its name, project and progress, kept current after a create', async () => {
     routes();
     const el = document.createElement('div');
-    render(() => <Workspace instanceId="ins_1" onOpenItem={() => {}} onOpenItemId={() => {}} />, el);
+    render(() => <Workspace instanceId="ins_1" onOpenItem={() => {}} />, el);
     await tick();
     expect(el.querySelector('h1')!.textContent).toBe('flow-sdlc');
     expect(el.querySelector('[data-testid="board-project"]')!.textContent).toBe('Flow');
     expect(el.querySelector('void-page-head void-progress')!.getAttribute('value')).toBe('100');
-    expect(el.querySelector('[data-progress="ins_1"]')!.textContent).toContain('2/2 done · 1 in progress');
+    expect(el.querySelector('[data-progress="ins_1"]')!.textContent).toBe('2/2 done');
     click(el.querySelector('void-button[data-action="new-item"]'));
     input(el.querySelector('void-input[name="title"]'), 'More');
     click(el.querySelector('void-button[data-action="create-item"]'));
@@ -97,31 +97,48 @@ describe('Workspace', () => {
     expect(el.querySelector('[data-progress="ins_1"]')!.textContent).toContain('2/3 done');
   });
 
-  it('shows blockers and owners from the board summary and opens them by ID', async () => {
-    const calls = routes({
+  it('keeps the head to one line and the progress, and marks blocked items on their card', async () => {
+    routes({
       overview: {
         blocked: [{ id: 'wi_1', title: 'Fix bug', step_id: 'stp_todo', blockers: [{ id: 'wi_far', title: 'Far away', instance_id: 'ins_9' }], hidden_blocker: false }],
         active: [{ id: 'wi_2', title: 'Write tests', step_id: 'stp_doing', assigned_agent_id: 'bob' }],
       },
     });
     const el = document.createElement('div');
-    const opened: string[] = [];
-    render(() => <Workspace instanceId="ins_1" onOpenItem={() => {}} onOpenItemId={(id, inst) => opened.push(`${inst.id}/${id}`)} />, el);
+    render(() => <Workspace instanceId="ins_1" onOpenItem={() => {}} />, el);
     await tick();
-    expect(el.querySelector('[data-overview="blocked"]')!.textContent).toBe('Blocked Fix bug by Far away');
-    expect(el.querySelector('[data-overview="owners"]')!.textContent).toBe('bob on Write tests');
-    expect(el.querySelector('[data-item="wi_1"] [data-cue="blocked"]')).not.toBeNull();
+    const head = el.querySelector('void-page-head')!;
+    const actions = head.querySelector<HTMLElement>('void-actions')!;
+    expect(actions.getAttribute('style')).toMatch(/grid-row-end: ?span 1/);
+    expect(actions.querySelector('void-select[aria-label="Workflow instance"]')).not.toBeNull();
+    expect(actions.querySelector('[data-action="new-item"]')).not.toBeNull();
+    expect(head.querySelector('[data-step-counts]')).toBeNull();
+    expect(head.textContent).not.toContain('Fix bug');
+    expect(head.textContent).not.toContain('Write tests');
+    expect(el.querySelector('[data-item="wi_1"] [data-cue="blocked"]')!.getAttribute('title')).toBe('Blocked by Far away');
     expect(el.querySelector('[data-item="wi_2"] [data-cue="blocked"]')).toBeNull();
     expect(el.querySelector('void-board')!.getAttribute('aria-label')).toBe('flow-sdlc');
-    click(el.querySelectorAll('[data-overview="blocked"] a')[1]);
-    expect(opened).toEqual(['ins_1/wi_far']);
-    expect(calls.some((c) => c.url.includes('wi_far'))).toBe(false);
+    choose(el.querySelector('void-segmented-control'), 'list');
+    await tick();
+    expect(el.querySelector('[data-row="wi_1"] [data-cue="blocked"]')!.getAttribute('title')).toBe('Blocked by Far away');
+    expect(el.querySelector('[data-row="wi_1"] void-state[data-step]')!.textContent).toBe('To Do');
+  });
+
+  it('keeps 24px around the toolbar', async () => {
+    routes();
+    const el = document.createElement('div');
+    render(() => <Workspace instanceId="ins_1" onOpenItem={() => {}} />, el);
+    await tick();
+    const stack = el.querySelector('void-toolbar')!.parentElement!;
+    expect([stack.tagName, stack.getAttribute('gap')]).toEqual(['VOID-STACK', 'stack']);
+    expect(stack.contains(el.querySelector('void-page-head'))).toBe(true);
+    expect(stack.contains(el.querySelector('void-board'))).toBe(true);
   });
 
   it('opens an instance named by its key', async () => {
     routes();
     const el = document.createElement('div');
-    render(() => <Workspace instanceId="flow-key" onOpenItem={() => {}} onOpenItemId={() => {}} />, el);
+    render(() => <Workspace instanceId="flow-key" onOpenItem={() => {}} />, el);
     await tick();
     expect(el.querySelector('h1')!.textContent).toBe('flow-sdlc');
     expect(el.querySelector('[data-lane]')).not.toBeNull();
@@ -130,7 +147,7 @@ describe('Workspace', () => {
   it('does not open another board when the requested one is not readable', async () => {
     const calls = routes();
     const el = document.createElement('div');
-    render(() => <Workspace instanceId="ins_hidden" onOpenItem={() => {}} onOpenItemId={() => {}} />, el);
+    render(() => <Workspace instanceId="ins_hidden" onOpenItem={() => {}} />, el);
     await tick();
     expect(el.querySelector('[data-testid="board-missing"]')).not.toBeNull();
     expect(el.querySelector('[data-lane]')).toBeNull();
@@ -145,7 +162,7 @@ describe('Workspace', () => {
     routes({ instanceUI: { default_view: 'list', table_columns: ['step', 'requirements'] }, templateUI: { default_view: 'kanban' } });
     const el = document.createElement('div');
     const opened: string[] = [];
-    render(() => <Workspace projectId="prj_1" onOpenItem={(wi) => opened.push(wi.id)} onOpenItemId={() => {}} />, el);
+    render(() => <Workspace projectId="prj_1" onOpenItem={(wi) => opened.push(wi.id)} />, el);
     await tick();
     expect(el.querySelector('table')).not.toBeNull();
     const headers = Array.from(el.querySelectorAll('th')).map((th) => th.textContent);
@@ -165,7 +182,7 @@ describe('Workspace', () => {
     routes({ instanceUI: { default_view: 'queue' } });
     localStorage.setItem('flow.workspace.view.ins_1', 'inbox');
     const el = document.createElement('div');
-    render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} onOpenItemId={() => {}} />, el);
+    render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} />, el);
     await tick();
     // queue/inbox are unknown; template has 3 steps so the default (kanban) applies.
     expect(el.querySelector('[data-lane]')).not.toBeNull();
@@ -174,7 +191,7 @@ describe('Workspace', () => {
   it('filters by search text', async () => {
     routes({ instanceUI: { default_view: 'list' } });
     const el = document.createElement('div');
-    render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} onOpenItemId={() => {}} />, el);
+    render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} />, el);
     await tick();
     input(el.querySelector('void-input[type="search"]'), 'tests');
     expect(el.textContent).toContain('Write tests');
@@ -184,7 +201,7 @@ describe('Workspace', () => {
   it('quick-creates an item via POST /v1/instances/{id}/items', async () => {
     const calls = routes();
     const el = document.createElement('div');
-    render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} onOpenItemId={() => {}} />, el);
+    render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} />, el);
     await tick();
     click(el.querySelector('void-button[data-action="new-item"]'));
     input(el.querySelector('void-input[name="title"]'), 'Login broken');

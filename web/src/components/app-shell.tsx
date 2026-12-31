@@ -48,6 +48,24 @@ const NAV_MORE: NavEntry[] = [
   { screen: 'settings', label: 'Settings', path: 'settings' },
 ];
 
+/** "More" while the current screen is under it: the look `<void-nav-links>`
+ *  gives its current link, which `<void-nav-menu-item current>` does not have. */
+const MORE_LINK = {
+  'min-block-size': 'var(--void-control-height-sm)',
+  'padding-block': '0',
+  'padding-inline': 'var(--void-control-padding)',
+  'border-radius': 'var(--void-control-radius)',
+  'font-size': 'var(--void-type-body-size)',
+  'font-weight': 'inherit',
+  'line-height': 'var(--void-leading-tight)',
+};
+const MORE_CURRENT = {
+  ...MORE_LINK,
+  background: 'var(--void-nav-links-item-surface-selected, var(--void-item-surface-selected))',
+  color: 'var(--void-nav-links-item-ink-selected, var(--void-item-ink-selected))',
+  'box-shadow': 'inset 0 calc(-1 * var(--void-item-border-width-selected)) 0 0 var(--void-item-border-selected)',
+};
+
 export function AppShell(props: { connected: boolean; route?: string; fort?: string }) {
   const [screen, setScreen] = createSignal<Screen>('inbox');
   // Cross-project issue queue (Action Queue / All Issues): facets and the
@@ -75,10 +93,10 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     setSelectedWorkItem(item ?? null);
   }
 
-  function openFromBoard(id: string, inst: Instance, item?: WorkItem) {
+  function openFromBoard(item: WorkItem, inst: Instance) {
     setDetailFrom('work-items');
     setSelectedInstanceId(inst.id);
-    openWorkItem(id, item);
+    openWorkItem(item.id, item);
     syncUrl('push');
   }
   // The project wizard, and the setup it shows once one runs.
@@ -315,6 +333,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     syncUrl('push');
   }
 
+  const moreCurrent = () => NAV_MORE.some((n) => n.screen === navScreen());
   const navLink = (n: NavEntry) => (
     <a
       href={`${base()}/${n.path}`}
@@ -341,9 +360,9 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
           <For each={NAV}>{navLink}</For>
         </void-nav-links>
         <void-nav-menu aria-label="More" style={{ order: '2', flex: 'none' }}>
-          <void-nav-menu-item current={NAV_MORE.some((n) => n.screen === navScreen()) || undefined}>
+          <void-nav-menu-item>
             <void-nav-menu-trigger>
-              <button type="button" data-nav-more="">
+              <button type="button" data-nav-more="" aria-current={moreCurrent() ? 'true' : undefined} style={moreCurrent() ? MORE_CURRENT : MORE_LINK}>
                 More
                 <svg viewBox="0 0 12 12" width="0.75em" height="0.75em" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-caret="">
                   <path d="M2 4l4 4 4-4" />
@@ -437,8 +456,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                 instanceId={selectedInstanceId()}
                 onInstanceChange={(id) => { setSelectedInstanceId(id); syncUrl('replace'); }}
                 itemHref={itemHref}
-                onOpenItem={(wi: WorkItem, inst: Instance) => openFromBoard(wi.id, inst, wi)}
-                onOpenItemId={openFromBoard}
+                onOpenItem={openFromBoard}
               />
             }
           >

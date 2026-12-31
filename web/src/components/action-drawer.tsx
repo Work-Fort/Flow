@@ -3,6 +3,9 @@
 // answers (complete / decline or another transition, approve / reject at a
 // gate) with a note, without leaving the queue.
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
+import { PriorityLabel } from './priority-label';
+import { StepState } from './step-state';
+import { toneColor } from '../lib/step-tone';
 import { AssigneePicker } from './assignee-picker';
 import { GateSubject, hasGateSubject } from './gate-subject';
 import { Markdown } from './markdown';
@@ -18,7 +21,6 @@ import { createGateSubject } from '../lib/gate-subject';
 import { ItemID } from './primitives/item-id';
 import { OverflowMenu } from './primitives/overflow-menu';
 import { TagList } from './tag-list';
-import { priorityColor } from '../lib/item-columns';
 import { actionBadge } from '../lib/queue-filters';
 import { createResource } from '../lib/resource';
 import { fetchInstance } from '../stores/instances';
@@ -91,7 +93,6 @@ export function ActionDrawer(props: Props) {
     Object.entries(fields()).filter(([k, v]) => !SHOWN_ELSEWHERE.has(k) && v !== null && v !== undefined && v !== '')
   );
   const title = () => current()?.title || entry()?.title || props.itemId || '';
-  const stepLabel = () => (template() ? stepName(template(), current()?.current_step_id ?? '') : entry()?.status || current()?.current_step_id || '');
   const priority = () => current()?.priority || entry()?.priority || 'normal';
   const due = () => str('due_at') || entry()?.dueAt || '';
   const requester = () => str('requester') || entry()?.requester || '';
@@ -204,13 +205,16 @@ export function ActionDrawer(props: Props) {
             </Show>
 
             <void-actions>
-              <void-badge variant="outline" color={isGate() ? 'notice' : 'default'} data-testid="drawer-step">
-                {stepLabel()}
-              </void-badge>
+              <Show
+                when={template() && current()}
+                fallback={<void-state color={toneColor(entry()?.tone)} data-testid="drawer-step">{entry()?.status || current()?.current_step_id || ''}</void-state>}
+              >
+                <StepState template={template()} stepId={current()!.current_step_id} data-testid="drawer-step" />
+              </Show>
               <Show when={badge()}>
                 <void-badge size="sm" color={badge()!.color} data-testid="drawer-action-kind">{badge()!.label}</void-badge>
               </Show>
-              <void-badge size="sm" variant="outline" color={priorityColor(priority())}>{priority()}</void-badge>
+              <PriorityLabel priority={priority()} />
               <TagList tags={current()?.tags} />
               <void-spacer></void-spacer>
               <SharkfinButton link={current()?.sharkfin} />

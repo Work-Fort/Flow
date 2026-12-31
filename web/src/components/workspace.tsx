@@ -5,7 +5,7 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { Dynamic } from '@solidjs/web';
 import { usePrincipals } from './assignee-picker';
-import { BoardOverview } from './board-overview';
+import { BoardProgressLine } from './board-progress';
 import { FilterChips, FilterPopover, type Chip } from './primitives/filter-popover';
 import { ViewShell } from './primitives/view-shell';
 import { QuickCreateDialog } from './quick-create-dialog';
@@ -16,12 +16,12 @@ import { compareRank } from '../lib/planning';
 import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig, resolveView } from '../lib/ui-config';
 import type { ViewRegistry } from '../lib/view-registry';
-import { boardsAPI } from '../stores/boards';
+import { blockedBy, boardsAPI } from '../stores/boards';
 import { fetchInstances, type Instance } from '../stores/instances';
 import { fetchInstanceMilestones, milestoneLabel } from '../stores/milestones';
 import { assigneeLabel } from '../stores/principals';
 import { fetchTemplate, orderedSteps } from '../stores/templates';
-import { PRIORITIES, workItemPath, workItemsAPI, type CreateWorkItemBody, type PlacementBody, type WorkItem } from '../stores/work-items';
+import { PRIORITIES, workItemsAPI, type CreateWorkItemBody, type PlacementBody, type WorkItem } from '../stores/work-items';
 
 interface Props {
   projectId?: string | null;
@@ -29,8 +29,6 @@ interface Props {
   instanceId?: string | null;
   registry?: ViewRegistry;
   onOpenItem: (item: WorkItem, instance: Instance) => void;
-  /** Opens an item of any board by ID, coming from `instance`'s board. */
-  onOpenItemId: (id: string, instance: Instance) => void;
   /** Link target of an item (open in a new tab). */
   itemHref?: (item: Pick<WorkItem, 'id'>) => string;
   onInstanceChange?: (instanceId: string) => void;
@@ -87,7 +85,7 @@ export function Workspace(props: Props) {
   const [summary, { refetch: refetchSummary }] = createResource(() => instance()?.id, boardsAPI.get);
   // The previous board's summary stays until the next one has loaded.
   const board = () => (summary()?.instance_id === instance()?.id ? summary() : undefined);
-  const blocked = createMemo(() => new Set((board()?.overview?.blocked ?? []).map((i) => i.id)));
+  const blocked = createMemo(() => new Map((board()?.overview?.blocked ?? []).map((i) => [i.id, blockedBy(i)])));
   const principals = usePrincipals();
   const ownerName = (id: string) => assigneeLabel(principals()?.principals, id);
   const projectLabel = () => board()?.project_name ?? props.projectName;
@@ -211,21 +209,12 @@ export function Workspace(props: Props) {
     <ViewShell
       title={<>{instance()?.name ?? 'Board'}</>}
       summary={
-        <>
+        <void-cluster gap="inside">
           <Show when={projectLabel()}>
-            <p data-testid="board-project">{projectLabel()}</p>
+            <span data-void-type="caption" data-testid="board-project">{projectLabel()}</span>
           </Show>
-          <Show when={board()}>
-            {(b) => (
-              <BoardOverview
-                board={b()}
-                ownerName={ownerName}
-                itemHref={(i) => props.itemHref?.(i) ?? workItemPath(i.id)}
-                onOpenItem={(id) => props.onOpenItemId(id, instance()!)}
-              />
-            )}
-          </Show>
-        </>
+          <Show when={board()}>{(b) => <BoardProgressLine board={b()} />}</Show>
+        </void-cluster>
       }
       views={viewOptions()}
       activeView={activeView()}

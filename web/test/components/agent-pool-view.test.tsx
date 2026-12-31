@@ -35,5 +35,7 @@ describe('AgentPoolView', () => {
       ['Idle', 'default'],
     ]);
     expect(el.querySelectorAll('void-badge')).toHaveLength(0);
+    const stack = el.querySelector('void-toolbar')!.parentElement!;
+    expect([stack.tagName, stack.getAttribute('gap')]).toEqual(['VOID-STACK', 'stack']);
   });
 });
