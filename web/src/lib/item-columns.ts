@@ -55,16 +55,15 @@ export function itemText(item: WorkItem, key: string, stepName?: (id: string) =>
   return formatFieldValue(v);
 }
 
-export function priorityColor(p: string): 'error' | 'warning' | 'default' | 'info' {
+/** Badge colour of a priority that should stand out; the others have none. */
+export function priorityColor(p: string): 'error' | 'warning' | undefined {
   switch (p) {
     case 'critical':
       return 'error';
     case 'high':
       return 'warning';
-    case 'low':
-      return 'info';
     default:
-      return 'default';
+      return undefined;
   }
 }
 

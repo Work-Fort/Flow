@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createMemo, For, Show } from 'solid-js';
+import { PriorityLabel } from '../priority-label';
 import { TagList } from '../tag-list';
 import { LaneBoard, type BoardLane } from '../primitives/lane-board';
-import { DEFAULT_CARD_FIELDS, columnLabel, itemText, priorityColor } from '../../lib/item-columns';
+import { DEFAULT_CARD_FIELDS, columnLabel, itemText } from '../../lib/item-columns';
 import { compareRank, isBelowCutlineStarted, itemHorizon } from '../../lib/planning';
 import type { WorkspaceViewProps } from '../../lib/view-registry';
 import { milestoneLabel } from '../../stores/milestones';
@@ -85,7 +86,7 @@ export function KanbanView(props: WorkspaceViewProps) {
           <void-card-body>
             <void-actions>
               <Show when={blocked()}>
-                <void-badge size="sm" color="error" data-cue="blocked">blocked</void-badge>
+                <void-badge size="sm" color="error" data-cue="blocked" title={props.blocked!.get(item.id)}>blocked</void-badge>
               </Show>
               <Show when={below()}>
                 <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
@@ -96,9 +97,7 @@ export function KanbanView(props: WorkspaceViewProps) {
                 <void-badge size="sm" variant="outline" color="info" data-cue="icebox">icebox</void-badge>
               </Show>
               <Show when={showMilestone()}>
-                <void-badge size="sm" variant="outline" color={m()!.status === 'active' ? 'info' : 'default'} data-milestone={m()!.id}>
-                  {milestoneLabel(m()!)}
-                </void-badge>
+                <span data-void-type="caption" data-milestone={m()!.id}>{milestoneLabel(m()!)}</span>
               </Show>
               <For each={cardFields(item)}>
                 {(key) => (
@@ -106,7 +105,7 @@ export function KanbanView(props: WorkspaceViewProps) {
                     when={key === 'priority'}
                     fallback={<span data-void-type="caption" title={columnLabel(key)}>{cardText(item, key)}</span>}
                   >
-                    <void-badge size="sm" variant="outline" color={priorityColor(item.priority)}>{item.priority}</void-badge>
+                    <PriorityLabel priority={item.priority} />
                   </Show>
                 )}
               </For>

@@ -58,3 +58,10 @@ export const boardsAPI = {
   get: async (instanceId: string): Promise<Board | undefined> =>
     ((await flowAPI.get<Board[] | null>(`/v1/boards?instance_id=${encodeURIComponent(instanceId)}`)) ?? [])[0],
 };
+
+/** "Blocked by Move DB, Buy disks and an item you can't see". */
+export function blockedBy(item: BlockedItem): string {
+  const names = item.blockers.map((b) => b.title || b.id).join(', ');
+  const hidden = item.hidden_blocker ? "an item you can't see" : '';
+  return `Blocked by ${[names, hidden].filter(Boolean).join(' and ')}`;
+}

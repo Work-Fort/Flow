@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Generic view-shell chrome: a page head (title, picker, actions), a
-// one-line toolbar (search box, filters, view switcher), the applied filters,
-// then the active view. Domain-agnostic. Render it as the first child of a
-// `<void-page>`.
+// Generic view-shell chrome: a page head (title, picker and actions on one
+// line, a summary under it), a one-line toolbar (search box, filters, view
+// switcher), the applied filters, then the active view. Domain-agnostic.
 import { For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { eventValue, listen } from '../../lib/events';
@@ -35,13 +34,14 @@ export interface ViewShellProps {
 
 export function ViewShell(props: ViewShellProps) {
   return (
-    <>
+    <void-stack gap="stack">
       <void-page-head>
         <Show when={props.title}>
           <h1>{props.title}</h1>
         </Show>
         {props.summary}
-        <void-actions>
+        {/* On the title's line only, not across the summary; a narrow page still puts it on a row of its own. */}
+        <void-actions style={{ 'grid-row-end': 'span 1', 'align-self': 'center' }}>
           {props.controls}
           {props.actions}
         </void-actions>
@@ -82,6 +82,6 @@ export function ViewShell(props: ViewShellProps) {
       </void-toolbar>
       {props.chips}
       {props.children}
-    </>
+    </void-stack>
   );
 }

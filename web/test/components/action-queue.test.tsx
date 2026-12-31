@@ -240,6 +240,59 @@ describe('ActionQueue', () => {
     expect(q('[data-empty]')!.textContent).toContain('Nothing needs your action');
   });
 
+  it('shows the step as a dot and a word, so only action and priority are badges', async () => {
+    routes({
+      items: [
+        entry({ action_kind: 'approval', step_type: 'gate', status: 'Review', tone: 'warning' }),
+        entry({ id: 'wi_2', status: 'Failed', tone: 'danger', action_kind: '' }),
+        entry({ id: 'wi_3', status: '', tone: '', action_kind: '' }),
+      ],
+    });
+    mount({ mode: 'all' });
+    await tick();
+    const state = (id: string) => q(`tr[data-item="${id}"] void-state`)!;
+    expect(['wi_1', 'wi_2', 'wi_3'].map((id) => [state(id).textContent, state(id).getAttribute('color')])).toEqual([
+      ['Review', 'warning'],
+      ['Failed', 'error'],
+      ['stp_ha_open', 'default'],
+    ]);
+    const badges = (id: string) => Array.from(el.querySelectorAll(`tr[data-item="${id}"] void-badge`)).map((b) => b.textContent);
+    expect(badges('wi_1')).toEqual(['Awaiting Approval', 'high']);
+    expect(badges('wi_2')).toEqual(['high']);
+  });
+
+  it('colours only high and critical priorities', async () => {
+    routes({ items: ['low', 'normal', 'high', 'critical'].map((priority) => entry({ id: `wi_${priority}`, priority })) });
+    mount({ mode: 'all' });
+    await tick();
+    const shown = ['low', 'normal', 'high', 'critical'].map((p) => {
+      const l = q(`tr[data-item="wi_${p}"] [data-priority]`)!;
+      return [l.textContent, l.tagName, l.getAttribute('color')];
+    });
+    expect(shown).toEqual([
+      ['low', 'SPAN', null],
+      ['normal', 'SPAN', null],
+      ['high', 'VOID-BADGE', 'warning'],
+      ['critical', 'VOID-BADGE', 'error'],
+    ]);
+  });
+
+  it('shows titles bold, as row text without an underline', async () => {
+    routes();
+    mount({ mode: 'all' });
+    await tick();
+    expect(q('td > void-row-text > strong > a[data-action="open-item"]')!.textContent).toBe('Rotate the key');
+  });
+
+  it('keeps 24px around the toolbar', async () => {
+    routes();
+    mount({ mode: 'all' });
+    await tick();
+    const stack = q('void-toolbar')!.parentElement!;
+    expect([stack.tagName, stack.getAttribute('gap')]).toEqual(['VOID-STACK', 'stack']);
+    expect(stack.contains(q('void-table'))).toBe(true);
+  });
+
   it('shows the tags of each item in both modes', async () => {
     for (const mode of ['needs', 'all'] as const) {
       routes({ items: [entry({ tags: ['docs', 'ga'] }), entry({ id: 'wi_2' })] });

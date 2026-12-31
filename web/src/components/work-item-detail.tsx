@@ -5,6 +5,8 @@
 // the activity; metadata sits beside it. Editing, planning and the fields of a
 // move open only when asked for.
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from 'solid-js';
+import { PriorityLabel } from './priority-label';
+import { StepState } from './step-state';
 import { FieldEditor } from './primitives/field-editor';
 import { ItemID } from './primitives/item-id';
 import { isPlainClick, ItemLink } from './primitives/item-link';
@@ -35,7 +37,6 @@ import { SharkfinButton, WorkItemActivity } from './work-item-activity';
 import { eventValue, listen } from '../lib/events';
 import { parseTags } from '../lib/tags';
 import { TagList } from './tag-list';
-import { priorityColor } from '../lib/item-columns';
 import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig } from '../lib/ui-config';
 import { fetchInstance } from '../stores/instances';
@@ -593,9 +594,7 @@ export function WorkItemDetail(props: Props) {
         <h1>{item()?.title || props.itemId}</h1>
         <Show when={item()}>
           <p>
-            <void-badge variant="outline" color={currentStep()?.type === 'gate' ? 'notice' : 'default'} data-testid="current-step">
-              {sName(item()!.current_step_id)}
-            </void-badge>
+            <StepState template={template()} stepId={item()!.current_step_id} data-testid="current-step" />
             <Show when={currentStep()?.type === 'gate'}>
               {' '}
               <void-badge size="sm" color="notice">gate</void-badge>
@@ -992,7 +991,7 @@ export function WorkItemDetail(props: Props) {
                     <div>
                       <dt>Priority</dt>
                       <dd>
-                        <void-badge size="sm" variant="outline" color={priorityColor(item()!.priority)}>{item()!.priority || 'normal'}</void-badge>
+                        <PriorityLabel priority={item()!.priority || 'normal'} />
                       </dd>
                     </div>
                     <div>

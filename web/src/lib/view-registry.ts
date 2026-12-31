@@ -32,8 +32,8 @@ export interface WorkspaceViewProps {
   /** Link target of an item (open in a new tab); defaults to its canonical path. */
   itemHref?: (item: WorkItem) => string;
   planning?: WorkspacePlanning;
-  /** IDs of the items with an open blocker. */
-  blocked?: ReadonlySet<string>;
+  /** The items with an open blocker, by ID, each with what blocks it. */
+  blocked?: ReadonlyMap<string, string>;
   /** Display name of an assignee; defaults to the stored value. */
   ownerName?: (id: string) => string;
 }
