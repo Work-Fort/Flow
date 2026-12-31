@@ -70,3 +70,32 @@ func TestVocabulary_RenderEvent_NoCrashOnNilFields(t *testing.T) {
 		t.Errorf("expected text/template <no value> sentinel, got %q", text)
 	}
 }
+
+func TestVocabulary_RenderEvent_CommitLandedAuthor(t *testing.T) {
+	templates := map[string]string{
+		"guarded": `Commit on {{index .Payload "branch"}}: {{index .Payload "commit_sha"}}{{with index .Payload "author"}} by {{.}}{{end}}`,
+		"stored":  `Commit on {{index .Payload "branch"}}: {{index .Payload "commit_sha"}} by {{index .Payload "author"}}`,
+	}
+	cases := map[string]struct {
+		payload map[string]any
+		want    string
+	}{
+		"author":       {map[string]any{"branch": "main", "commit_sha": "abc", "author": "alice"}, "Commit on main: abc by alice"},
+		"empty author": {map[string]any{"branch": "main", "commit_sha": "abc", "author": ""}, "Commit on main: abc"},
+		"no author":    {map[string]any{"branch": "main", "commit_sha": "abc"}, "Commit on main: abc"},
+	}
+	for tn, tmpl := range templates {
+		for cn, c := range cases {
+			t.Run(tn+"/"+cn, func(t *testing.T) {
+				v := &domain.Vocabulary{Events: []domain.VocabularyEvent{{EventType: "commit_landed", MessageTemplate: tmpl}}}
+				got, _, err := v.RenderEvent("commit_landed", domain.VocabularyContext{Payload: c.payload})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != c.want {
+					t.Errorf("text = %q, want %q", got, c.want)
+				}
+			})
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"text/template"
 	"time"
 )
@@ -63,6 +64,21 @@ func (s safeWorkItem) Priority() Priority {
 	return s.w.Priority
 }
 
+// The built-in SDLC vocabulary used to end commit_landed with
+// unguardedAuthorSuffix, which leaves a dangling " by " when the author is not
+// known. Stored vocabularies still have it, so it is read as guardedAuthorSuffix.
+const (
+	unguardedAuthorSuffix = ` by {{index .Payload "author"}}`
+	guardedAuthorSuffix   = `{{with index .Payload "author"}} by {{.}}{{end}}`
+)
+
+func guardAuthorSuffix(tmpl string) string {
+	if head, ok := strings.CutSuffix(tmpl, unguardedAuthorSuffix); ok {
+		return head + guardedAuthorSuffix
+	}
+	return tmpl
+}
+
 func (v *Vocabulary) RenderEvent(eventType string, ctx VocabularyContext) (string, json.RawMessage, error) {
 	var ev *VocabularyEvent
 	for i := range v.Events {
@@ -74,7 +90,7 @@ func (v *Vocabulary) RenderEvent(eventType string, ctx VocabularyContext) (strin
 	if ev == nil {
 		return "", nil, fmt.Errorf("%w: %q in vocabulary %q", ErrEventNotInVocabulary, eventType, v.Name)
 	}
-	t, err := template.New("event").Option("missingkey=default").Parse(ev.MessageTemplate)
+	t, err := template.New("event").Option("missingkey=default").Parse(guardAuthorSuffix(ev.MessageTemplate))
 	if err != nil {
 		return "", nil, fmt.Errorf("parse vocabulary template %q: %w", eventType, err)
 	}

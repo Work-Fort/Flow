@@ -11,7 +11,7 @@
      "message_template": "Branch created: {{index .Payload \"branch\"}}",
      "metadata_keys": ["branch", "commit_sha"]},
     {"id": "ve_builtin_sdlc_commit", "vocabulary_id": "voc_builtin_sdlc", "event_type": "commit_landed",
-     "message_template": "Commit on {{index .Payload \"branch\"}}: {{index .Payload \"commit_sha\"}} by {{index .Payload \"author\"}}",
+     "message_template": "Commit on {{index .Payload \"branch\"}}: {{index .Payload \"commit_sha\"}}{{with index .Payload \"author\"}} by {{.}}{{end}}",
      "metadata_keys": ["branch", "commit_sha", "author"]},
     {"id": "ve_builtin_sdlc_pr", "vocabulary_id": "voc_builtin_sdlc", "event_type": "pr_opened",
      "message_template": "PR opened: #{{index .Payload \"pr_number\"}} on {{index .Payload \"branch\"}}",

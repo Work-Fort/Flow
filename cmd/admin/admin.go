@@ -66,7 +66,7 @@ func sdlcVocabulary() *domain.Vocabulary {
 				MessageTemplate: `Branch created: {{index .Payload "branch"}}`,
 				MetadataKeys:    []string{"branch", "commit_sha"}},
 			{ID: "ve_builtin_sdlc_commit", VocabularyID: "voc_builtin_sdlc", EventType: "commit_landed",
-				MessageTemplate: `Commit on {{index .Payload "branch"}}: {{index .Payload "commit_sha"}} by {{index .Payload "author"}}`,
+				MessageTemplate: `Commit on {{index .Payload "branch"}}: {{index .Payload "commit_sha"}}{{with index .Payload "author"}} by {{.}}{{end}}`,
 				MetadataKeys:    []string{"branch", "commit_sha", "author"}},
 			{ID: "ve_builtin_sdlc_pr", VocabularyID: "voc_builtin_sdlc", EventType: "pr_opened",
 				MessageTemplate: `PR opened: #{{index .Payload "pr_number"}} on {{index .Payload "branch"}}`,
