@@ -14,6 +14,8 @@ export interface WorkspacePlanning {
   milestones: Milestone[];
   /** Board scope: only items of active milestones, or everything. */
   scope: 'active' | 'all';
+  /** With the active scope: the one active milestone to show; all of them when unset. */
+  milestoneId?: string;
   /** Moves an item between milestones/buckets or within its group. */
   place: (item: WorkItem, body: PlacementBody) => Promise<void>;
 }

@@ -6,10 +6,10 @@ import { createEffect, createMemo, createSignal, For, Show, untrack } from 'soli
 import { Dynamic } from '@solidjs/web';
 import { usePrincipals } from './assignee-picker';
 import { BoardOverview } from './board-overview';
+import { FilterChips, FilterPopover, type Chip } from './primitives/filter-popover';
 import { ViewShell } from './primitives/view-shell';
 import { QuickCreateDialog } from './quick-create-dialog';
 import { defaultViewRegistry } from './views/registry';
-import { eventValue, listen } from '../lib/events';
 import { matchesQuery } from '../lib/item-columns';
 import { tagsInUse } from '../lib/tags';
 import { compareRank } from '../lib/planning';
@@ -18,7 +18,7 @@ import { mergeUIConfig, parseUIConfig, resolveView } from '../lib/ui-config';
 import type { ViewRegistry } from '../lib/view-registry';
 import { boardsAPI } from '../stores/boards';
 import { fetchInstances, type Instance } from '../stores/instances';
-import { fetchInstanceMilestones } from '../stores/milestones';
+import { fetchInstanceMilestones, milestoneLabel } from '../stores/milestones';
 import { assigneeLabel } from '../stores/principals';
 import { fetchTemplate, orderedSteps } from '../stores/templates';
 import { PRIORITIES, workItemPath, workItemsAPI, type CreateWorkItemBody, type PlacementBody, type WorkItem } from '../stores/work-items';
@@ -160,6 +160,28 @@ export function Workspace(props: Props) {
   // Items must have all of the picked tags.
   const [tags, setTags] = createSignal<string[]>([]);
   const tagOptions = createMemo(() => tagsInUse(items() ?? []).filter((t) => !tags().includes(t)));
+  // One of the active milestones, while the board shows only those.
+  const [milestoneId, setMilestoneId] = createSignal('');
+  const scoped = () => activeView() === 'kanban' && activeMilestones().length > 0;
+  const pickedMilestone = () => (scoped() && scope() === 'active' ? activeMilestones().find((m) => m.id === milestoneId()) : undefined);
+  const chips = createMemo((): Chip[] => {
+    const m = pickedMilestone();
+    return [
+      ...(priority() ? [{ key: 'priority', label: `Priority: ${priority()}` }] : []),
+      ...tags().map((t) => ({ key: `tag:${t}`, label: t })),
+      ...(m ? [{ key: 'milestone', label: milestoneLabel(m) }] : []),
+    ];
+  });
+  function removeChip(key: string) {
+    if (key === 'priority') setPriority('');
+    else if (key === 'milestone') setMilestoneId('');
+    else setTags((prev) => prev.filter((t) => `tag:${t}` !== key));
+  }
+  function clearFilters() {
+    setPriority('');
+    setTags([]);
+    setMilestoneId('');
+  }
   const filtered = createMemo(() =>
     (items() ?? []).filter(
       (i) => matchesQuery(i, query()) && (!priority() || i.priority === priority()) && tags().every((t) => i.tags?.includes(t))
@@ -181,6 +203,7 @@ export function Workspace(props: Props) {
   function selectInstance(id: string) {
     setSelectedId(id);
     setTags([]);
+    setMilestoneId('');
     props.onInstanceChange?.(id);
   }
 
@@ -209,7 +232,7 @@ export function Workspace(props: Props) {
       onViewChange={chooseView}
       query={query()}
       onQueryChange={setQuery}
-      searchPlaceholder="Search items…"
+      searchPlaceholder="Search work items..."
       controls={
         <>
           <void-select size="sm" aria-label="Workflow instance">
@@ -230,61 +253,60 @@ export function Workspace(props: Props) {
               </For>
             </select>
           </void-select>
-          <void-select size="sm" aria-label="Priority filter">
-            <select value={priority()} onChange={(e: Event) => setPriority((e.target as HTMLSelectElement).value)}>
-              <option value="">All priorities</option>
-              <For each={PRIORITIES}>{(p) => <option value={p}>{p}</option>}</For>
-            </select>
-          </void-select>
-          <Show when={tagOptions().length > 0}>
-            <void-select size="sm" aria-label="Tag filter">
-              <select
-                data-filter="tag"
-                onChange={(e: Event) => {
-                  const select = e.target as HTMLSelectElement;
-                  const tag = select.value;
-                  select.value = '';
-                  if (tag) setTags((prev) => [...prev, tag]);
-                }}
-              >
-                <option value="">{tags().length > 0 ? 'Add a tag' : 'All tags'}</option>
-                <For each={tagOptions()}>{(t) => <option value={t}>{t}</option>}</For>
-              </select>
-            </void-select>
-          </Show>
-          <For each={tags()}>
-            {(tag) => (
-              <void-tag
-                removable
-                size="sm"
-                color="info"
-                data-chip={tag}
-                ref={listen('void-remove', (e: Event) => {
-                  // Solid owns the chip list.
-                  e.preventDefault();
-                  setTags((prev) => prev.filter((t) => t !== tag));
-                })}
-              >
-                {tag}
-              </void-tag>
-            )}
-          </For>
-          <Show when={activeView() === 'kanban' && activeMilestones().length > 0}>
-            <void-segmented-control
-              size="sm"
-              aria-label="Board scope"
-              value={scope()}
-              ref={listen('void-change', (e: Event) => {
-                const v = eventValue(e);
-                if (v === 'active' || v === 'all') chooseScope(v);
-              })}
-            >
-              <void-segmented-control-item value="active" data-scope="active">Active milestones</void-segmented-control-item>
-              <void-segmented-control-item value="all" data-scope="all">All</void-segmented-control-item>
-            </void-segmented-control>
-          </Show>
         </>
       }
+      filters={
+        <FilterPopover active={chips().length} onClear={clearFilters}>
+          <Show when={scoped()}>
+            <void-field label="Milestone">
+              <void-select size="sm">
+                <select
+                  data-filter="milestone"
+                  value={scope() === 'all' ? 'all' : pickedMilestone()?.id ?? ''}
+                  onChange={(e: Event) => {
+                    const v = (e.target as HTMLSelectElement).value;
+                    chooseScope(v === 'all' ? 'all' : 'active');
+                    setMilestoneId(v === 'all' ? '' : v);
+                  }}
+                >
+                  <option value="" selected={scope() === 'active' && !pickedMilestone()}>Active milestones</option>
+                  <For each={activeMilestones().length > 1 ? activeMilestones() : []}>
+                    {(m) => <option value={m.id} selected={pickedMilestone()?.id === m.id}>{milestoneLabel(m)}</option>}
+                  </For>
+                  <option value="all" selected={scope() === 'all'}>All</option>
+                </select>
+              </void-select>
+            </void-field>
+          </Show>
+          <void-field label="Priority">
+            <void-select size="sm">
+              <select data-filter="priority" value={priority()} onChange={(e: Event) => setPriority((e.target as HTMLSelectElement).value)}>
+                <option value="" selected={!priority()}>All priorities</option>
+                <For each={PRIORITIES}>{(p) => <option value={p} selected={p === priority()}>{p}</option>}</For>
+              </select>
+            </void-select>
+          </void-field>
+          <Show when={tagOptions().length > 0}>
+            <void-field label="Tags">
+              <void-select size="sm">
+                <select
+                  data-filter="tag"
+                  onChange={(e: Event) => {
+                    const select = e.target as HTMLSelectElement;
+                    const tag = select.value;
+                    select.value = '';
+                    if (tag) setTags((prev) => [...prev, tag]);
+                  }}
+                >
+                  <option value="">{tags().length > 0 ? 'Add a tag' : 'All tags'}</option>
+                  <For each={tagOptions()}>{(t) => <option value={t}>{t}</option>}</For>
+                </select>
+              </void-select>
+            </void-field>
+          </Show>
+        </FilterPopover>
+      }
+      chips={<FilterChips chips={chips()} onRemove={removeChip} onClear={clearFilters} />}
       actions={
         <void-button variant="filled" data-action="new-item" disabled={!instance()} onClick={() => setCreateOpen(true)}>
           New Item
@@ -325,7 +347,7 @@ export function Workspace(props: Props) {
           config={config()}
           openItem={(item: WorkItem) => props.onOpenItem(item, instance()!)}
           itemHref={props.itemHref}
-          planning={{ milestones: milestones() ?? [], scope: scope(), place }}
+          planning={{ milestones: milestones() ?? [], scope: scope(), milestoneId: pickedMilestone()?.id, place }}
           blocked={blocked()}
           ownerName={ownerName}
         />

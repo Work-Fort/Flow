@@ -15,17 +15,21 @@ import { parseTags } from '../lib/tags';
 import {
   ACTION_KINDS,
   actionBadge,
+  applyQuickFilter,
   buildSearchQuery,
   clearFacets,
   filterChips,
   pageOffset,
   PRIORITIES,
   QUEUE_PAGE_SIZE,
+  QUICK_FILTERS,
+  quickFilter,
   setFacet,
   SORTS,
   STATES,
   toneColor,
   type QueueMode,
+  type QuickFilter,
 } from '../lib/queue-filters';
 import { createResource } from '../lib/resource';
 import type { Instance } from '../stores/instances';
@@ -34,6 +38,7 @@ import type { Project } from '../stores/projects';
 import { searchAPI, timestampISO, type ActionSummary, type SearchEntry } from '../stores/search';
 import type { Template } from '../stores/templates';
 import { workItemsAPI, type WorkItem } from '../stores/work-items';
+import { FilterChips, FilterPopover } from './primitives/filter-popover';
 import { TagList } from './tag-list';
 
 /** The built-in human-action template and its one-click completion. */
@@ -84,23 +89,25 @@ interface FacetSelectProps {
   onChange: (value: string) => void;
 }
 
-/** One single-choice facet of the filter bar. */
+/** One single-choice facet of the filter popover. */
 function FacetSelect(props: FacetSelectProps) {
   return (
-    <void-select size="sm" aria-label={props.label}>
-      <select
-        name={props.facet}
-        data-filter={props.facet}
-        value={props.value ?? ''}
-        onChange={(e: Event) => props.onChange((e.target as HTMLSelectElement).value)}
-      >
-        <option value="" selected={!props.value}>{props.allLabel}</option>
-        <Show when={props.value && !props.options.some((o) => o.value === props.value)}>
-          <option value={props.value} selected>{props.value}</option>
-        </Show>
-        <For each={props.options}>{(o) => <option value={o.value} selected={o.value === props.value}>{o.label}</option>}</For>
-      </select>
-    </void-select>
+    <void-field label={props.label}>
+      <void-select size="sm">
+        <select
+          name={props.facet}
+          data-filter={props.facet}
+          value={props.value ?? ''}
+          onChange={(e: Event) => props.onChange((e.target as HTMLSelectElement).value)}
+        >
+          <option value="" selected={!props.value}>{props.allLabel}</option>
+          <Show when={props.value && !props.options.some((o) => o.value === props.value)}>
+            <option value={props.value} selected>{props.value}</option>
+          </Show>
+          <For each={props.options}>{(o) => <option value={o.value} selected={o.value === props.value}>{o.label}</option>}</For>
+        </select>
+      </void-select>
+    </void-field>
   );
 }
 
@@ -135,6 +142,17 @@ export function ActionQueue(props: Props) {
     templates: nameMap(templates()),
   }));
   const chips = createMemo(() => filterChips(props.mode, props.filters, names()));
+  const quick = () => quickFilter(props.mode, props.filters);
+  // The search box and the quick filter are in the toolbar itself.
+  const secondary = () => chips().filter((c) => c.key !== 'q').length;
+  const needsLabel = (label: string) => (props.summary?.total_count ? `${label} (${props.summary.total_count})` : label);
+  function pickQuick(value: string) {
+    if (!QUICK_FILTERS.some((o) => o.value === value) || value === quick()) return;
+    const next = applyQuickFilter(value as QuickFilter, props.filters);
+    props.onNavigate({ ...next, drawerItemId: null }, 'push');
+  }
+  /** Drops every filter but the quick one. */
+  const clearAll = () => props.onNavigate({ filters: quick() === 'mine' ? { assignee: 'me' } : clearFacets() }, 'push');
   const visibleInstances = createMemo(() => {
     const p = props.filters.project_id;
     return (instances() ?? []).filter((i) => !p || i.project_id === p);
@@ -193,95 +211,67 @@ export function ActionQueue(props: Props) {
       <void-page-head>
         <h1>{props.mode === 'needs' ? 'Action Queue' : 'All Issues'}</h1>
         <void-actions>
-          <void-segmented-control
-            size="sm"
-            aria-label="Queue mode"
-            value={props.mode}
-            data-queue-mode=""
-            ref={listen('void-change', (e: Event) => {
-              const v = eventValue(e);
-              if ((v === 'needs' || v === 'all') && v !== props.mode) props.onNavigate({ mode: v, drawerItemId: null }, 'push');
-            })}
-          >
-            <void-segmented-control-item value="needs" data-mode="needs">
-              {/* One grid cell: the item lays its children out as a grid. */}
-              <span>
-                Needs My Action{' '}
-                <void-badge size="sm" color={props.summary?.total_count ? 'notice' : 'default'} role="status" data-count="needs">
-                  {props.summary?.total_count ?? 0}
-                </void-badge>
-              </span>
-            </void-segmented-control-item>
-            <void-segmented-control-item value="all" data-mode="all">
-              All Issues
-            </void-segmented-control-item>
-          </void-segmented-control>
           <void-button variant="outline" size="sm" data-action="open-board" onClick={() => props.onOpenBoard()}>
             Board
           </void-button>
-          <void-button variant="ghost" size="sm" data-action="refresh" onClick={refresh}>
+          <void-button variant="outline" size="sm" data-action="refresh" onClick={refresh}>
             Refresh
           </void-button>
         </void-actions>
       </void-page-head>
 
-      <void-toolbar label="Issue filters">
+      <void-toolbar label="Issue filters" style={{ 'flex-wrap': 'nowrap' }}>
         <void-input
           type="search"
           size="sm"
-          aria-label="Search issues"
-          placeholder="Search ID, title or description"
+          aria-label="Search work items..."
+          placeholder="Search work items..."
           data-filter="q"
+          style={{ flex: '1 1 8rem', 'min-inline-size': '0', 'max-inline-size': '28rem' }}
           value={props.filters.q ?? ''}
           ref={(el: Element) => {
             onSearchTyped(el);
             onSearchCommitted(el);
           }}
         ></void-input>
-        <AssigneeFilter value={props.filters.assignee ?? ''} directory={directory()} onChange={(v) => setFilter('assignee', v)} />
-        <FacetSelect facet="project_id" label="Project filter" allLabel="All projects" value={props.filters.project_id} options={asOptions(projects())} onChange={(v) => setFilter('project_id', v)} />
-        <FacetSelect facet="instance_id" label="Workflow filter" allLabel="All workflows" value={props.filters.instance_id} options={asOptions(visibleInstances())} onChange={(v) => setFilter('instance_id', v)} />
-        <FacetSelect facet="template_id" label="Template filter" allLabel="All templates" value={props.filters.template_id} options={asOptions(templates())} onChange={(v) => setFilter('template_id', v)} />
-        <FacetSelect facet="priority" label="Priority filter" allLabel="Any priority" value={props.filters.priority} options={plain(PRIORITIES)} onChange={(v) => setFilter('priority', v)} />
-        <void-input
-          size="sm"
-          aria-label="Tag filter"
-          placeholder="Tags, all of"
-          data-filter="tag"
-          value={props.filters.tag ?? ''}
-          ref={listen('void-change', (e: Event) => setFilter('tag', parseTags(eventValue(e)).join(',')))}
-        ></void-input>
-        <FacetSelect facet="state" label="State filter" allLabel={props.mode === 'needs' ? 'Open (default)' : 'Any state'} value={props.filters.state} options={plain(STATES)} onChange={(v) => setFilter('state', v)} />
-        <Show when={props.mode === 'needs'}>
-          <FacetSelect facet="action_kind" label="Action type filter" allLabel="Any action" value={props.filters.action_kind} options={ACTION_KINDS} onChange={(v) => setFilter('action_kind', v)} />
-        </Show>
-        <FacetSelect facet="sort" label="Sort order" allLabel={SORTS[0].label} value={props.filters.sort} options={SORTS.slice(1)} onChange={(v) => setFilter('sort', v)} />
+        <void-select size="sm" aria-label="Queue" style={{ flex: '0 1 11rem', 'min-inline-size': '0' }}>
+          <select data-queue-mode="" value={quick() ?? ''} onChange={(e: Event) => pickQuick((e.target as HTMLSelectElement).value)}>
+            <Show when={!quick()}>
+              <option value="" selected>{props.filters.state === 'all' ? 'Any state' : `State: ${props.filters.state}`}</option>
+            </Show>
+            <For each={QUICK_FILTERS}>
+              {(o) => (
+                <option value={o.value} selected={o.value === quick()}>
+                  {o.value === 'needs' ? needsLabel(o.label) : o.label}
+                </option>
+              )}
+            </For>
+          </select>
+        </void-select>
+        <FilterPopover active={secondary()} onClear={clearAll}>
+          <FacetSelect facet="project_id" label="Project" allLabel="All projects" value={props.filters.project_id} options={asOptions(projects())} onChange={(v) => setFilter('project_id', v)} />
+          <FacetSelect facet="instance_id" label="Workflow" allLabel="All workflows" value={props.filters.instance_id} options={asOptions(visibleInstances())} onChange={(v) => setFilter('instance_id', v)} />
+          <FacetSelect facet="template_id" label="Template" allLabel="All templates" value={props.filters.template_id} options={asOptions(templates())} onChange={(v) => setFilter('template_id', v)} />
+          <AssigneeFilter value={props.filters.assignee ?? ''} directory={directory()} onChange={(v) => setFilter('assignee', v)} />
+          <FacetSelect facet="priority" label="Priority" allLabel="Any priority" value={props.filters.priority} options={plain(PRIORITIES)} onChange={(v) => setFilter('priority', v)} />
+          <void-field label="Tags">
+            <void-input
+              size="sm"
+              placeholder="Tags, all of"
+              data-filter="tag"
+              value={props.filters.tag ?? ''}
+              ref={listen('void-change', (e: Event) => setFilter('tag', parseTags(eventValue(e)).join(',')))}
+            ></void-input>
+          </void-field>
+          <FacetSelect facet="state" label="State" allLabel="Open (default)" value={props.filters.state} options={plain(STATES)} onChange={(v) => setFilter('state', v)} />
+          <Show when={props.mode === 'needs'}>
+            <FacetSelect facet="action_kind" label="Action" allLabel="Any action" value={props.filters.action_kind} options={ACTION_KINDS} onChange={(v) => setFilter('action_kind', v)} />
+          </Show>
+          <FacetSelect facet="sort" label="Sort" allLabel={SORTS[0].label} value={props.filters.sort} options={SORTS.slice(1)} onChange={(v) => setFilter('sort', v)} />
+        </FilterPopover>
       </void-toolbar>
 
-      <Show when={chips().length > 0}>
-        <void-actions role="list" aria-label="Active filters" data-chips="">
-          <For each={chips()}>
-            {(chip) => (
-              <void-tag
-                removable
-                size="sm"
-                color="info"
-                data-chip={chip.key}
-                ref={listen('void-remove', (e: Event) => {
-                  // Solid owns the chip list: keep the tag and drop the facet instead.
-                  e.preventDefault();
-                  setFilter(chip.key, undefined, 'push');
-                })}
-              >
-                {chip.label}
-              </void-tag>
-            )}
-          </For>
-          <void-button variant="ghost" size="sm" data-action="clear-filters" onClick={() => props.onNavigate({ filters: clearFacets() }, 'push')}>
-            Clear all
-          </void-button>
-        </void-actions>
-      </Show>
+      <FilterChips chips={chips()} onRemove={(key) => setFilter(key, undefined, 'push')} onClear={clearAll} />
 
       <Show when={quickError()}>
         <void-banner color="error">
@@ -292,7 +282,7 @@ export function ActionQueue(props: Props) {
         <void-banner color="error">
           <void-banner-description>Failed to load issues: {errorText(results.error)}</void-banner-description>
           <void-banner-actions>
-            <void-button size="sm" variant="ghost" onClick={refresh}>Retry</void-button>
+            <void-button size="sm" variant="outline" onClick={refresh}>Retry</void-button>
           </void-banner-actions>
         </void-banner>
       </Show>
@@ -306,16 +296,20 @@ export function ActionQueue(props: Props) {
           fallback={
             <void-empty bordered size="sm" data-empty="">
               <Show
-                when={chips().length === 0 && props.mode === 'needs'}
+                when={chips().length === 0}
                 fallback={
                   <>
-                    <h3>No matching issues</h3>
-                    <p>Try removing a filter.</p>
+                    <h3>No work items match the current filters.</h3>
+                    <void-actions justify="center">
+                      <void-button size="sm" variant="outline" data-action="clear-empty" onClick={clearAll}>Clear filters</void-button>
+                    </void-actions>
                   </>
                 }
               >
-                <h3>Nothing needs your action</h3>
-                <p>Items assigned to you or waiting for your approval show up here.</p>
+                <Show when={props.mode === 'needs'} fallback={<h3>No work items yet.</h3>}>
+                  <h3>Nothing needs your action</h3>
+                  <p>Items assigned to you or waiting for your approval show up here.</p>
+                </Show>
               </Show>
             </void-empty>
           }
@@ -358,11 +352,11 @@ export function ActionQueue(props: Props) {
                             }}
                           >
                             {entry.title || entry.id}
-                          </a>{' '}
-                          <void-badge size="sm" variant="outline" data-id-pill="">{entry.id}</void-badge>
-                          <Show when={entry.tags.length}>
-                            <void-actions><TagList tags={entry.tags} /></void-actions>
-                          </Show>
+                          </a>
+                          <void-actions>
+                            <span data-void-type="caption" data-id-pill="">{entry.id}</span>
+                            <TagList tags={entry.tags} />
+                          </void-actions>
                         </td>
                         <td>
                           <void-row-text>
@@ -383,10 +377,10 @@ export function ActionQueue(props: Props) {
                         <td>
                           <void-badge size="sm" variant="outline" color={priorityColor(entry.priority)}>{entry.priority}</void-badge>
                         </td>
-                        <td title={entry.dueAt ? formatDateTime(entry.dueAt) : undefined}>
+                        <td style={{ 'white-space': 'nowrap' }} title={entry.dueAt ? formatDateTime(entry.dueAt) : undefined}>
                           {entry.dueAt ? formatShortDateTime(entry.dueAt) : '—'}
                         </td>
-                        <td title={formatDateTime(timestampISO(entry.updatedAt))}>{formatShortDateTime(timestampISO(entry.updatedAt))}</td>
+                        <td style={{ 'white-space': 'nowrap' }} title={formatDateTime(timestampISO(entry.updatedAt))}>{formatShortDateTime(timestampISO(entry.updatedAt))}</td>
                         <td>
                           <void-actions>
                             <Show when={canQuickComplete(entry)}>
@@ -401,7 +395,7 @@ export function ActionQueue(props: Props) {
                                 Complete
                               </void-button>
                             </Show>
-                            <void-button size="sm" variant="ghost" data-action="open-drawer" onClick={() => openDrawer(entry)}>
+                            <void-button size="sm" variant="outline" data-action="open-drawer" onClick={() => openDrawer(entry)}>
                               {entry.actionKind === 'approval' || entry.actionKind === 'both' ? 'Review' : 'Open'}
                             </void-button>
                           </void-actions>

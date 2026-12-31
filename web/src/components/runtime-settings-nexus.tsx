@@ -162,7 +162,7 @@ function FieldRow(props: { field: FieldState; label: string; caption: string; ac
         {props.children}
         <void-actions>
           {props.actions}
-          <void-button size="sm" variant="ghost" disabled={!field.edited() || field.saving()} onClick={() => field.reset()}>
+          <void-button size="sm" variant="outline" disabled={!field.edited() || field.saving()} onClick={() => field.reset()}>
             Reset
           </void-button>
           <void-button size="sm" variant="outline" disabled={!field.changed() || field.saving()} onClick={() => void field.save()}>
@@ -252,7 +252,7 @@ function ScopedServersField(props: { store: RuntimeSettingsStore }) {
             <void-actions>
               <void-button
                 size="sm"
-                variant="ghost"
+                variant="outline"
                 onClick={() => field.edit(field.draft().filter((d) => d.id !== server().id))}
               >
                 Remove

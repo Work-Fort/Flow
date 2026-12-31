@@ -78,6 +78,33 @@ export function outgoingTransitions(t: Template | null | undefined, stepId: stri
   return (t?.transitions ?? []).filter((tr) => tr.from_step_id === stepId);
 }
 
+/** Whether a transition reads as a negative answer (decline, reject, …). */
+export function isNegativeTransition(tr: Pick<Transition, 'key' | 'name'>): boolean {
+  return /\b(declin|reject|deny|denied|cancel|abandon|close.without)/i.test(`${tr.key} ${tr.name}`);
+}
+
+/** Whether a move ends or turns down the work, so it is offered last. */
+export function isDestructiveTransition(t: Template | null | undefined, tr: Transition): boolean {
+  return isNegativeTransition(tr) || requiresReason(t, tr.id) || /^close\b/i.test(tr.name || tr.key);
+}
+
+/**
+ * The move to offer first from a step: the one to the nearest later step,
+ * else the first that is not destructive. A step whose moves are all
+ * destructive has none, unless there is only one move at all.
+ */
+export function primaryTransition(t: Template | null | undefined, stepId: string): Transition | undefined {
+  const all = outgoingTransitions(t, stepId);
+  if (all.length === 1) return all[0];
+  const position = (id: string) => t?.steps?.find((s) => s.id === id)?.position ?? 0;
+  const from = position(stepId);
+  const candidates = all.filter((tr) => !isDestructiveTransition(t, tr));
+  const ahead = candidates
+    .filter((tr) => position(tr.to_step_id) > from)
+    .sort((a, b) => position(a.to_step_id) - position(b.to_step_id));
+  return ahead[0] ?? candidates[0];
+}
+
 /** Whether the server refuses this transition without a reason. */
 export function requiresReason(t: Template | null | undefined, transitionId: string): boolean {
   return (t?.integration_hooks ?? []).some(

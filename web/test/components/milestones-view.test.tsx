@@ -261,7 +261,7 @@ describe('MilestonesView board', () => {
 
   it('links and unlinks milestones of any scope', async () => {
     const { el, calls } = await mountOrg();
-    click(el.querySelector('[data-section="ms_org"] void-button[data-action="links"]'));
+    click(el.querySelector('[data-section="ms_org"] [data-action="links"]'));
     await tick();
     const dialog = el.querySelector('void-dialog[aria-label="Link milestones"]')!;
     const list = (name: string) => itemIds(dialog, `[data-list="${name}"] [data-milestone]`, 'data-milestone');
@@ -283,7 +283,7 @@ describe('MilestonesView board', () => {
 
   it('shows why a link was refused', async () => {
     const { el } = await mountOrg({ linkFails: true });
-    click(el.querySelector('[data-section="ms_org"] void-button[data-action="links"]'));
+    click(el.querySelector('[data-section="ms_org"] [data-action="links"]'));
     await tick();
     click(el.querySelector('[data-action="link-milestone"]'));
     await tick();

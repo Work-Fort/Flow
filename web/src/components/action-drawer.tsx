@@ -15,6 +15,7 @@ import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
 import { formatFieldValue } from '../lib/fields';
 import { createGateSubject } from '../lib/gate-subject';
+import { OverflowMenu } from './primitives/overflow-menu';
 import { TagList } from './tag-list';
 import { priorityColor } from '../lib/item-columns';
 import { actionBadge } from '../lib/queue-filters';
@@ -22,7 +23,7 @@ import { createResource } from '../lib/resource';
 import { fetchInstance } from '../stores/instances';
 import { assigneeLabel, type PrincipalDirectory } from '../stores/principals';
 import { timestampISO, type SearchEntry } from '../stores/search';
-import { fetchTemplate, outgoingTransitions, requiresReason, stepName, type Transition } from '../stores/templates';
+import { fetchTemplate, isNegativeTransition, outgoingTransitions, requiresReason, stepName, type Transition } from '../stores/templates';
 import { workItemsAPI, type WorkItem } from '../stores/work-items';
 
 interface Props {
@@ -42,10 +43,8 @@ interface Props {
 /** Fields shown in their own places, not in the key-field list. */
 const SHOWN_ELSEWHERE = new Set(['instructions', 'action_urls', 'requester', 'due_at', 'response', 'notify_channel']);
 
-/** Whether a transition reads as a negative answer (decline, reject, …). */
-export function isNegativeTransition(tr: Pick<Transition, 'key' | 'name'>): boolean {
-  return /\b(declin|reject|deny|denied|cancel|abandon|close.without)/i.test(`${tr.key} ${tr.name}`);
-}
+/** Moves shown as buttons in the drawer's footer; the others are in its menu. */
+const MOVES_SHOWN = 2;
 
 export function ActionDrawer(props: Props) {
   const [item, { mutate: setItem, refetch: refetchItem }] = createResource(() => props.itemId ?? undefined, (id) => workItemsAPI.get(id));
@@ -387,7 +386,7 @@ export function ActionDrawer(props: Props) {
           </void-button>
         </Show>
         <Show when={!isGate()}>
-          <For each={transitions()}>
+          <For each={transitions().slice(0, MOVES_SHOWN)}>
             {(tr) => (
               <void-button
                 variant={isNegativeTransition(tr) ? 'outline' : 'filled'}
@@ -401,6 +400,16 @@ export function ActionDrawer(props: Props) {
               </void-button>
             )}
           </For>
+          <OverflowMenu
+            actions={transitions().slice(MOVES_SHOWN).map((tr) => ({
+              id: 'transition',
+              transition: tr.id,
+              label: tr.name || tr.key,
+              destructive: isNegativeTransition(tr),
+              disabled: !ready() || (requiresReason(template(), tr.id) && !reason().trim()),
+              onSelect: () => void transition(tr),
+            }))}
+          />
         </Show>
         <Show when={terminal()}>
           <span data-void-type="caption">No actions available at this step.</span>

@@ -21,6 +21,7 @@ import { AgentPoolView } from './agent-pool-view';
 import { AuditLogView } from './audit-log-view';
 import { BoardsView } from './boards-view';
 import { MilestonesView, type MilestoneScope } from './milestones-view';
+import { isPlainClick } from './primitives/item-link';
 import { ProjectDetail } from './project-detail';
 import { ProjectList } from './project-list';
 import { ProjectWizard } from './project-wizard';
@@ -28,12 +29,20 @@ import { SettingsView } from './settings-view';
 import { WorkItemDetail } from './work-item-detail';
 import { Workspace } from './workspace';
 
-const NAV: { screen: Screen; label: string; path: string }[] = [
-  { screen: 'inbox', label: 'Action Queue', path: 'inbox' },
-  { screen: 'projects', label: 'Projects', path: 'projects' },
-  { screen: 'work-items', label: 'Work Items', path: 'work-items' },
+interface NavEntry {
+  screen: Screen;
+  label: string;
+  path: string;
+}
+
+/** The tabs; every other screen is under "More", which keeps the bar on one line. */
+const NAV: NavEntry[] = [
+  { screen: 'work-items', label: 'Issues', path: 'work-items' },
   { screen: 'boards', label: 'Boards', path: 'boards' },
   { screen: 'milestones', label: 'Milestones', path: 'milestones' },
+];
+const NAV_MORE: NavEntry[] = [
+  { screen: 'projects', label: 'Projects', path: 'projects' },
   { screen: 'agents', label: 'Agents', path: 'agents' },
   { screen: 'audit', label: 'Audit', path: 'audit' },
   { screen: 'settings', label: 'Settings', path: 'settings' },
@@ -265,7 +274,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       : formatFlowRoute(base(), board() ? { screen: 'work-items', board: true, instanceId: selectedInstanceId() ?? undefined } : { screen: 'work-items' });
   const detailBackLabel = () => (detailFrom() === 'inbox' ? 'Action Queue' : board() ? 'Board' : 'All Issues');
   // A board belongs to "Boards", although its route is under /work-items.
-  const navScreen = (): Screen => (screen() === 'work-items' && board() ? 'boards' : screen());
+  // The Action Queue is the issue list with a quick filter.
+  const navScreen = (): Screen => (screen() === 'inbox' ? 'work-items' : screen() === 'work-items' && board() ? 'boards' : screen());
   const queueShown = () => screen() === 'inbox' || (screen() === 'work-items' && !board() && !selectedWorkItemId());
 
   onSettled(() => {
@@ -288,44 +298,60 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     };
   });
 
+  function navigate(to: Screen) {
+    applySeq++;
+    setScreen(to);
+    if (to === 'work-items') {
+      openWorkItem(null);
+      setBoard(false);
+      // From a project, the issue list starts filtered to it.
+      const p = selectedProject()?.id;
+      setQueueFilters(p ? { project_id: p } : {});
+      setDrawerItemId(null);
+    }
+    if (to === 'projects') setWizard(null);
+    if (to === 'boards') setBoardQuery('');
+    if (to === 'milestones') resetMilestones();
+    syncUrl('push');
+  }
+
+  const navLink = (n: NavEntry) => (
+    <a
+      href={`${base()}/${n.path}`}
+      data-nav={n.screen}
+      aria-current={navScreen() === n.screen ? 'page' : undefined}
+      onClick={(e: MouseEvent) => {
+        if (!isPlainClick(e)) return;
+        e.preventDefault();
+        navigate(n.screen);
+      }}
+    >
+      {n.label}
+      <Show when={n.screen === 'work-items' && badgeCount(summary()) > 0}>
+        {' '}
+        <void-badge size="sm" color="notice" data-count="nav">{badgeCount(summary())}</void-badge>
+      </Show>
+    </a>
+  );
+
   return (
     <>
       <void-nav-bar aria-label="Flow navigation">
-        <void-nav-links>
-          <For each={NAV}>
-            {(n) => (
-              <a
-                href={`${base()}/${n.path}`}
-                data-nav={n.screen}
-                aria-current={navScreen() === n.screen ? 'page' : undefined}
-                onClick={(e: MouseEvent) => {
-                  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                  e.preventDefault();
-                  applySeq++;
-                  setScreen(n.screen);
-                  if (n.screen === 'inbox' || n.screen === 'work-items') {
-                    openWorkItem(null);
-                    setBoard(false);
-                    // From a project, the issue list starts filtered to it.
-                    const p = n.screen === 'work-items' ? selectedProject()?.id : undefined;
-                    setQueueFilters(p ? { project_id: p } : {});
-                    setDrawerItemId(null);
-                  }
-                  if (n.screen === 'projects') setWizard(null);
-                  if (n.screen === 'boards') setBoardQuery('');
-                  if (n.screen === 'milestones') resetMilestones();
-                  syncUrl('push');
-                }}
-              >
-                {n.label}
-                <Show when={n.screen === 'inbox' && badgeCount(summary()) > 0}>
-                  {' '}
-                  <void-badge size="sm" color="notice" data-count="nav">{badgeCount(summary())}</void-badge>
-                </Show>
-              </a>
-            )}
-          </For>
+        <void-nav-links style={{ flex: '0 1 auto', 'min-inline-size': '0' }}>
+          <For each={NAV}>{navLink}</For>
         </void-nav-links>
+        <void-nav-menu aria-label="More" style={{ order: '2', flex: 'none' }}>
+          <void-nav-menu-item current={NAV_MORE.some((n) => n.screen === navScreen()) || undefined}>
+            <void-nav-menu-trigger>
+              <button type="button" data-nav-more="">More</button>
+            </void-nav-menu-trigger>
+            <void-nav-menu-content>
+              <void-stack gap="tight">
+                <For each={NAV_MORE}>{navLink}</For>
+              </void-stack>
+            </void-nav-menu-content>
+          </void-nav-menu-item>
+        </void-nav-menu>
       </void-nav-bar>
 
       <void-page width="wide">
@@ -420,6 +446,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                 backLabel={detailBackLabel()}
                 boardHref={boardHref}
                 onOpenBoard={openBoard}
+                itemHref={(id) => itemHref({ id })}
+                onOpenItem={(id) => { openWorkItem(id); syncUrl('push'); }}
                 onChanged={(wi) => { setSelectedWorkItem(wi); void refetchSummary(); }}
               />
             )}

@@ -93,8 +93,8 @@ export function BotPanel(props: Props) {
               </dl>
             </void-description-list>
             <void-actions>
-              <void-button variant="ghost" onClick={handleRotate}>Rotate Key</void-button>
-              <void-button variant="ghost" color="error" onClick={() => setDeleteOpen(true)}>Delete Bot</void-button>
+              <void-button variant="outline" onClick={handleRotate}>Rotate Key</void-button>
+              <void-button variant="outline" color="error" onClick={() => setDeleteOpen(true)}>Delete Bot</void-button>
             </void-actions>
           </Show>
         </Show>

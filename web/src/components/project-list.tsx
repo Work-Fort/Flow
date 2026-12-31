@@ -46,7 +46,7 @@ export function ProjectList(props: Props) {
                       <span data-void-type="caption">{p.channel_name}</span>
                     </Show>
                   </void-row-text>
-                  <void-button variant="ghost" size="sm" aria-label={`Open ${p.name}`} onClick={() => props.onSelect(p)}>
+                  <void-button variant="outline" size="sm" aria-label={`Open ${p.name}`} onClick={() => props.onSelect(p)}>
                     Open
                   </void-button>
                 </void-row>

@@ -20,6 +20,8 @@ interface Props {
   fields: Record<string, unknown> | null | undefined;
   hints?: FieldHint[];
   directory: PrincipalDirectory | undefined;
+  /** One-line values (for a side column) or the ones that need the full width. */
+  part: 'short' | 'long';
 }
 
 interface Entry {
@@ -69,8 +71,7 @@ export function ItemFields(props: Props) {
         return { key, label: hint?.label || columnLabel(key), value, wide };
       });
   });
-  const short = () => entries().filter((e) => !e.wide);
-  const wide = () => entries().filter((e) => e.wide);
+  const shown = createMemo(() => entries().filter((e) => e.wide === (props.part === 'long')));
 
   /** A person or agent by name: the requester, and any value that is a principal ID. */
   const person = (e: Entry): string | null => {
@@ -94,15 +95,15 @@ export function ItemFields(props: Props) {
   }
 
   return (
-    <Show when={entries().length > 0}>
-      <void-section divided={short().length === 0 || undefined} aria-label="Fields" data-testid="item-fields">
+    <Show when={shown().length > 0}>
+      <void-section aria-label="Fields" data-testid="item-fields">
         <void-section-head>
           <h2>Fields</h2>
         </void-section-head>
-        <Show when={short().length > 0}>
-          <void-description-list justify="start">
+        <Show when={props.part === 'short'}>
+          <void-description-list justify="start" style={{ '--void-description-list-label-width': '8rem' }}>
             <dl>
-              <For each={short()}>
+              <For each={shown()}>
                 {(e) => (
                   <div data-read-field={e.key}>
                     <dt>{e.label}</dt>
@@ -113,10 +114,10 @@ export function ItemFields(props: Props) {
             </dl>
           </void-description-list>
         </Show>
-        <Show when={wide().length > 0}>
+        <Show when={props.part === 'long'}>
           <void-description-list layout="grid" columns="1">
             <dl>
-              <For each={wide()}>
+              <For each={shown()}>
                 {(e) => (
                   <div data-read-field={e.key}>
                     <dt>{e.label}</dt>

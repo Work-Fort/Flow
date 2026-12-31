@@ -174,7 +174,7 @@ export function ProjectRun(props: Props) {
                 </For>
                 <Show when={isOpen(r())}>
                   <void-button
-                    variant="ghost"
+                    variant="outline"
                     data-action="cancel"
                     disabled={acting()}
                     onClick={() => setAskingCancel(true)}

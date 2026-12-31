@@ -62,8 +62,8 @@ describe('Workspace', () => {
     await tick();
     expect(cards()).toEqual(['wi_1']);
     expect(pick()).toBeNull();
-    el.querySelector('void-tag[data-chip="docs"]')!.dispatchEvent(new CustomEvent('void-remove', { cancelable: true }));
-    el.querySelector('void-tag[data-chip="ga"]')!.dispatchEvent(new CustomEvent('void-remove', { cancelable: true }));
+    el.querySelector('void-tag[data-chip="tag:docs"]')!.dispatchEvent(new CustomEvent('void-remove', { cancelable: true }));
+    el.querySelector('void-tag[data-chip="tag:ga"]')!.dispatchEvent(new CustomEvent('void-remove', { cancelable: true }));
     await tick();
     expect(cards()).toHaveLength(3);
   });

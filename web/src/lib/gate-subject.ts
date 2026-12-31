@@ -17,6 +17,10 @@ export interface GateAt {
 
 export interface GateSubjectState {
   subject: () => ApprovalSubject | undefined;
+  /** Whether the caller may approve here; true until the server says otherwise. */
+  canApprove: () => boolean;
+  /** The same for rejecting. */
+  canReject: () => boolean;
   /** The gate needs a subject, but the server has none it could approve. */
   missing: () => boolean;
   /** Why the gate could not be read. */
@@ -73,6 +77,8 @@ export function createGateSubject(at: () => GateAt | undefined): GateSubjectStat
   const error = () => (gate() || resource.loading ? undefined : resource.error);
   return {
     subject,
+    canApprove: () => gate()?.canApprove ?? true,
+    canReject: () => gate()?.canReject ?? true,
     missing: () => !!at()?.needsSubject && !!gate() && !subject(),
     error,
     ready: () => !!subject() || (!at()?.needsSubject && (!!gate() || !!error())),
