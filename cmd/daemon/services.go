@@ -157,6 +157,11 @@ func setHiveReaders(cfg *flowDaemon.ServerConfig, hive svcclient.Config) {
 	} else {
 		cfg.Hive.Teams = c
 	}
+	if c, err := hiveinfra.NewFleetPauseClient(hive); err != nil {
+		log.Warn("pauses in Hive are not followed", "err", err)
+	} else {
+		cfg.Hive.Pauses = c
+	}
 	if c, err := hiveinfra.NewMemoryClient(hive); err != nil {
 		log.Warn("hive agent memory disabled", "err", err)
 	} else {

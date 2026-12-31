@@ -305,6 +305,7 @@ type Store interface {
 	ConfigObjectStore
 	ConfigDeploymentStore
 	HoldStore
+	FleetPauseStore
 	ProvisioningStore
 	ProvisionedStore
 	SetupGrantStore

@@ -241,7 +241,7 @@ func HiveTeamID(ctx context.Context, dir domain.TeamDirectory, team string) (str
 		}
 	}
 	if bySlug == "" {
-		return "", fmt.Errorf("%w: Hive doesn't know the team of the instance", domain.ErrRuntimeUnavailable)
+		return "", fmt.Errorf("%w: %w", domain.ErrRuntimeUnavailable, errTeamNotInHive)
 	}
 	return bySlug, nil
 }

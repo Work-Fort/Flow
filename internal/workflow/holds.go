@@ -231,9 +231,15 @@ func (s *Service) RunsWorkers(ctx context.Context, agent string) (bool, error) {
 const WorkerStateHeld = "held"
 
 // heldError is the cause of a start that waits for a hold's release.
-type heldError struct{ target, holdID, vmID string }
+type heldError struct {
+	target, holdID, vmID string
+	paused               string // why, for a pause in Hive
+}
 
 func (e heldError) Error() string {
+	if e.paused != "" {
+		return e.target + " waits: " + e.paused
+	}
 	if e.vmID != "" {
 		return e.target + " waits for VM " + e.vmID + " to stop after a paused_unconfirmed release"
 	}
@@ -286,13 +292,15 @@ func (s *Service) holdSpawn(ctx context.Context, inst *domain.WorkflowInstance, 
 // q in or out of the hold wait. A leftover start (SpawnWaitStart) keeps its
 // state so that it can still adopt a running worker after the release.
 func (s *Service) heldQueued(ctx context.Context, q *domain.QueuedSpawn) bool {
-	held, ok := s.workerHeld(ctx, q.WorkItemID)
+	held, ok := s.startHeld(ctx, q.WorkItemID)
 	switch {
 	case ok && q.WaitingFor != domain.SpawnWaitHold && q.WaitingFor != domain.SpawnWaitStart:
 		if q.WaitingFor == domain.SpawnWaitRuntime {
 			q.Attempts = 0 // the release starts a new wait, not one for a slot
 		}
 		q.WaitingFor, q.LastError = domain.SpawnWaitHold, held.Error()
+	case ok && q.WaitingFor == domain.SpawnWaitHold && q.LastError != held.Error():
+		q.LastError = held.Error() // held for another reason now
 	case !ok && q.WaitingFor == domain.SpawnWaitHold:
 		q.WaitingFor, q.LastError, q.Notified = domain.SpawnWaitSlot, "", false
 		q.NextRetryAt = s.workers.now().UTC()
@@ -308,7 +316,7 @@ func (s *Service) heldQueued(ctx context.Context, q *domain.QueuedSpawn) bool {
 // holdReleased lets the next start of a released target through.
 func (s *Service) holdReleased(h *domain.Hold) {
 	if h.TargetKind == domain.HoldTargetWorker && s.workers != nil {
-		s.toolVMReleased(h)
+		s.letToolVMGo(strings.TrimPrefix(h.TargetID, "wkr_"))
 		s.retryQueuedSpawns(spawnWake{all: true})
 	}
 }

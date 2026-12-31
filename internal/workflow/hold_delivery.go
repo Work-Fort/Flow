@@ -585,6 +585,11 @@ func (s *Service) releaseLockedNexusVM(ctx context.Context, h *domain.Hold, vmID
 	} else if h.Origin != domain.HoldOriginNexus {
 		return nil // Nexus never confirmed a hold of this attempt
 	}
+	if h.Origin == domain.HoldOriginNexus {
+		// A pause places its own hold again once Nexus reports the release.
+	} else if s.pauseKeepsVM(ctx, h, vmID, req.Generation) {
+		return nil
+	}
 	_, err := s.holds.vm.ReleaseVM(ctx, vmID, req)
 	return err
 }
@@ -609,6 +614,12 @@ func (s *Service) NexusHoldEvent(ctx context.Context, vmID, event string, vh *ne
 	}
 	now := time.Now().UTC()
 	g := vh.GetGeneration()
+	if itemID, ok := strings.CutPrefix(a.TargetID, "wkr_"); ok && a.TargetKind == domain.HoldTargetWorker {
+		go s.pauseHoldEvent(itemID, vmID, event, g)
+		if open == nil && s.pause.src != nil && vh.GetHoldId() == pauseHoldID(itemID) {
+			return nil, nil // a pause in Hive, and no hold of the worker
+		}
+	}
 	switch event {
 	case "held", "paused":
 		if open == nil {

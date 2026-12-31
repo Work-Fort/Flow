@@ -399,6 +399,7 @@ type toolEnv struct {
 	dev, worker *harness.Client
 	embedded    func(item string) *harness.Client
 	inst        string
+	hive        *harness.FakeHive
 }
 
 func newToolEnv(t *testing.T) *toolEnv {
@@ -414,7 +415,7 @@ func newToolEnv(t *testing.T) *toolEnv {
 		harness.WithEnvDaemonEnv("FLOW_E2E_WORKER_NEXUS_URL="+srv.URL),
 		harness.WithEnvExtraArgs("--combine-url", combine.URL, "--nexus-teardown-reconcile-interval", "100ms"))
 	t.Cleanup(func() { env.Cleanup(t) })
-	e := &toolEnv{nexus: nexus, url: srv.URL,
+	e := &toolEnv{nexus: nexus, url: srv.URL, hive: env.Hive,
 		dev:    harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-dev", "dev", "Dev User", "user")),
 		worker: harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-app-dev", "app-dev", "App Dev", "agent")),
 		embedded: func(item string) *harness.Client {
