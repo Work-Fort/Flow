@@ -152,8 +152,8 @@ describe('Trusted Nexus servers', () => {
     const box = section()!.querySelector('[data-blocked]')!;
     expect(box.querySelector('h3')!.textContent).toBe('Blocked Nexus servers');
     expect(Array.from(box.querySelectorAll('void-row')).map((r) => r.textContent)).toEqual([
-      'https://a.example.com — Workers (missing: Worker key, Client certificate; 3 pinned)',
-      'http://c.example.com:8080 — Jobs (missing: None; 0 pinned)',
+      'https://a.example.com: Workers (missing: Worker key, Client certificate; 3 pinned)',
+      'http://c.example.com:8080: Jobs (missing: None; 0 pinned)',
     ]);
   });
 

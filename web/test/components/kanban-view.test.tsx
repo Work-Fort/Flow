@@ -44,15 +44,34 @@ describe('KanbanView', () => {
     expect(b.getAttribute('aria-label')).toBe('Cluster Migration');
     expect((b as HTMLElement).style.getPropertyValue('--void-board-height')).not.toBe('');
     expect(b.hasAttribute('tabindex')).toBe(false);
-    const columns = Array.from(b.children);
-    expect(columns.map((c) => c.tagName)).toEqual(Array(4).fill('VOID-BOARD-COLUMN'));
+    const columns = Array.from(b.querySelectorAll('void-board-column'));
+    expect(columns).toHaveLength(4);
     expect(columns.every((c) => c.firstElementChild!.tagName === 'VOID-BOARD-COLUMN-HEAD')).toBe(true);
     expect(columns.map((c) => c.querySelector('h2')!.textContent)).toEqual(['To Do', 'In Progress', 'Review', 'Done']);
     expect(columns.map((c) => c.querySelector('[data-lane-count]')!.textContent)).toEqual(['0', '1', '0', '0']);
-    expect(lane('stp_todo').style.flexBasis).toBe('auto');
-    expect(lane('stp_doing').style.flexBasis).toBe('');
+    // An empty lane is as wide as the others.
+    expect(lane('stp_todo').style.flexBasis).toBe('');
     click(el.querySelector('[data-item="wi_1"] button'));
     expect(opened).toEqual(['wi_1']);
+  });
+
+  it('draws a line between lanes, the empty ones too, and none under their names', () => {
+    const b = mount([{ id: 'wi_1' }]).el.querySelector('void-board') as HTMLElement;
+    const kinds = Array.from(b.children).map((c) => (c.hasAttribute('data-lane-separator') ? '|' : c.getAttribute('data-lane')));
+    expect(kinds).toEqual(['stp_todo', '|', 'stp_doing', '|', 'stp_review', '|', 'stp_done']);
+    const line = b.querySelector('[data-lane-separator]') as HTMLElement;
+    expect(line.getAttribute('aria-hidden')).toBe('true');
+    expect(line.style.inlineSize || line.getAttribute('style')).toContain('1px');
+    expect(b.style.getPropertyValue('--void-board-gap')).toBe('16px');
+    expect(b.style.getPropertyValue('--void-board-column-width')).toBe('16rem');
+    expect(b.style.getPropertyValue('--void-board-column-head-rule')).toBe('none');
+    // The board fills its height, so the lines reach the bottom of it.
+    expect(b.getAttribute('style')).toContain('block-size');
+  });
+
+  it('starts every card title at the top of its card', () => {
+    const { card } = mount([{ id: 'wi_1' }]);
+    expect((card('wi_1').querySelector('void-card-header') as HTMLElement).getAttribute('style')).toContain('align-content: start');
   });
 
   it('can be scrolled by keyboard when it has no cards', () => {

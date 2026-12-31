@@ -35,7 +35,7 @@ const originKey = (o: NexusOrigin) => `${o.url} ${o.purpose} ${o.credential}`;
 
 const blockedText = (b: NexusBlockedUse) => {
   const missing = b.missingApprovals.map((c) => nameOf(CREDENTIALS, c)).join(', ');
-  return `${b.url} — ${nameOf(PURPOSES, b.purpose)} (missing: ${missing}; ${b.blockedReferences} pinned)`;
+  return `${b.url}: ${nameOf(PURPOSES, b.purpose)} (missing: ${missing}; ${b.blockedReferences} pinned)`;
 };
 
 function EnumSelect<T extends number>(props: { label: string; options: [T, string][]; value: T; onChange: (value: T) => void }) {

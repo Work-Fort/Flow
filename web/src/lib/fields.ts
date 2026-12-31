@@ -19,8 +19,9 @@ export function kindForField(key: string, value: unknown, hints: FieldHint[] | u
   return hint ? hint.type : inferFieldKind(value);
 }
 
+/** Text of a value; empty for one that is not set. */
 export function formatFieldValue(value: unknown): string {
-  if (value === null || value === undefined || value === '') return '—';
+  if (value === null || value === undefined || value === '') return '';
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (Array.isArray(value) && value.every((v) => typeof v !== 'object' || v === null)) return value.join(', ');

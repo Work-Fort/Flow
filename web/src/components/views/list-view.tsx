@@ -173,7 +173,7 @@ export function ListView(props: WorkspaceViewProps) {
 
   const table = (s: StackSection, empty: string) => () => (
     <DataTable
-      label={`${props.template.name} items — ${sectionName(s)}`}
+      label={`${props.template.name} items: ${sectionName(s)}`}
       columns={columns(s.items)}
       rows={s.items}
       rowKey={(i) => i.id}
@@ -225,7 +225,7 @@ export function ListView(props: WorkspaceViewProps) {
             id: s.id,
             kind: 'divider',
             title: 'Active cutline',
-            meta: n === 0 ? 'No active milestones — everything below is not yet committed' : 'Work above this line is committed',
+            meta: n === 0 ? 'No active milestones. Everything below is not yet committed.' : 'Work above this line is committed',
           };
         }
         case 'unassigned':

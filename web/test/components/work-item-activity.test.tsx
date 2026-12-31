@@ -130,7 +130,7 @@ function mountActivity() {
   el = document.createElement('div');
   document.body.append(el);
   dispose = render(
-    () => <WorkItemActivity itemId="wi_1" version="v1" directory={directory} stepName={(id) => ({ stp_dev: 'Dev', stp_review: 'Review' })[id] ?? id} />,
+    () => <WorkItemActivity itemId="wi_1" version="v1" directory={directory} stepName={(id) => ({ stp_dev: 'Dev', stp_review: 'Review' })[id] ?? id} stepColor={(id) => (id === 'stp_review' ? 'warning' : 'info')} />,
     el
   );
 }
@@ -243,6 +243,10 @@ describe('activity timeline', () => {
     expect(rows[0].textContent).toContain('Dev');
     expect(rows[0].textContent).toContain('Review');
     expect(rows[0].textContent).toContain('Flow Dev');
+    const states = Array.from(rows[0].querySelectorAll('void-state'));
+    expect(states.map((x) => [x.textContent, x.getAttribute('color')])).toEqual([['Dev', 'info'], ['Review', 'warning']]);
+    expect(states[0].parentElement!.textContent).toBe('Dev → Review');
+    expect(rows[0].querySelector('void-tag, void-badge')).toBeNull();
     expect(rows[2].textContent).toContain('approved');
     expect(rows[2].textContent).toContain('ship it');
     expect(rows[1].querySelector('[data-author]')!.textContent).toBe('Kaz Walker');

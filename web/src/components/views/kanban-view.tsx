@@ -2,7 +2,7 @@
 import { createMemo, For, Show } from 'solid-js';
 import { PriorityLabel } from '../priority-label';
 import { TagList } from '../tag-list';
-import { LaneBoard, type BoardLane } from '../primitives/lane-board';
+import { CARD_HEADER, LaneBoard, type BoardLane } from '../primitives/lane-board';
 import { DEFAULT_CARD_FIELDS, columnLabel, itemText } from '../../lib/item-columns';
 import { compareRank, isBelowCutlineStarted, itemHorizon } from '../../lib/planning';
 import type { WorkspaceViewProps } from '../../lib/view-registry';
@@ -24,7 +24,7 @@ export function KanbanView(props: WorkspaceViewProps) {
   // Keys that tell a reader nothing stay off the card unless asked for.
   const cardFields = (item: WorkItem) =>
     (props.config.card_fields ?? DEFAULT_CARD_FIELDS.filter((k) => k !== 'priority' || item.priority !== 'normal')).filter(
-      (k) => k !== 'tags' && itemText(item, k) !== '—'
+      (k) => k !== 'tags' && itemText(item, k) !== ''
     );
   const cardText = (item: WorkItem, key: string) =>
     (key === 'assigned_agent_id' || key === 'assignee') && item.assigned_agent_id && props.ownerName
@@ -64,7 +64,7 @@ export function KanbanView(props: WorkspaceViewProps) {
   });
 
   return (
-    <LaneBoard label={props.name} lanes={lanes()} itemsOf={(id) => byStep().get(id) ?? []} card={card} emptyText="No items" />
+    <LaneBoard label={props.name} lanes={lanes()} itemsOf={(id) => byStep().get(id) ?? []} card={card} emptyText="No items" fill />
   );
 
   function card(item: WorkItem) {
@@ -75,7 +75,7 @@ export function KanbanView(props: WorkspaceViewProps) {
     const bare = () => !blocked() && !below() && item.bucket !== 'icebox' && !showMilestone() && !item.tags?.length && cardFields(item).length === 0;
     return (
       <void-card padding="sm" data-item={item.id} style={{ '--void-card-header-rule': 'none' }}>
-        <void-card-header>
+        <void-card-header style={CARD_HEADER}>
           <void-card-title>
             <button type="button" onClick={() => props.openItem(item)}>
               {item.title || item.id}

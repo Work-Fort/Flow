@@ -9,6 +9,7 @@ import { formatDateTime } from '../lib/datetime';
 import { errorText } from '../lib/errors';
 import { eventChecked, eventValue, listen } from '../lib/events';
 import { initials, insertToken, isPlayable, mediaKind, mentionQuery, resolveFlowUrl, splitTimestamps, urlExpiringSoon } from '../lib/media';
+import type { toneColor } from '../lib/step-tone';
 import { buildTimeline, openSharkfin, sharkfinLabel, type TimelineEntry } from '../lib/timeline';
 import { createResource } from '../lib/resource';
 import { approvalsAPI, commentsAPI, mediaAPI, type Attachment, type Comment, type SharkfinLink } from '../stores/media';
@@ -84,6 +85,8 @@ interface Props {
   version: string;
   directory: PrincipalDirectory | undefined;
   stepName: (id: string) => string;
+  /** Colour of a step's dot, as on every other screen. */
+  stepColor: (id: string) => ReturnType<typeof toneColor>;
   /** Drawer: tighter headings. */
   compact?: boolean;
   /** The caller may not comment: no composer, edit or delete. */
@@ -489,12 +492,12 @@ export function WorkItemActivity(props: Props) {
         <void-row data-timeline="transition">
           <void-row-text>
             <span>
-              <void-tag size="sm">{props.stepName(t.from_step_id)}</void-tag> → <void-tag size="sm" color="info">{props.stepName(t.to_step_id)}</void-tag>
+              <void-state color={props.stepColor(t.from_step_id)}>{props.stepName(t.from_step_id)}</void-state> → <void-state color={props.stepColor(t.to_step_id)}>{props.stepName(t.to_step_id)}</void-state>
             </span>
             <span data-void-type="caption">
               {who(t.triggered_by)}
               {t.on_behalf_of ? ` (on behalf of ${who(t.on_behalf_of)})` : ''}
-              {t.reason ? ` — ${t.reason}` : ''}
+              {t.reason ? `: ${t.reason}` : ''}
             </span>
             <Show when={t.report}>
               {(r) => (
@@ -522,7 +525,7 @@ export function WorkItemActivity(props: Props) {
             <span data-void-type="caption">
               {who(a.agent_id)}
               {a.on_behalf_of ? ` (on behalf of ${who(a.on_behalf_of)})` : ''}
-              {a.comment ? ` — ${a.comment}` : ''}
+              {a.comment ? `: ${a.comment}` : ''}
             </span>
           </void-row-text>
           <span data-void-type="caption">

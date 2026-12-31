@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it } from 'vitest';
-import { formatDateTime, formatShortDateTime, hourCyclePreference } from '../src/lib/datetime';
+import { formatDateTime, formatShortDate, formatShortDateTime, hourCyclePreference } from '../src/lib/datetime';
 
 const iso = '2026-12-24T14:05:00Z';
 
@@ -57,5 +57,23 @@ describe('formatShortDateTime', () => {
   it('passes unparseable and empty input through', () => {
     expect(formatShortDateTime('soon', opts)).toBe('soon');
     expect(formatShortDateTime(undefined, opts)).toBe('');
+  });
+});
+
+describe('formatShortDate', () => {
+  const opts = { timeZone: 'UTC', locale: 'en-US', now: new Date('2026-12-19T00:00:00Z') };
+
+  it('shows only the day, with the year when it is another one', () => {
+    expect(formatShortDate('2026-12-20T17:05:00Z', opts)).toBe('Dec 20');
+    expect(formatShortDate('2027-01-08T08:00:00Z', opts)).toBe('Jan 8, 2027');
+  });
+
+  it('takes the day of the zone shown', () => {
+    expect(formatShortDate('2026-12-20T02:00:00Z', { ...opts, timeZone: 'America/New_York' })).toBe('Dec 19');
+  });
+
+  it('passes unparseable and empty input through', () => {
+    expect(formatShortDate('soon', opts)).toBe('soon');
+    expect(formatShortDate(undefined, opts)).toBe('');
   });
 });

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { formatDateTime, formatShortDate } from '../../src/lib/datetime';
 import { render } from '@solidjs/web';
 import { createSignal, flush } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -206,6 +207,29 @@ afterEach(() => {
 });
 
 describe('ActionQueue', () => {
+  it('shows only the day an item is due, and the time on hover or focus', async () => {
+    routes();
+    mount({ mode: 'all' });
+    await tick();
+    const cell = q('td[data-due]')!;
+    const day = cell.querySelector('void-tooltip-trigger > time')!;
+    expect(day.textContent).toBe(formatShortDate('2026-12-24T09:00:00Z'));
+    expect(day.textContent).not.toContain(':');
+    expect(day.getAttribute('tabindex')).toBe('0');
+    expect(cell.querySelector('void-tooltip-content')!.textContent).toBe(formatDateTime('2026-12-24T09:00:00Z'));
+  });
+
+  it('leaves the due cell empty without a date, and says so to screen readers', async () => {
+    routes({ items: [entry({ due_at: undefined })] });
+    mount({ mode: 'all' });
+    await tick();
+    const cell = q('td[data-due]')!;
+    expect(cell.textContent!.trim()).toBe('No due date');
+    expect(cell.querySelector('span')!.getAttribute('style')).toContain('clip-path');
+    expect(cell.querySelector('time, void-tooltip')).toBeNull();
+    expect(el.textContent).not.toContain('\u2014');
+  });
+
   it('lists the caller\'s items with resolved names, badges and counts', async () => {
     const calls = routes();
     mount();
