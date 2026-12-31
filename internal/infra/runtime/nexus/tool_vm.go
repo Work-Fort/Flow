@@ -223,14 +223,10 @@ func (d *Driver) createToolVM(ctx context.Context, node, vmName, key string, spe
 	}, &made); err != nil {
 		return nil, nil, keyedCreateError("create the tool VM", err)
 	}
-	id := made.GetVm().GetId()
-	if id == "" {
+	if made.GetVm().GetId() == "" {
 		return nil, nil, fmt.Errorf("create the tool VM: nexus returned no id: %w", domain.ErrRuntimeUnavailable)
 	}
-	if made.GetExecToken() != nil {
-		return made.GetVm(), made.GetExecToken(), nil
-	}
-	return made.GetVm(), nil, nil
+	return made.GetVm(), made.GetExecToken(), nil
 }
 
 // attachToolDrive attaches a drive to a VM that doesn't run, unless it is attached.
@@ -275,7 +271,8 @@ func (d *Driver) findToolVM(ctx context.Context, workItemID, nodeURL string) (*n
 }
 
 // HoldToolVM implements domain.ToolVMLauncher. The tokens go first, so that a VM
-// with Flow's hold has none.
+// with Flow's hold has none. The stop comes after the hold, which keeps the reaper off
+// a stopped VM but doesn't end what runs in it.
 func (d *Driver) HoldToolVM(ctx context.Context, workItemID, nodeURL, holdID, reason string) error {
 	vm, node, err := d.findToolVM(ctx, workItemID, nodeURL)
 	if err != nil {
@@ -287,12 +284,15 @@ func (d *Driver) HoldToolVM(ctx context.Context, workItemID, nodeURL, holdID, re
 	if err := d.postJSONOn(ctx, node, vmPath(vm.GetId())+"/hold", &nexusv1.HoldVmRequest{HoldId: holdID, Reason: reason}, nil); err != nil {
 		return toolVMError("hold the tool VM", err)
 	}
+	if err := d.stopOn(ctx, node, vm.GetId(), workerStop); err != nil {
+		return toolVMError("stop the held tool VM", err)
+	}
 	return nil
 }
 
-// ReleaseToolVM implements domain.ToolVMLauncher. A VM that stopped while it was held
-// starts again right away: its stopped TTL may have passed, and without the hold
-// Nexus's reaper would delete it. One that never ran waits for EnsureToolVM, which
+// ReleaseToolVM implements domain.ToolVMLauncher. The VM starts again right away: its
+// stopped TTL may have passed during the hold, and Nexus's reaper would then delete it
+// before the worker asks for it. One that never ran waits for EnsureToolVM, which
 // attaches its drives first.
 func (d *Driver) ReleaseToolVM(ctx context.Context, vm domain.ToolVM) error {
 	if err := d.sendJSONWith(ctx, d.http, http.MethodDelete, vm.Node, vmPath(vm.VMID)+"/hold", &nexusv1.ReleaseVmRequest{Generation: vm.HoldGeneration}, nil); err != nil {
@@ -339,7 +339,7 @@ func (d *Driver) RemoveToolVM(ctx context.Context, ref domain.ToolVMRef) (*domai
 			if err := d.deleteOn(ctx, node, vmPath(vm.GetId())+"/exec-tokens"); err != nil && !errors.Is(err, domain.ErrNotFound) {
 				log.Warn("exec tokens of a tool VM not revoked; deleting it ends them", "work_item", ref.WorkItemID, "node", node, "vm_id", vm.GetId(), "err", err)
 			}
-			if err := d.stopAndDeleteOn(ctx, node, vm.GetId(), &stopOptions{}); err != nil && !errors.Is(err, domain.ErrNotFound) {
+			if err := d.stopAndDeleteOn(ctx, node, vm.GetId(), workerStop); err != nil && !errors.Is(err, domain.ErrNotFound) {
 				errs = append(errs, toolVMError(node+": delete tool VM "+name, err))
 				continue // its drive is still attached
 			}

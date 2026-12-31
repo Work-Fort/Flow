@@ -325,7 +325,7 @@ func (s *Service) removeToolVM(ctx context.Context, inst *domain.WorkflowInstanc
 }
 
 // toolVMHeld starts to hold the tool VM of a worker with a new hold: its exec tokens
-// end, and the VM and its workspace stay for the same attempt.
+// end and it stops, and the VM and its workspace stay for the same attempt.
 func (s *Service) toolVMHeld(ctx context.Context, h *domain.Hold) {
 	if h.TargetKind == domain.HoldTargetWorker {
 		s.holdToolVM(context.WithoutCancel(ctx), strings.TrimPrefix(h.TargetID, "wkr_"))
@@ -414,7 +414,8 @@ func (s *Service) isToolVMHold(ctx context.Context, itemID string, vm *domain.To
 	return err == nil && h.TargetKind == domain.HoldTargetWorker && h.TargetID == "wkr_"+itemID, err
 }
 
-// sweepHeldToolVM is holdToolVM for a tool VM that isn't held although its worker is.
+// sweepHeldToolVM is holdToolVM for a tool VM that isn't held or still runs although
+// its worker is held.
 func (s *Service) sweepHeldToolVM(ctx context.Context, cfg runtimeInstanceConfig, item *domain.WorkItem) {
 	if s.workers.toolVMs == nil || len(cfg.ToolVM) == 0 {
 		return
@@ -426,7 +427,7 @@ func (s *Service) sweepHeldToolVM(ctx context.Context, cfg runtimeInstanceConfig
 	if err != nil {
 		return
 	}
-	if ours, err := s.isToolVMHold(ctx, item.ID, vm); err == nil && !ours {
+	if ours, err := s.isToolVMHold(ctx, item.ID, vm); err == nil && (!ours || vm.State == domain.WorkerStateRunning) {
 		s.holdToolVM(ctx, item.ID)
 	}
 }

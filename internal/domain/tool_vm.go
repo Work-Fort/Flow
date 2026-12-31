@@ -93,11 +93,12 @@ type ToolVMLauncher interface {
 	EnsureToolVM(ctx context.Context, spec ToolVMSpec) (*ToolVMGrant, error)
 	// InspectToolVM returns ErrNotFound if the item has no tool VM.
 	InspectToolVM(ctx context.Context, workItemID, nodeURL string) (*ToolVM, error)
-	// HoldToolVM revokes all tokens of the item's tool VM and then holds the VM in
-	// the runtime, which keeps it and its scratch drive also past stopped_ttl_sec.
+	// HoldToolVM revokes all tokens of the item's tool VM, holds the VM in the runtime,
+	// which keeps it and its scratch drive also past stopped_ttl_sec, and stops it.
+	// It can be repeated.
 	// It returns ErrNotFound if the item has no tool VM.
 	HoldToolVM(ctx context.Context, workItemID, nodeURL, holdID, reason string) error
-	// ReleaseToolVM ends the hold that vm, from InspectToolVM, has.
+	// ReleaseToolVM ends the hold that vm, from InspectToolVM, has, and starts the VM.
 	ReleaseToolVM(ctx context.Context, vm ToolVM) error
 	// RemoveToolVM revokes all tokens of the item's tool VM, and then removes it and
 	// its scratch drive, held or not. It returns the VM, or nil if there was none,

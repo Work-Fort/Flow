@@ -411,8 +411,8 @@ all credentials; the tool VM has none. The runner has to support it. Without `to
 - Stopping, restarting or losing the worker and leaving the worker step revoke the tokens and then remove the VM and its
   drive, with everything the runner did not fetch. Flow removes only what it made for the item, by ID; a VM or drive that
   only has the name stays.
-- A hold on the worker revokes the tokens too, but keeps the VM and `/workspace`: Flow also holds the VM in Nexus, which
-  then keeps it past `stopped_ttl_sec`. After the release, the same attempt asks again and gets the same VM with a new token.
+- A hold on the worker revokes the tokens and stops the VM, but keeps it and `/workspace`: Flow also holds the VM in Nexus,
+  which then keeps it past `stopped_ttl_sec`. The release starts it again, and the same attempt gets it with a new token.
 - `flow items worker inspect` shows it as `TOOL_VM`. Audit events: `worker_tool_vm_created` and `worker_tool_vm_removed`.
 - Flow's Nexus identity needs `vm:launch` and `vm:exec` for these VMs. The workers' own identity must not get `vm:exec`.
 - Workers of one project that share an identity are told apart only by the attempt ID, which is no credential.

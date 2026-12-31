@@ -300,6 +300,11 @@ func (n *toolNexus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			v.state, v.started = "running", true
 			reply(http.StatusNoContent, nil)
 		case "POST stop":
+			if g, ok := b["grace_sec"].(float64); ok && g < 1 {
+				n.log = append(n.log, "bad stop "+v.id)
+				http.Error(w, "grace_sec must be at least 1", http.StatusBadRequest)
+				return
+			}
 			v.state, v.stoppedAt = "stopped", n.now()
 			reply(http.StatusNoContent, nil)
 		case "POST hold":
@@ -686,66 +691,62 @@ func TestToolVM_RemovedWithWorker(t *testing.T) {
 }
 
 // TestToolVM_HoldRevokesAndReleaseResumesSameAttempt: a hold on the worker ends the
-// tokens and keeps the VM with its workspace, also past its stopped TTL. After the
+// tokens and stops the VM, which stays with its workspace, also past its stopped TTL. After the
 // release, the same attempt goes on in it with a new token.
 func TestToolVM_HoldRevokesAndReleaseResumesSameAttempt(t *testing.T) {
 	for name, end := range toolVMEnds {
-		for _, stopped := range []bool{false, true} { // the tool VM, while it is held
-			t.Run(fmt.Sprintf("%s, stopped=%v", name, stopped), func(t *testing.T) {
-				e := newToolEnv(t)
-				item, attempt := e.start(t)
-				a := e.call(t, e.worker, http.StatusCreated, item, attempt)
-				if got := e.exec(t, a.VMID, a.Token, "put", "work.txt"); got != http.StatusOK {
-					t.Fatalf("write to the workspace = %d", got)
-				}
+		t.Run(name, func(t *testing.T) {
+			e := newToolEnv(t)
+			item, attempt := e.start(t)
+			a := e.call(t, e.worker, http.StatusCreated, item, attempt)
+			if got := e.exec(t, a.VMID, a.Token, "put", "work.txt"); got != http.StatusOK {
+				t.Fatalf("write to the workspace = %d", got)
+			}
 
-				var hold struct {
-					ID         string `json:"hold_id"`
-					Generation uint32 `json:"generation"`
-				}
-				expect(t, e.dev, http.StatusCreated, "POST", "/v1/holds", map[string]any{"target_kind": "worker", "target_id": "wkr_" + item, "reason": "e2e"}, &hold)
-				eventually(t, "the hold of the tool VM", func() (held bool) {
-					e.nexus.read(func() { v := e.nexus.vms[a.VMID]; held = v != nil && v.held && v.holdID == hold.ID })
-					return held
-				})
-				if got := e.exec(t, a.VMID, a.Token); got != http.StatusUnauthorized {
-					t.Errorf("exec while held = %d, want 401", got)
-				}
+			var hold struct {
+				ID         string `json:"hold_id"`
+				Generation uint32 `json:"generation"`
+			}
+			expect(t, e.dev, http.StatusCreated, "POST", "/v1/holds", map[string]any{"target_kind": "worker", "target_id": "wkr_" + item, "reason": "e2e"}, &hold)
+			eventually(t, "the hold of the tool VM", func() (held bool) {
 				e.nexus.read(func() {
-					if v := e.nexus.vms[a.VMID]; stopped {
-						v.state, v.stoppedAt = "stopped", e.nexus.now()
-					}
+					v := e.nexus.vms[a.VMID]
+					held = v != nil && v.held && v.holdID == hold.ID && v.state == "stopped"
 				})
-				e.nexus.reap(time.Hour) // stopped_ttl_sec is 600
-				e.call(t, e.worker, http.StatusConflict, item, attempt)
-				e.nexus.read(func() {
-					if len(e.nexus.tokens) != 0 || len(e.nexus.vms) != 1 || len(e.nexus.drives) != 1 {
-						t.Fatalf("while held: %d tokens, %d VMs, %d drives; want 0, 1, 1", len(e.nexus.tokens), len(e.nexus.vms), len(e.nexus.drives))
-					}
-				})
-
-				expect(t, e.dev, http.StatusOK, "POST", "/v1/holds/"+hold.ID+"/release", map[string]any{"generation": hold.Generation}, nil)
-				eventually(t, "the release of the tool VM", func() (free bool) {
-					e.nexus.read(func() { v := e.nexus.vms[a.VMID]; free = v != nil && !v.held && v.state == "running" })
-					return free
-				})
-				e.nexus.reap(time.Hour)
-				b := e.call(t, e.worker, http.StatusCreated, item, attempt)
-				if b.VMID != a.VMID || b.Token == a.Token {
-					t.Errorf("after the release: VM %s and same token = %v, want VM %s and a new token", b.VMID, b.Token == a.Token, a.VMID)
-				}
-				if old, now := e.exec(t, a.VMID, a.Token), e.exec(t, b.VMID, b.Token, "get", "work.txt"); old != http.StatusUnauthorized || now != http.StatusOK {
-					t.Errorf("exec with the old token = %d, read of the earlier file = %d", old, now)
-				}
-				e.nexus.read(func() {
-					if len(e.nexus.creates) != 1 || len(e.nexus.driveReq) != 1 {
-						t.Errorf("%d VM and %d drive creates, want one each", len(e.nexus.creates), len(e.nexus.driveReq))
-					}
-				})
-				end(t, e, item)
-				e.left(t, 0, 0)
+				return held
 			})
-		}
+			if got := e.exec(t, a.VMID, a.Token); got != http.StatusUnauthorized {
+				t.Errorf("exec while held = %d, want 401", got)
+			}
+			e.nexus.reap(time.Hour) // stopped_ttl_sec is 600
+			e.call(t, e.worker, http.StatusConflict, item, attempt)
+			e.nexus.read(func() {
+				if len(e.nexus.tokens) != 0 || len(e.nexus.vms) != 1 || len(e.nexus.drives) != 1 {
+					t.Fatalf("while held: %d tokens, %d VMs, %d drives; want 0, 1, 1", len(e.nexus.tokens), len(e.nexus.vms), len(e.nexus.drives))
+				}
+			})
+
+			expect(t, e.dev, http.StatusOK, "POST", "/v1/holds/"+hold.ID+"/release", map[string]any{"generation": hold.Generation}, nil)
+			eventually(t, "the release of the tool VM", func() (free bool) {
+				e.nexus.read(func() { v := e.nexus.vms[a.VMID]; free = v != nil && !v.held && v.state == "running" })
+				return free
+			})
+			e.nexus.reap(time.Hour)
+			b := e.call(t, e.worker, http.StatusCreated, item, attempt)
+			if b.VMID != a.VMID || b.Token == a.Token {
+				t.Errorf("after the release: VM %s and same token = %v, want VM %s and a new token", b.VMID, b.Token == a.Token, a.VMID)
+			}
+			if old, now := e.exec(t, a.VMID, a.Token), e.exec(t, b.VMID, b.Token, "get", "work.txt"); old != http.StatusUnauthorized || now != http.StatusOK {
+				t.Errorf("exec with the old token = %d, read of the earlier file = %d", old, now)
+			}
+			e.nexus.read(func() {
+				if len(e.nexus.creates) != 1 || len(e.nexus.driveReq) != 1 {
+					t.Errorf("%d VM and %d drive creates, want one each", len(e.nexus.creates), len(e.nexus.driveReq))
+				}
+			})
+			end(t, e, item)
+			e.left(t, 0, 0)
+		})
 	}
 }
 

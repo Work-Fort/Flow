@@ -289,7 +289,7 @@ Add a `"runtime"` integration config to an instance to give each work item its o
 - Saving is refused with `shares`, `secret_files`, a root `user` or any other field.
 - The runner calls `POST /v1/items/<id>/worker/tool-vm` with its `FLOW_SPAWN_ATTEMPT_ID`. Flow creates `tool-<item>` and a drive `tls-<item>-…` on the worker's node, and answers with the VM, its node and an exec token for that VM only. A repeat returns the same VM with a new token and ends the earlier ones. The token is in no other answer, log or audit event.
 - Stopping, restarting or losing the worker and leaving the worker step revoke the token and remove the VM with its drive. What was not fetched from it is lost.
-- Holding the worker revokes the token and keeps the VM with `/workspace`, also past `stopped_ttl_sec`. While held, the endpoint answers 409. After the release, the same attempt calls it again and gets the same VM with a new token.
+- Holding the worker revokes the token and stops the VM, which ends its processes, but keeps it with `/workspace`, also past `stopped_ttl_sec`. While held, the endpoint answers 409. The release starts the VM again; the same attempt then calls the endpoint again and gets the same VM with a new token.
 - `flow items worker inspect` shows it as `TOOL_VM`. The audit events are `worker_tool_vm_created` and `worker_tool_vm_removed`.
 
 **If you are an agent whose tools run in a tool VM:** the `flow`, `sharkfin` and `combine` CLIs and all credentials are missing there on purpose. You have two tools for Flow, which the runner carries out: comment on your own item, and attach a file to your own item. Commit your work in `/workspace`; the runner fetches, pushes and hands it in. Don't look for keys or try to push.
