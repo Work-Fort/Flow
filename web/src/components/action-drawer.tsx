@@ -15,6 +15,7 @@ import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
 import { formatFieldValue } from '../lib/fields';
 import { createGateSubject } from '../lib/gate-subject';
+import { ItemID } from './primitives/item-id';
 import { OverflowMenu } from './primitives/overflow-menu';
 import { TagList } from './tag-list';
 import { priorityColor } from '../lib/item-columns';
@@ -188,7 +189,7 @@ export function ActionDrawer(props: Props) {
       <void-drawer-title>{title()}</void-drawer-title>
       <void-drawer-description>
         <span data-void-type="caption">
-          {props.itemId}
+          <ItemID id={props.itemId ?? ''} />
           <Show when={entry()?.projectName || entry()?.projectId}>{` · ${entry()!.projectName || entry()!.projectId}`}</Show>
           <Show when={instance()?.name || entry()?.instanceName}>{` · ${instance()?.name || entry()!.instanceName}`}</Show>
         </span>

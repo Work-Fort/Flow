@@ -39,6 +39,7 @@ import { searchAPI, timestampISO, type ActionSummary, type SearchEntry } from '.
 import type { Template } from '../stores/templates';
 import { workItemsAPI, type WorkItem } from '../stores/work-items';
 import { FilterChips, FilterPopover } from './primitives/filter-popover';
+import { ItemID } from './primitives/item-id';
 import { TagList } from './tag-list';
 
 /** The built-in human-action template and its one-click completion. */
@@ -227,14 +228,14 @@ export function ActionQueue(props: Props) {
           aria-label="Search work items..."
           placeholder="Search work items..."
           data-filter="q"
-          style={{ flex: '1 1 8rem', 'min-inline-size': '0', 'max-inline-size': '28rem' }}
+          style={{ flex: '1 1 10.5rem', 'min-inline-size': '0', 'max-inline-size': '28rem' }}
           value={props.filters.q ?? ''}
           ref={(el: Element) => {
             onSearchTyped(el);
             onSearchCommitted(el);
           }}
         ></void-input>
-        <void-select size="sm" aria-label="Queue" style={{ flex: '0 1 11rem', 'min-inline-size': '0' }}>
+        <void-select size="sm" aria-label="Queue" style={{ flex: '0 50 11rem', 'min-inline-size': '6rem' }}>
           <select data-queue-mode="" value={quick() ?? ''} onChange={(e: Event) => pickQuick((e.target as HTMLSelectElement).value)}>
             <Show when={!quick()}>
               <option value="" selected>{props.filters.state === 'all' ? 'Any state' : `State: ${props.filters.state}`}</option>
@@ -354,7 +355,7 @@ export function ActionQueue(props: Props) {
                             {entry.title || entry.id}
                           </a>
                           <void-actions>
-                            <span data-void-type="caption" data-id-pill="">{entry.id}</span>
+                            <span data-void-type="caption" data-id-pill=""><ItemID id={entry.id} /></span>
                             <TagList tags={entry.tags} />
                           </void-actions>
                         </td>

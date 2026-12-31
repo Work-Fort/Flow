@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Shared work item detail view (/flow/work-items/<id>). Every workspace view
-// opens items here. The head holds the title and the next move, a callout says
-// what the item waits for, and the main column reads from the description to
+// opens items here. The head holds the title, the step and the next move, a
+// callout says what is in the way, if anything, and the main column reads from the description to
 // the activity; metadata sits beside it. Editing, planning and the fields of a
 // move open only when asked for.
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from 'solid-js';
 import { FieldEditor } from './primitives/field-editor';
+import { ItemID } from './primitives/item-id';
 import { isPlainClick, ItemLink } from './primitives/item-link';
 import { OverflowMenu, type OverflowAction } from './primitives/overflow-menu';
 import { AssigneePicker, usePrincipals } from './assignee-picker';
@@ -80,11 +81,11 @@ interface Props {
   onOpenItem?: (id: string) => void;
 }
 
-/** What an item waits for; the first line under its title. */
+/** What stands in an item's way or is at work on it; the first line under its title. */
 interface Callout {
-  kind: 'done' | 'approval' | 'blocked' | 'worker' | 'ready';
+  kind: 'approval' | 'blocked' | 'worker';
   title: string;
-  color: 'success' | 'notice' | 'warning' | 'info';
+  color: 'notice' | 'warning' | 'info';
 }
 
 /** Blockers named in the callout; the rest are counted. */
@@ -553,6 +554,7 @@ export function WorkItemDetail(props: Props) {
     return out;
   });
 
+  // Only while something is waiting: the badge names the step, the button the next move.
   const callout = createMemo((): Callout | undefined => {
     const w = item();
     if (!w || !template()) return undefined;
@@ -560,12 +562,9 @@ export function WorkItemDetail(props: Props) {
       const mine = canWrite() && gate.canApprove();
       return { kind: 'approval', title: mine ? 'Needs your approval' : 'Waiting for approval', color: mine ? 'notice' : 'info' };
     }
-    if (transitions().length === 0) return { kind: 'done', title: 'Completed', color: 'success' };
     const n = blockers().length;
     if (n > 0) return { kind: 'blocked', title: `Blocked by ${n} open ${n === 1 ? 'item' : 'items'}`, color: 'warning' };
-    if (workerRunning()) return { kind: 'worker', title: 'Worker running', color: 'info' };
-    // An iceboxed item says so itself, and a reader cannot move it.
-    return canWrite() && !iced() ? { kind: 'ready', title: 'Ready to move', color: 'info' } : undefined;
+    return workerRunning() ? { kind: 'worker', title: 'Worker running', color: 'info' } : undefined;
   });
 
   const hasCodeLinks = () => combine().routes.length > 0 || combine().external.length > 0;
@@ -588,7 +587,7 @@ export function WorkItemDetail(props: Props) {
                 {props.backLabel ?? 'Work Items'}
               </a>
             </void-breadcrumbs-item>
-            <void-breadcrumbs-item aria-current="page">{props.itemId}</void-breadcrumbs-item>
+            <void-breadcrumbs-item aria-current="page"><ItemID id={props.itemId} /></void-breadcrumbs-item>
           </void-breadcrumbs-list>
         </void-breadcrumbs>
         <h1>{item()?.title || props.itemId}</h1>
@@ -681,11 +680,8 @@ export function WorkItemDetail(props: Props) {
           {(c) => (
             <void-banner color={c().color} role="status" data-testid="callout" data-callout={c().kind}>
               <void-banner-title>{c().title}</void-banner-title>
-              <void-banner-description>
-                <Show
-                  when={c().kind === 'blocked'}
-                  fallback={c().kind === 'ready' && primary() ? `${sName(item()!.current_step_id)} → ${sName(primary()!.to_step_id)}` : sName(item()!.current_step_id)}
-                >
+              <Show when={c().kind === 'blocked'}>
+                <void-banner-description>
                   <For each={blockers().slice(0, BLOCKERS_SHOWN)}>
                     {(id, i) => (
                       <>
@@ -697,8 +693,8 @@ export function WorkItemDetail(props: Props) {
                     )}
                   </For>
                   {blockers().length > BLOCKERS_SHOWN ? ` +${blockers().length - BLOCKERS_SHOWN}` : ''}
-                </Show>
-              </void-banner-description>
+                </void-banner-description>
+              </Show>
             </void-banner>
           )}
         </Show>
@@ -993,10 +989,6 @@ export function WorkItemDetail(props: Props) {
                 </void-section-head>
                 <void-description-list justify="start" style={SIDE_LABELS} data-testid="summary">
                   <dl>
-                    <div>
-                      <dt>Step</dt>
-                      <dd>{sName(item()!.current_step_id)}</dd>
-                    </div>
                     <div>
                       <dt>Priority</dt>
                       <dd>

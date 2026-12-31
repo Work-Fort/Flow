@@ -65,14 +65,29 @@ describe('work item callout', () => {
     ['one open blocker', { item: { blocked_by: ['wi_b1'] } }, 'Blocked by 1 open item'],
     ['several open blockers', { item: { blocked_by: ['wi_b1', 'wi_b2'] }, worker: 'running' }, 'Blocked by 2 open items'],
     ['a running worker', { worker: 'running' }, 'Worker running'],
-    ['a worker that has ended', { worker: 'exited' }, 'Ready to move'],
-    ['a step with moves', {}, 'Ready to move'],
+    ['a worker that has ended', { worker: 'exited' }, undefined],
+    ['a step with moves', {}, undefined],
     ['a step with moves, to a reader', { item: { can_write: false } }, undefined],
     ['the icebox', { item: { bucket: 'icebox' } }, undefined],
-    ['the last step', { item: { current_step_id: 'stp_end' } }, 'Completed'],
+    ['the last step', { item: { current_step_id: 'stp_end' } }, undefined],
   ] as [string, Server, string | undefined][])('names %s', async (_, server, title) => {
     const { el } = await open(server);
     expect(callout(el)).toBe(title);
+  });
+
+  it('leaves the step to its badge', async () => {
+    const { el } = await open({ worker: 'running' });
+    const shown = Array.from(el.querySelectorAll('*')).filter((n) => n.children.length === 0 && n.textContent!.trim() === 'open');
+    expect(shown.map((n) => n.getAttribute('data-testid'))).toEqual(['current-step']);
+    expect(el.querySelector('[data-testid="callout"]')!.textContent).toBe('Worker running');
+  });
+
+  it('shows the ID as it is typed, in the monospace face', async () => {
+    const { el } = await open();
+    const id = el.querySelector<HTMLElement>('void-breadcrumbs [data-item-id]')!;
+    expect(id.textContent).toBe('wi_1');
+    expect(id.style.textTransform).toBe('none');
+    expect(id.style.fontFamily).toBe('var(--void-font-mono)');
   });
 
   it('names and opens the blockers; one the caller may not read keeps its ID', async () => {
@@ -124,13 +139,13 @@ describe('work item head actions', () => {
   });
 
   it('puts the head and callout before the description, and that before the metadata', async () => {
-    const { el } = await open();
+    const { el } = await open({ worker: 'running' });
     const order = ['head-actions', 'callout', 'description', 'summary'].map((id) => el.querySelector(`[data-testid="${id}"]`)!);
     for (let i = 1; i < order.length; i++) {
       expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
     const labels = Array.from(el.querySelectorAll('[data-testid="summary"] dt')).map((d) => d.textContent);
-    expect(labels).toEqual(['Step', 'Priority', 'Assignee', 'Milestone', 'Board', 'Project', 'Tags', 'Updated']);
+    expect(labels).toEqual(['Priority', 'Assignee', 'Milestone', 'Board', 'Project', 'Tags', 'Updated']);
   });
 
   it('sends a note with the primary move', async () => {

@@ -66,7 +66,7 @@ describe('WorkItemDetail', () => {
     await tick();
     expect(el.querySelector('[data-testid="current-step"]')!.textContent).toBe('To Do');
     expect(button(el, '[data-testid="head-actions"] void-button[data-transition="trn_start"]')!.textContent).toBe('Start');
-    expect(el.querySelector('[data-testid="callout"]')!.textContent).toBe('Ready to moveTo Do → Doing');
+    expect(el.querySelector('[data-testid="callout"]')).toBeNull();
     expect(button(el, '[data-transition="trn_submit"]')).toBeNull();
     expect(el.querySelector('a[href="https://example.test/pr/12"]')).not.toBeNull();
     expect(button(el, '[data-action="approve"]')).toBeNull();
@@ -280,12 +280,13 @@ describe('WorkItemDetail read view', () => {
     expect(el.querySelector('void-input, void-textarea, select')).toBeNull();
     expect(el.querySelector('h1')!.textContent).toBe('Fix bug');
     const summary = el.querySelector('[data-testid="summary"]')!;
-    for (const t of ['To Do', 'normal', 'Unassigned', 'flow-sdlc', 'Flow Project']) expect(summary.textContent).toContain(t);
+    for (const t of ['normal', 'Unassigned', 'flow-sdlc', 'Flow Project']) expect(summary.textContent).toContain(t);
     expect(summary.querySelector('time')!.getAttribute('datetime')).toBe('2026-01-02T00:00:00Z');
 
     const desc = el.querySelector('[data-testid="description"] void-prose')!;
     expect(desc.querySelector('h3')!.textContent).toBe('Goal');
-    expect(desc.querySelector('li input[type="checkbox"]')).not.toBeNull();
+    expect(desc.querySelector('li input')).toBeNull();
+    expect(desc.querySelector('li [role="img"]')!.getAttribute('aria-label')).toBe('Done');
     expect(desc.querySelector('script')).toBeNull();
     expect(desc.textContent).toContain('<script>alert(1)</script>');
 

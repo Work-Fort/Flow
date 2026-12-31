@@ -153,6 +153,14 @@ afterEach(() => {
 });
 
 describe('AppShell route sync', () => {
+  it('marks More as a menu with an arrow, which the button name leaves out', async () => {
+    const el = mount('/flow');
+    await tick();
+    const more = el.querySelector('button[data-nav-more]')!;
+    expect(more.textContent!.trim()).toBe('More');
+    expect(more.querySelector('svg[data-caret]')!.getAttribute('aria-hidden')).toBe('true');
+  });
+
   it('restores the initial route from props.route without touching history', async () => {
     const el = mount('/forts/main/flow/work-items/wi_7?project_id=prj_1', {
       route: '/forts/main/flow/work-items/wi_7?project_id=prj_1',

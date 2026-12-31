@@ -343,7 +343,12 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
         <void-nav-menu aria-label="More" style={{ order: '2', flex: 'none' }}>
           <void-nav-menu-item current={NAV_MORE.some((n) => n.screen === navScreen()) || undefined}>
             <void-nav-menu-trigger>
-              <button type="button" data-nav-more="">More</button>
+              <button type="button" data-nav-more="">
+                More
+                <svg viewBox="0 0 12 12" width="0.75em" height="0.75em" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-caret="">
+                  <path d="M2 4l4 4 4-4" />
+                </svg>
+              </button>
             </void-nav-menu-trigger>
             <void-nav-menu-content>
               <void-stack gap="tight">
