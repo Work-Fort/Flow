@@ -774,3 +774,66 @@ func TestSetupGrantCutoffIsFresh(t *testing.T) {
 		}
 	})
 }
+
+// The audit log says who changed what and why, and nothing that only Flow and Hive
+// need: no digests and no idempotency keys.
+func TestSetupGrantAudit(t *testing.T) {
+	v := loadOptInVectors(t)
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		f := newOptInFlow(t, v, store, "at-3")
+		names := `"service_principal": "service-flow", "operations": ["` + opCreate + `"]`
+		post := func(path, body string) {
+			t.Helper()
+			if status, answer := f.admin("POST", path, []byte(body)); status != 200 {
+				t.Fatalf("%s: %d %s", path, status, answer)
+			}
+		}
+		post("/rules/enable", `{"idempotency_key": "secret-key", "base_revision": "0", "note": "why on", `+names+`}`)
+		f.known = "at-7"
+		for _, team := range []string{"team_4", "team_6"} {
+			if status, body := f.call("service-flow", opCreate, team, "", "person-1"); status != 200 {
+				t.Fatalf("%s: %d %s", team, status, body)
+			}
+		}
+		post("/rules/disable", `{"idempotency_key": "secret-key-2", "note": "why off", `+names+`}`)
+		post("/grants/revoke", `{"service_principal": "service-flow", "operation": "`+opCreate+`", "team_id": "team_4", "note": "why one"}`)
+		post("/grants/bulk-revoke", `{"all_teams": true, "note": "why all", `+names+`}`)
+		post("/grants/bulk-revoke", `{"all_teams": true, "note": "changes nothing", `+names+`}`)
+
+		events, err := store.ListAuditEventsFiltered(t.Context(), domain.AuditFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range events {
+			var p struct {
+				Note   string
+				By     string
+				Grants []struct {
+					Team string `json:"team_id"`
+				}
+			}
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(e.Payload), "digest") || strings.Contains(string(e.Payload), "secret-key") {
+				t.Errorf("%s has too much: %s", e.Type, e.Payload)
+			}
+			if e.Type == domain.AuditEventSetupGrantIssued {
+				continue
+			}
+			if p.By == "" || e.AgentID == "" {
+				t.Errorf("%s doesn't say who: %s", e.Type, e.Payload)
+			}
+			line := string(e.Type) + ": " + p.Note
+			for _, g := range p.Grants {
+				line += " " + g.Team
+			}
+			got = append(got, line)
+		}
+		slices.Sort(got)
+		if want := []string{"setup_grants_disabled: why off", "setup_grants_enabled: why on", "setup_grants_revoked: why all team_6", "setup_grants_revoked: why one team_4"}; !slices.Equal(got, want) {
+			t.Errorf("audited %q, want %q", got, want)
+		}
+	})
+}

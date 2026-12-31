@@ -2110,6 +2110,19 @@ opt-in. This is off by default. The routes and messages are `workfort.common.v1/
 - When Hive's team history no longer matches the opt-in, for example after a restore from a backup, Flow suspends the
   opt-in and issues nothing until an administrator turns it on again.
 
+From the command line, as the same administrator:
+
+```sh
+flow policy setup-grants rules
+flow policy setup-grants enable <service> --operation provisioning:delegate_create --note "<reason>"
+flow policy setup-grants disable <service> --operation provisioning:delegate_create
+flow policy setup-grants list --include-revoked
+flow policy setup-grants revoke <service> --operation provisioning:delegate_create --team <hive-team-id>
+flow policy setup-grants bulk-revoke <service> --operation provisioning:delegate_create --all-teams
+```
+
+`enable` uses the current revision of the opt-ins unless you give the one you saw with `--base-revision`.
+
 A service without any rule, grant or opt-in for the operation gets `403` before Flow asks Hive. For any other service, a
 team or project that Hive doesn't show yet is `503`: try again.
 

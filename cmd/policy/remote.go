@@ -42,7 +42,7 @@ func remoteCommands() []*cobra.Command {
 	}
 	cmds := []*cobra.Command{
 		newShowCmd(do), newEvalCmd(do), newImportCmd(do), newRevisionsCmd(do),
-		newRollbackCmd(do), newGroupsCmd(do), newRulesCmd(do),
+		newRollbackCmd(do), newGroupsCmd(do), newRulesCmd(do), newSetupGrantsCmd(opts),
 	}
 	// Flags go on the daemon commands only, so offline "check" stays clean.
 	for _, c := range cmds {
