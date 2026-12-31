@@ -71,33 +71,29 @@ func TestProtectedTemplateAndInstance(t *testing.T) {
 		// Unprotected objects change as before; the mark is for admins.
 		expect(t, dev, http.StatusOK, "PATCH", path, map[string]any{"name": "sudo2"}, nil)
 		expect(t, dev, http.StatusOK, "PATCH", path, clear, nil)
-		for _, c := range []*harness.Client{dev, ops} {
-			expect(t, c, http.StatusForbidden, "PATCH", path, mark, nil)
-		}
+		expect(t, dev, http.StatusForbidden, "PATCH", path, mark, nil)
 		tpl.Protected = false
-		expect(t, boss, http.StatusOK, "PATCH", path, mark, &tpl)
+		expect(t, ops, http.StatusOK, "PATCH", path, mark, &tpl)
 		if !tpl.Protected {
 			t.Fatalf("%s is not marked", path)
 		}
 	}
 	expect(t, dev, http.StatusForbidden, "POST", "/v1/templates", map[string]any{"name": "x", "protected": true}, nil)
-	expect(t, dev, http.StatusForbidden, "POST", "/v1/instances", map[string]any{"template_id": tpl.ID, "team_id": "tm", "name": "x", "protected": true}, nil)
+	expect(t, dev, http.StatusForbidden, "POST", "/v1/instances", map[string]any{"template_id": newInstance["template_id"], "team_id": "tm", "name": "x", "protected": true}, nil)
 	expect(t, ops, http.StatusCreated, "POST", "/v1/templates", map[string]any{"name": "x", "protected": true}, nil)
-	expect(t, ops, http.StatusCreated, "POST", "/v1/instances", map[string]any{"template_id": tpl.ID, "team_id": "tm", "name": "x", "protected": true}, nil)
+	expect(t, ops, http.StatusCreated, "POST", "/v1/instances", map[string]any{"template_id": newInstance["template_id"], "team_id": "tm", "name": "x", "protected": true}, nil)
 
-	for _, c := range []*harness.Client{dev} {
-		for _, path := range []string{tplPath, instPath} {
-			for _, body := range []map[string]any{clear, mark, {"name": "x"}, {"ui_config": map[string]any{"a": 1}}, {"protected": false, "name": "x"}} {
-				expect(t, c, http.StatusForbidden, "PATCH", path, body, nil)
-			}
-			expect(t, c, http.StatusForbidden, "DELETE", path, nil, nil)
+	for _, path := range []string{tplPath, instPath} {
+		for _, body := range []map[string]any{clear, mark, {"name": "x"}, {"ui_config": map[string]any{"a": 1}}, {"protected": false, "name": "x"}} {
+			expect(t, dev, http.StatusForbidden, "PATCH", path, body, nil)
 		}
-		expect(t, c, http.StatusForbidden, "PATCH", tplPath, steps, nil)
-		expect(t, c, http.StatusForbidden, "PATCH", instPath, map[string]any{"status": "paused"}, nil)
-		expect(t, c, http.StatusForbidden, "PATCH", instPath, map[string]any{"team_id": "tm2"}, nil)
-		// Deleting the project would take the instance out of it.
-		expect(t, c, http.StatusForbidden, "DELETE", "/v1/projects/"+prj.ID, nil, nil)
+		expect(t, dev, http.StatusForbidden, "DELETE", path, nil, nil)
 	}
+	expect(t, dev, http.StatusForbidden, "PATCH", tplPath, steps, nil)
+	expect(t, dev, http.StatusForbidden, "PATCH", instPath, map[string]any{"status": "paused"}, nil)
+	expect(t, dev, http.StatusForbidden, "PATCH", instPath, map[string]any{"team_id": "tm2"}, nil)
+	// Deleting the project would take the instance out of it.
+	expect(t, dev, http.StatusForbidden, "DELETE", "/v1/projects/"+prj.ID, nil, nil)
 	for _, path := range []string{tplPath, instPath} {
 		inst.Protected, inst.Name = false, ""
 		expect(t, dev, http.StatusOK, "GET", path, nil, &inst)
@@ -161,7 +157,7 @@ func TestAdmin_DirectRoutes(t *testing.T) {
 	} {
 		expect(t, ops, http.StatusCreated, "POST", "/v1/policy/rules", r, nil)
 		expect(t, ops, http.StatusOK, "PATCH", fmt.Sprintf("/v1/policy/rules/%s", r["id"]), map[string]any{"description": "x"}, nil)
-		expect(t, ops, http.StatusNoContent, "DELETE", fmt.Sprintf("/v1/policy/rules/%s", r["id"]), nil, nil)
+		expect(t, ops, http.StatusOK, "DELETE", fmt.Sprintf("/v1/policy/rules/%s", r["id"]), nil, nil)
 	}
 	for group, principal := range map[string]string{"onlookers": "eve", "team": "boss", "new": "ops"} {
 		expect(t, ops, http.StatusOK, "POST", "/v1/policy/groups/"+group+"/members", map[string]any{"principals": []string{principal}}, nil)

@@ -390,7 +390,7 @@ func TestSharedPolicyRevisionsAndRollback(t *testing.T) {
 }
 
 // A team rule with a protected permission is saved with a warning, on every
-// route, and a delegated admin still may not save it.
+// route, also by an admin. Only a super admin may save one with "*".
 func TestSharedPolicySave_PrivilegedTeamGrant(t *testing.T) {
 	c := newSharedPolicyClient(t)
 	const code = "privileged_team_grant"
@@ -431,9 +431,13 @@ func TestSharedPolicySave_PrivilegedTeamGrant(t *testing.T) {
 		if got := paths(checked.GetReport()); !checked.GetReport().GetValid() || !slices.Equal(got, x.want) {
 			t.Errorf("%s: validate = %v", x.name, &checked)
 		}
-		c.send(http.StatusForbidden, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: draft}, nil)
+		who := "ops"
+		if x.name == "star" {
+			c.send(http.StatusForbidden, who, "PUT", "", &policyv1.ReplacePolicyRequest{Draft: draft}, nil)
+			who = "alice"
+		}
 		var saved policyv1.ReplacePolicyResponse
-		c.send(http.StatusOK, "alice", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: draft}, &saved)
+		c.send(http.StatusOK, who, "PUT", "", &policyv1.ReplacePolicyRequest{Draft: draft}, &saved)
 		if got := paths(saved.GetReport()); !saved.GetSaved() || !saved.GetReport().GetValid() || !slices.Equal(got, x.want) {
 			t.Errorf("%s: save = %v", x.name, &saved)
 		}
@@ -452,13 +456,17 @@ func TestSharedPolicySave_PrivilegedTeamGrant(t *testing.T) {
 		want       int
 	}{{"work_item:read", 0}, {"forge:merge", 1}, {"*", 2}} {
 		body := map[string]any{"project": "*", "principals": []string{"team:flow"}, "capabilities": []string{x.capability}}
-		expect(t, c.as("ops"), http.StatusForbidden, "POST", "/v1/policy/rules", body, nil)
+		who := "ops"
+		if x.capability == "*" {
+			expect(t, c.as(who), http.StatusForbidden, "POST", "/v1/policy/rules", body, nil)
+			who = "alice"
+		}
 		var out struct {
 			Revision struct {
 				Warnings []string `json:"warnings"`
 			} `json:"revision"`
 		}
-		expect(t, c.as("alice"), http.StatusCreated, "POST", "/v1/policy/rules", body, &out)
+		expect(t, c.as(who), http.StatusCreated, "POST", "/v1/policy/rules", body, &out)
 		// The rules of earlier rounds are still there.
 		warnings := out.Revision.Warnings
 		if len(warnings) != x.want || x.want > 0 && !strings.Contains(warnings[x.want-1], "grants "+x.capability+" on project") {
