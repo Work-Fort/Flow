@@ -8,9 +8,9 @@ import type { JSX } from '@solidjs/web';
  *  scrolls its own cards beyond it. */
 const BOARD_HEIGHT = 'max(24rem, 75dvh)';
 
-/** Width of the fade at an edge with more lanes behind it; wider than the gap
- *  between lanes, so the cut always shows. */
-const FADE = '2.5rem';
+/** Width of the fade at an edge with more lanes behind it; short, so the start
+ *  of the next lane stays readable. */
+const FADE = '0.5rem';
 
 /** Fades the edges of a board that has lanes scrolled out of view there. */
 function edgeFade(edges: { start: boolean; end: boolean }): string | undefined {

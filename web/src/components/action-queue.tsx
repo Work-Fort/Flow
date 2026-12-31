@@ -413,7 +413,7 @@ export function ActionQueue(props: Props) {
         <Show when={total() > 0}>
           <void-actions>
             <span data-void-type="caption" data-total="">
-              {offset() + 1}–{Math.min(offset() + items().length, total())} of {total()}
+              {offset() + 1} to {Math.min(offset() + items().length, total())} of {total()}
             </span>
             <Show when={pages() > 1}>
               <void-pagination

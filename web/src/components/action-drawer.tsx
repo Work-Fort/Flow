@@ -190,7 +190,7 @@ export function ActionDrawer(props: Props) {
       <void-drawer-title>{title()}</void-drawer-title>
       <void-drawer-description>
         <span data-void-type="caption">
-          <ItemID id={props.itemId ?? ''} />
+          <Show when={props.itemId}><ItemID id={props.itemId!} /></Show>
           <Show when={entry()?.projectName || entry()?.projectId}>{` · ${entry()!.projectName || entry()!.projectId}`}</Show>
           <Show when={instance()?.name || entry()?.instanceName}>{` · ${instance()?.name || entry()!.instanceName}`}</Show>
         </span>
