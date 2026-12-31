@@ -328,7 +328,7 @@ func (e *settingsEnv) startNexus(seed func() (domain.RuntimeSettings, error), ne
 	}
 	c.apply(0)
 	e.settings, e.mux = c, http.NewServeMux()
-	authz := NewAuthzService(nil, mustPolicy(e.t, `{"flow": [{"project": "*", "principals": ["alice"], "capabilities": ["settings:read", "settings:write"]}, {"project": "*", "principals": ["root"], "capabilities": ["policy:super_admin"]}]}`))
+	authz := NewAuthzService(nil, mustPolicy(e.t, `{"flow": [{"project": "*", "principals": ["alice"], "capabilities": ["settings:read", "settings:write"]}, {"project": "*", "principals": ["root"], "capabilities": ["policy:operate"]}]}`))
 	registerRuntimeSettingsRoutes(e.mux, c, authz)
 	return nil
 }
@@ -798,6 +798,35 @@ func mustJSON(t *testing.T, v any) []byte {
 	return b
 }
 
+// adminMayToo are the statuses of contract cases that Proto still lists with the
+// earlier rule, under which policy:operate could neither approve Nexus servers nor
+// change who holds the settings rights. Now policy:super_admin only decides who is a
+// super admin. Remove a case here once Proto's vectors say the same.
+var adminMayToo = map[string]int{
+	"policy_operate_sees_nothing":  http.StatusOK,
+	"policy_operate_cannot_change": http.StatusOK,
+	"operate_adds_read":            http.StatusOK,
+	"operate_adds_write":           http.StatusOK,
+	"operate_removes":              http.StatusOK,
+	"operate_adds_member":          http.StatusOK,
+	"operate_removes_member":       http.StatusOK,
+	"operate_creates_named_group":  http.StatusOK,
+	"not_global_operate":           http.StatusUnprocessableEntity, // refused as invalid, for everyone alike
+}
+
+// contractStatus returns the status that a contract case expects.
+func contractStatus(t *testing.T, id string, status int) int {
+	t.Helper()
+	now, ok := adminMayToo[id]
+	if !ok {
+		return status
+	}
+	if now == status {
+		t.Errorf("%s: Proto's vectors have the current rule: remove it from adminMayToo", id)
+	}
+	return now
+}
+
 func TestRuntimeSettings_ContractOriginAccess(t *testing.T) {
 	for _, a := range loadSettingsVectors(t).OriginAccess {
 		e := openSettings(t)
@@ -816,8 +845,8 @@ func TestRuntimeSettings_ContractOriginAccess(t *testing.T) {
 		if a.Method == http.MethodPatch {
 			body = `{"expected_revision":"1"}`
 		}
-		if w := originsRequest(mux, "caller", a.Method, body); w.Code != a.Status {
-			t.Errorf("%s: %d %s, want %d", a.ID, w.Code, w.Body, a.Status)
+		if w, want := originsRequest(mux, "caller", a.Method, body), contractStatus(t, a.ID, a.Status); w.Code != want {
+			t.Errorf("%s: %d %s, want %d", a.ID, w.Code, w.Body, want)
 		}
 		// Rights are checked before the body.
 		if w := originsRequest(mux, "nobody", http.MethodPatch, "nonsense"); w.Code != http.StatusForbidden {
@@ -945,8 +974,8 @@ func TestRuntimeSettings_ContractGrants(t *testing.T) {
 			t.Errorf("%s: %v", g.ID, err)
 			continue
 		}
-		if got != g.Status {
-			t.Errorf("%s: %d (%v), want %d", g.ID, got, err, g.Status)
+		if want := contractStatus(t, g.ID, g.Status); got != want {
+			t.Errorf("%s: %d (%v), want %d", g.ID, got, err, want)
 		}
 	}
 }

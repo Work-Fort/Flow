@@ -316,7 +316,7 @@ func newSettingsNexusOriginsCmd(opts *cliOptions) *cobra.Command {
 	cmd.AddCommand(&cobra.Command{
 		Use:     "get",
 		Aliases: []string{"list"},
-		Short:   "Show the approved servers and what is blocked (settings:read or policy:super_admin)",
+		Short:   "Show the approved servers and what is blocked (settings:read or policy:operate)",
 		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			var out flowv1.GetTrustedNexusOriginsResponse
@@ -327,9 +327,9 @@ func newSettingsNexusOriginsCmd(opts *cliOptions) *cobra.Command {
 			return printNexusOrigins(c.OutOrStdout(), opts, &out, raw)
 		},
 	},
-		newSettingsNexusOriginsChangeCmd(opts, "approve", "Approve a server for a purpose and the credentials for it (policy:super_admin)",
+		newSettingsNexusOriginsChangeCmd(opts, "approve", "Approve a server for a purpose and the credentials for it (policy:operate)",
 			func(r *flowv1.PatchTrustedNexusOriginsRequest, l []*flowv1.TrustedNexusOrigin) { r.Add = l }),
-		newSettingsNexusOriginsChangeCmd(opts, "revoke", "Take an approval back at once; workers and jobs at the server are blocked, not moved (policy:super_admin)",
+		newSettingsNexusOriginsChangeCmd(opts, "revoke", "Take an approval back at once; workers and jobs at the server are blocked, not moved (policy:operate)",
 			func(r *flowv1.PatchTrustedNexusOriginsRequest, l []*flowv1.TrustedNexusOrigin) { r.Remove = l }))
 	return cmd
 }

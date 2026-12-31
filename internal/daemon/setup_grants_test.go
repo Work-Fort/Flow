@@ -343,7 +343,7 @@ func (f *optInFlow) run(steps []optInStep) {
 		}
 		id := optInAdmin("admin")
 		if s.PolicyAdmin != nil && !*s.PolicyAdmin {
-			id = optInAdmin("operator") // a delegated administrator
+			id = optInAdmin("person-1")
 		}
 		post := func(path string) (int, []byte) { return f.send(id, http.MethodPost, setupGrantsPath+path, s.Request) }
 		var status int
@@ -663,8 +663,8 @@ func TestSetupGrantOperations(t *testing.T) {
 	}
 }
 
-// Setup grants belong to the policy administrator: nobody else, delegated
-// administrators included, sees or changes them, and nobody does without a policy.
+// Setup grants belong to admins (policy:operate): nobody else sees or changes
+// them, and nobody does without a policy.
 func TestSetupGrantAccess(t *testing.T) {
 	v := loadOptInVectors(t)
 	onBothStores(t, func(t *testing.T, store domain.Store) {
@@ -682,12 +682,20 @@ func TestSetupGrantAccess(t *testing.T) {
 				}
 			}
 		}
-		check("others", flowauth.Identity{}, optInAdmin("operator"), optInAdmin("person-1"), external, limited, flowauth.Identity{Subject: "service-flow", Username: "service-flow", AuthMethod: "mtls"})
-		f.policy.p = nil
-		check("no policy", optInAdmin("admin"))
+		check("others", flowauth.Identity{}, optInAdmin("person-1"), external, limited, flowauth.Identity{Subject: "service-flow", Username: "service-flow", AuthMethod: "mtls"})
 		if f.extra != 0 {
 			t.Errorf("Hive was asked %d times", f.extra)
 		}
+		for path, method := range map[string]string{"/rules": "GET", "/grants": "GET"} {
+			if status, body := f.send(optInAdmin("operator"), method, setupGrantsPath+path, nil); status != http.StatusOK {
+				t.Errorf("admin: %s: %d %s", path, status, body)
+			}
+		}
+		if status, body := f.send(optInAdmin("operator"), "POST", setupGrantsPath+"/rules/enable", []byte(`{"idempotency_key": "on", "base_revision": "0", "service_principal": "service-flow", "operations": ["`+opCreate+`"]}`)); status != http.StatusOK {
+			t.Errorf("admin enables: %d %s", status, body)
+		}
+		f.policy.p = nil
+		check("no policy", optInAdmin("admin"))
 	})
 }
 

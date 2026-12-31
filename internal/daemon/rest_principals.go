@@ -65,10 +65,10 @@ func registerPrincipalRoutes(api huma.API, svc *workflow.Service, authz *AuthzSe
 		Method:      http.MethodGet,
 		Path:        "/v1/principals",
 		Summary:     "List the people and agents of the Hive principal directory",
-		Description: "Needs agent:read on at least one project. Callers with agent:read on every project (\"*\") get the whole directory; others get themselves and the members of the teams they are in now, with only those teams. Used, for example, to pick an assignee. Without Hive the list is empty and available is false.",
+		Description: "Needs agent:read on at least one project, or policy:operate. Callers with agent:read on every project (\"*\") or policy:operate get the whole directory; others get themselves and the members of the teams they are in now, with only those teams. Used, for example, to pick an assignee. Without Hive the list is empty and available is false.",
 		Tags:        []string{"Principals"},
 	}, func(ctx context.Context, input *ListPrincipalsInput) (*ListPrincipalsOutput, error) {
-		if err := authz.AuthorizeAnywhere(ctx, "agent:read"); err != nil {
+		if err := authz.AuthorizeAnywhere(ctx, "agent:read"); err != nil && !authz.seesAllPrincipals(ctx) {
 			return nil, humaAuthzErr(err)
 		}
 		out := &ListPrincipalsOutput{}

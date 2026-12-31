@@ -105,7 +105,7 @@ func newProjectsStorageCmd(opts *cliOptions) *cobra.Command {
 		Short: "Show how much the attachments of one or all projects take up (work_item:read)",
 		Long: "Show how much the attachments of one or all projects take up, the largest first.\n" +
 			"Projects without attachments and those that you may not read are left out.\n\n" +
-			"RECLAIMABLE is what deleting the attachments that no gate names would free. It needs policy:super_admin and work_item:transition.",
+			"RECLAIMABLE is what deleting the attachments that no gate names would free. It needs policy:operate and work_item:transition.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			client, err := opts.apiClient(c)

@@ -133,9 +133,8 @@ func saved(rev *domain.PolicyRevision, report *policyv1.ValidationReport, err er
 	return nil, fmt.Errorf("%w: the policy is not valid", domain.ErrValidation)
 }
 
-// SaveDraft saves draft as a new revision. Requires policy:operate, and callers
-// without policy:super_admin are limited by checkDelegated. The revision is nil
-// if the report is not valid.
+// SaveDraft saves draft as a new revision. The revision is nil if the report is
+// not valid.
 func (m *Manager) SaveDraft(ctx context.Context, c Change, draft *policyv1.PolicyDraft) (*domain.PolicyRevision, *policyv1.ValidationReport, error) {
 	return m.apply(ctx, c, writeShared, func(before *Policy) (*proposal, error) { return proposeDraft(before, draft) })
 }
@@ -162,7 +161,7 @@ func (m *Manager) CheckDraft(ctx context.Context, caller Caller, draft *policyv1
 		return nil, err
 	}
 	if pr.ready && current != nil && !m.can(current, caller, CapPolicySuperAdmin) && m.can(current, caller, CapPolicyOperate) {
-		if err := m.checkDelegated(snap.Source, before, pr.policy, caller); err != nil {
+		if err := ValidateDelegatedChange(before, pr.policy); err != nil {
 			report.Valid = false
 			report.Issues = append(report.Issues, &policyv1.ValidationIssue{Severity: severityError, Code: "policy_admin_required", Message: err.Error()})
 		}
@@ -171,11 +170,10 @@ func (m *Manager) CheckDraft(ctx context.Context, caller Caller, draft *policyv1
 }
 
 // RestoreRevision is Rollback with a report, and runs the tests in the document.
-// Requires policy:super_admin, whatever the old revision would change. The
-// revision is nil if the old content is not valid any more.
+// The revision is nil if the old content is not valid any more.
 func (m *Manager) RestoreRevision(ctx context.Context, c Change, revision int64) (*domain.PolicyRevision, *policyv1.ValidationReport, error) {
 	c.Source = RevisionRollback
-	return m.apply(ctx, c, writeSharedWhole, func(*Policy) (*proposal, error) {
+	return m.apply(ctx, c, writeShared, func(*Policy) (*proposal, error) {
 		rev, err := m.store.GetPolicyRevision(ctx, revision)
 		if err != nil {
 			return nil, err

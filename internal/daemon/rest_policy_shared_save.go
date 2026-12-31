@@ -131,7 +131,7 @@ func registerSharedPolicyWrites(mux *http.ServeMux, mgr *policy.Manager, authz *
 		}
 	}
 
-	// The manager refuses what a delegated admin may not change.
+	// The manager refuses a change of who is a super admin to anyone else.
 	mux.HandleFunc("PUT "+sharedPolicyBasePath, needs(policy.CapPolicyOperate, func(w http.ResponseWriter, r *http.Request) {
 		var body policyv1.ReplacePolicyRequest
 		if !readProto(w, r, &body) {
@@ -165,7 +165,7 @@ func registerSharedPolicyWrites(mux *http.ServeMux, mgr *policy.Manager, authz *
 		writeProto(w, http.StatusOK, &policyv1.ValidatePolicyResponse{Report: report})
 	}))
 
-	mux.HandleFunc("POST "+sharedPolicyBasePath+"/rollback", needs(policy.CapPolicySuperAdmin, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+sharedPolicyBasePath+"/rollback", needs(policy.CapPolicyOperate, func(w http.ResponseWriter, r *http.Request) {
 		var body policyv1.RollbackPolicyRequest
 		if !readProto(w, r, &body) {
 			return

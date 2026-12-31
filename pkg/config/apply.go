@@ -129,7 +129,8 @@ func (e *ActionError) Unwrap() error { return e.Err }
 // marks the object as deployed from config files and requires
 // policy:operate. Unless opts.SkipMark, declared objects that already match
 // are marked too. The policy is replaced in one revision, which needs
-// policy:super_admin. Applying a plan and planning again shows no changes.
+// policy:super_admin if it changes who is a super admin. Applying a plan and
+// planning again shows no changes.
 func Apply(ctx context.Context, w Writer, plan *PlanResult, opts ApplyOptions) (*ApplyResult, error) {
 	res := &ApplyResult{Applied: []AppliedAction{}}
 	if plan == nil {

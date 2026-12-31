@@ -182,7 +182,7 @@ describe('Trusted Nexus servers', () => {
   it('tells those who may only read that they cannot change approvals', async () => {
     await open([A], (c) => (c.method === 'PATCH' ? problem(403, 'permission_denied') : undefined));
     await press(button('Revoke'));
-    expect(alert()).toBe('Only super admins can change trusted Nexus servers.');
+    expect(alert()).toBe('Only admins can change trusted Nexus servers.');
     expect(rows()).toHaveLength(1);
     expect(button('Try again')).toBeUndefined();
   });

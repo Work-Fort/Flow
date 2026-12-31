@@ -28,7 +28,8 @@ type sharedCapability struct {
 	label       string
 	description string
 	// privileged capabilities are never given by "*" in a rule for some projects,
-	// and only policy:super_admin may change who holds them.
+	// and a grant to a team is worth a warning. It does not say who may change who
+	// holds them (see ValidateDelegatedChange).
 	privileged bool
 	// byProject is set if a rule for some projects can give the capability. The
 	// checks of the others name no project, so only a rule for "*" gives them.
@@ -96,8 +97,8 @@ var sharedCapabilities = []sharedCapability{
 	{CapSettingsWrite, "Settings", "Change runtime settings", "Change the settings of Flow while it runs, such as whether it starts sleeping agents. Needs the permission to read them too.", true, false, false},
 
 	{CapPolicyRead, "Permissions", "Read permissions", "See the permission policy and its earlier revisions, and test what it allows.", true, false, false},
-	{CapPolicyOperate, "Permissions", "Onboard people and agents", "Change groups and rules that give no privileged permission and apply to no admin. Also see the permission policy.", true, false, false},
-	{CapPolicySuperAdmin, "Permissions", "Administer permissions", "Make any change to the permission policy, such as replacing it or rolling it back.", true, false, false},
+	{CapPolicyOperate, "Permissions", "Onboard people and agents", "Make any change to the permission policy, except to grant or revoke super admin rights.", true, false, false},
+	{CapPolicySuperAdmin, "Permissions", "Administer permissions", "Grant or revoke super admin rights. Also gives everything that an admin can do.", true, false, false},
 }
 
 // sharedNames are the canonical shared names that are not just the capability

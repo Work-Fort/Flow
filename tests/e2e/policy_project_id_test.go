@@ -147,7 +147,7 @@ func TestPolicyProjectID(t *testing.T) {
 		"alpha": http.StatusCreated, "beta": http.StatusForbidden, "": http.StatusForbidden, alpha: http.StatusCreated,
 		projects["beta"]: http.StatusForbidden, "prj_00000000": http.StatusForbidden,
 	} {
-		n++ // only a super admin may give one agent another key
+		n++ // only an admin may give one agent another key
 		expect(t, minter, status, "POST", "/v1/keys", map[string]any{"name": "k", "principal": fmt.Sprintf("agent-new-%d", n), "project": project}, nil)
 	}
 

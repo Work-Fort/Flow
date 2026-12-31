@@ -11,7 +11,7 @@ import (
 )
 
 // Setup grants for newly created teams (workfort/common/v1/delegation_opt_in.proto).
-// Every call needs policy:super_admin.
+// Every call needs policy:operate.
 
 const setupGrantsPath = "/v1/policy/setup-grants"
 

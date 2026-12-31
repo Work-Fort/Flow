@@ -143,7 +143,7 @@ func newSetupGrantsCmd(opts *flowclient.Options) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "setup-grants",
-		Short: "Manage automatic setup grants for newly created teams (needs policy:super_admin)",
+		Short: "Manage automatic setup grants for newly created teams (needs policy:operate)",
 	}
 	cmd.AddCommand(rules, enable, disable, list, revoke, bulk)
 	return cmd

@@ -153,8 +153,8 @@ func ruleName(i int, r Rule) string {
 	return name
 }
 
-// privilegedTeamGrant says what r gives to a team that a delegated admin could
-// not, or "" if there is nothing. Whoever manages the team in Hive decides who
+// privilegedTeamGrant says what r gives to a team that is privileged, or "" if
+// there is nothing. Whoever manages the team in Hive decides who
 // gets it.
 func privilegedTeamGrant(r Rule) string {
 	var teams, caps []string
@@ -217,38 +217,17 @@ func (p *Policy) warnLoaded(source string) {
 }
 
 // nameProtected reports whether a caller called name is, or is matched by, one
-// of the protected principals.
+// of the protected principals. Like sign-in, it ignores case in names.
 func nameProtected(principals map[string]bool, name string) bool {
 	if principals[name] || principals[wildcardPrincipal] {
 		return true
 	}
 	for p := range principals {
-		if kind, prefix := classify(p); kind == entryPrefix && strings.HasPrefix(name, prefix) {
+		if kind, prefix := classify(p); kind == entryPrefix && strings.HasPrefix(name, prefix) || kind == entryExact && strings.EqualFold(name, p) {
 			return true
 		}
 	}
 	return false
-}
-
-// entryProtected reports whether a rule's principal entry can match one of the
-// protected principals. Groups and "*" are judged separately.
-func entryProtected(principals map[string]bool, entry string) bool {
-	switch kind, prefix := classify(entry); kind {
-	case entryExact:
-		return nameProtected(principals, entry)
-	case entryPrefix:
-		if nameProtected(principals, prefix) {
-			return true
-		}
-		for p := range principals {
-			if kind, name := classify(p); (kind == entryExact || kind == entryPrefix) && strings.HasPrefix(name, prefix) {
-				return true
-			}
-		}
-		return false
-	default:
-		return principals[entry]
-	}
 }
 
 // IsProtectedPrincipal reports whether name is, or is matched by, a protected

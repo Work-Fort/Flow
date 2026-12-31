@@ -101,19 +101,15 @@ func TestPolicyStore_CutoverTiersAndRestart(t *testing.T) {
 		map[string]any{"project": "*", "principals": []string{"ops"}, "capabilities": []string{"*"}}, nil)
 	expect(t, ops, http.StatusForbidden, "PUT", "/v1/policy",
 		map[string]any{"expected_revision": 3, "groups": map[string]any{}, "flow": []any{}}, nil)
-	expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/rollback", map[string]any{"revision": 1}, nil)
 	for _, key := range []map[string]any{
 		{"name": "k", "principal": "alice"},
 		{"name": "k", "principal": "someone", "groups": []string{"admin"}},
-		{"name": "k", "principal": "someone", "groups": []string{"agent-operations"}},
-		{"name": "k", "principal": "ops"},
-		{"name": "k", "principal": "agent-1"},
-		{"name": "k", "principal": "agent-2", "groups": []string{"team"}},
+		{"name": "k", "principal": "kazw-key", "groups": []string{"team", "admin"}},
 	} {
 		expect(t, ops, http.StatusForbidden, "POST", "/v1/keys", key, nil)
 	}
 	expect(t, ops, http.StatusCreated, "POST", "/v1/keys",
-		map[string]any{"name": "k", "principal": "agent-2"}, nil)
+		map[string]any{"name": "k", "principal": "agent-2", "groups": []string{"team"}}, nil)
 
 	// Stale writes conflict.
 	expect(t, ops, http.StatusConflict, "DELETE", "/v1/policy/groups/team/members/agent-1?expected_revision=1", nil, nil)

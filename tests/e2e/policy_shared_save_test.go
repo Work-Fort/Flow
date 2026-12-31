@@ -159,8 +159,7 @@ func TestSharedPolicySave_Refusals(t *testing.T) {
 	doc := c.current().GetPolicy()
 	valid := structuredDraft(doc)
 
-	// Only policy:operate and policy:super_admin replace, and only the latter
-	// rolls back.
+	// Only policy:operate and policy:super_admin replace and roll back.
 	for _, user := range []string{"reader", "scoped", "nobody"} {
 		c.send(http.StatusForbidden, user, "PUT", "", &policyv1.ReplacePolicyRequest{Draft: valid}, nil)
 		c.send(http.StatusForbidden, user, "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
@@ -233,9 +232,9 @@ func TestSharedPolicySave_Refusals(t *testing.T) {
 	}
 }
 
-// policy:operate saves what touches nothing protected and gives no
-// administrative permission, and never rolls back. validate says what it may not change.
-func TestSharedPolicySave_ProtectedRules(t *testing.T) {
+// policy:operate saves and rolls back everything that leaves the super admins
+// who they are. validate says what it may not change.
+func TestSharedPolicySave_SuperAdminOnly(t *testing.T) {
 	c := newSharedPolicyClient(t)
 	report := func(user string, change func(p *policyv1.Policy)) *policyv1.ValidationReport {
 		t.Helper()
@@ -245,41 +244,23 @@ func TestSharedPolicySave_ProtectedRules(t *testing.T) {
 		c.send(http.StatusOK, user, "POST", "/validate", &policyv1.ValidatePolicyRequest{Draft: structuredDraft(next)}, &resp)
 		return resp.GetReport()
 	}
-	give := func(permission string) func(p *policyv1.Policy) {
+	give := func(principal, permission string) func(p *policyv1.Policy) {
 		return func(p *policyv1.Policy) {
-			p.Rules = append(p.Rules, &policyv1.Rule{Principals: []string{"dev"}, Grants: []*policyv1.Grant{{Permission: permission}}})
+			p.Rules = append(p.Rules, &policyv1.Rule{Principals: []string{principal}, Grants: []*policyv1.Grant{{Permission: permission}}})
 		}
 	}
 	for name, change := range map[string]func(p *policyv1.Policy){
-		"protected rule":  func(p *policyv1.Policy) { p.Rules = p.Rules[1:] },
-		"protected group": func(p *policyv1.Policy) { p.Groups[0].Members = append(p.Groups[0].Members, "dev") },
-		"super admin":     give("flow:policy:super_admin"),
-		"star":            give("*"),
-		"privileged":      give("flow:audit:read"),
-		"to themselves": func(p *policyv1.Policy) {
-			p.Rules = append(p.Rules, &policyv1.Rule{Principals: []string{"ops"}, Grants: []*policyv1.Grant{{Permission: "flow:audit:read"}}})
-		},
-		"new holder":     func(p *policyv1.Policy) { p.Rules[2].Principals = append(p.Rules[2].Principals, "dev") },
-		"removed holder": func(p *policyv1.Policy) { p.Rules = slices.Delete(p.Rules, 2, 3) },
-		"tests":          func(p *policyv1.Policy) { p.Tests = nil },
-		"changed test":   func(p *policyv1.Policy) { p.Tests[0].Deny = []string{"flow:project:write"} },
-		"merge":          give("flow:forge:merge"),
-		"bots":           give("flow:bot:manage"),
-		"schedules":      give("flow:schedule:write"),
-		"agent leases":   give("flow:agent:schedule"),
-		"agents":         give("flow:runtime_agents:write"),
-		"sharkfin":       give("flow:webhook_receive:sharkfin"),
-		"combine":        give("flow:webhook_receive:combine"),
-		"for everyone": func(p *policyv1.Policy) {
-			p.Rules = append(p.Rules, &policyv1.Rule{Principals: []string{"*"}, Grants: []*policyv1.Grant{{Permission: "flow:template:read"}}})
-		},
-		"own subject": func(p *policyv1.Policy) {
-			p.Rules = append(p.Rules, &policyv1.Rule{Principals: []string{"id-ops"}, Grants: []*policyv1.Grant{{Permission: "flow:template:read"}}})
-		},
+		"super rule":     func(p *policyv1.Policy) { p.Rules = p.Rules[1:] },
+		"super group":    func(p *policyv1.Policy) { p.Groups[0].Members = append(p.Groups[0].Members, "dev") },
+		"super admin":    give("dev", "flow:policy:super_admin"),
+		"star":           give("dev", "*"),
+		"themselves":     give("ops", "*"),
+		"new holder":     func(p *policyv1.Policy) { p.Rules[0].Principals = append(p.Rules[0].Principals, "dev") },
+		"operators' own": func(p *policyv1.Policy) { p.Rules[1].Grants = []*policyv1.Grant{{Permission: "*"}} },
 	} {
 		r := report("ops", change)
 		if r.GetValid() || !slices.ContainsFunc(r.GetIssues(), func(i *policyv1.ValidationIssue) bool { return i.GetCode() == "policy_admin_required" }) {
-			t.Errorf("%s: a delegated admin gets %v", name, r)
+			t.Errorf("%s: an admin gets %v", name, r)
 		}
 		if r := report("alice", change); !r.GetValid() {
 			t.Errorf("%s: a super admin gets %v", name, r)
@@ -293,74 +274,59 @@ func TestSharedPolicySave_ProtectedRules(t *testing.T) {
 		t.Errorf("a refused change was saved as revision %d", rev)
 	}
 
-	// Nor other services' keys, which only a HuJSON draft can change.
-	for _, doc := range []string{strings.Replace(savedPolicyDoc, `"limit": 1`, `"limit": 2`, 1), strings.Replace(savedPolicyDoc, `"sibling"`, `"service_settings"`, 1)} {
-		var checked policyv1.ValidatePolicyResponse
-		c.send(http.StatusOK, "ops", "POST", "/validate", &policyv1.ValidatePolicyRequest{Draft: hujsonDraft(doc)}, &checked)
-		issues := checked.GetReport().GetIssues()
-		if checked.GetReport().GetValid() || len(issues) == 0 || !strings.Contains(issues[len(issues)-1].GetMessage(), `"s`) {
-			t.Errorf("another key = %v", &checked)
+	// Anything else is theirs to change.
+	for name, change := range map[string]func(p *policyv1.Policy){
+		"holder of policy:read": func(p *policyv1.Policy) { p.Rules[2].Principals = append(p.Rules[2].Principals, "dev") },
+		"removed holder":        func(p *policyv1.Policy) { p.Rules = slices.Delete(p.Rules, 2, 3) },
+		"operators":             func(p *policyv1.Policy) { p.Groups[1].Members = append(p.Groups[1].Members, "dev") },
+		"no tests":              func(p *policyv1.Policy) { p.Tests = nil },
+		"changed test":          func(p *policyv1.Policy) { p.Tests[0].Deny = []string{"flow:project:write"} },
+		"operate":               give("dev", "flow:policy:operate"),
+		"audit":                 give("ops", "flow:audit:read"),
+		"merge":                 give("dev", "flow:forge:merge"),
+		"settings":              give("dev", "flow:settings:write"),
+		"sharkfin":              give("dev", "flow:webhook_receive:sharkfin"),
+		"a team":                give("team:flow", "flow:bot:manage"),
+		"everyone":              give("*", "flow:template:read"),
+		"a super admin":         give("group:admin", "flow:template:read"),
+	} {
+		if r := report("ops", change); !r.GetValid() {
+			t.Errorf("%s: an admin gets %v", name, r)
 		}
-		c.send(http.StatusForbidden, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: hujsonDraft(doc)}, nil)
+	}
+	// Other services' keys are, which only a HuJSON draft can change.
+	for _, doc := range []string{strings.Replace(savedPolicyDoc, `"limit": 1`, `"limit": 2`, 1), strings.Replace(savedPolicyDoc, `"sibling"`, `"service_settings"`, 1)} {
+		c.send(http.StatusOK, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: hujsonDraft(doc)}, nil) // revisions 2 and 3
 	}
 
-	// They may add a test.
-	if r := report("ops", func(p *policyv1.Policy) {
-		p.Tests = append(p.Tests, &policyv1.AssertionTest{Name: "new", Principal: "dev", Deny: []string{"flow:audit:read"}})
-	}); !r.GetValid() {
-		t.Errorf("a new test = %v", r)
-	}
-
-	// An ordinary change is saved, with the status codes that everyone gets.
-	ordinary := give("flow:template:read")
-	if r := report("ops", ordinary); !r.GetValid() {
-		t.Errorf("an ordinary rule = %v", r)
-	}
+	// Saves have the status codes that everyone gets.
 	var view policyv1.GetPolicyResponse
 	c.send(http.StatusOK, "ops", "GET", "", nil, &view)
 	if !view.GetCanReplace() {
-		t.Error("can_replace is not set for a delegated admin")
+		t.Error("can_replace is not set for an admin")
 	}
 	next := proto.CloneOf(view.GetSnapshot().GetPolicy())
-	ordinary(next)
+	give("dev", "flow:forge:merge")(next)
 	var saved policyv1.ReplacePolicyResponse
-	c.send(http.StatusOK, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(next), BaseRevision: proto.Int64(1)}, &saved)
-	if r := saved.GetRevision(); !saved.GetSaved() || r.GetRevision() != 2 || r.GetCreatedBy() != "ops" {
-		t.Errorf("a delegated save = %v", &saved)
+	c.send(http.StatusOK, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(next), BaseRevision: proto.Int64(3)}, &saved)
+	if r := saved.GetRevision(); !saved.GetSaved() || r.GetRevision() != 4 || r.GetCreatedBy() != "ops" {
+		t.Errorf("an admin's save = %v", &saved)
 	}
-	c.send(http.StatusConflict, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(next), BaseRevision: proto.Int64(1)}, nil)
+	c.send(http.StatusConflict, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(next), BaseRevision: proto.Int64(3)}, nil)
 	next.Rules = append(next.Rules, &policyv1.Rule{Principals: []string{"eve"}, Grants: []*policyv1.Grant{{Permission: "flow:project:read"}}})
 	c.send(http.StatusUnprocessableEntity, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(next)}, nil)
 
-	// A rollback is not, even one that only takes back that ordinary rule.
+	// So is a rollback, unless it changes who is a super admin: to fewer or to more.
+	c.send(http.StatusOK, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil) // revision 5
+	promoted := c.current().GetPolicy()
+	give("dev", "flow:policy:super_admin")(promoted)
+	c.send(http.StatusOK, "alice", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(promoted)}, nil) // revision 6
 	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
-	if rev := c.current().GetRevision().GetRevision(); rev != 2 {
+	c.send(http.StatusOK, "alice", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
+	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 6}, nil)
+	if rev := c.current().GetRevision().GetRevision(); rev != 7 {
 		t.Errorf("a refused rollback was saved as revision %d", rev)
 	}
-	c.send(http.StatusOK, "alice", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
-	promoted := c.current().GetPolicy()
-	give("flow:policy:super_admin")(promoted)
-	c.send(http.StatusOK, "alice", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(promoted)}, nil)
-	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
-	c.send(http.StatusOK, "alice", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
-	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 4}, nil)
-	// Nor may they change who holds what through a group.
-	grouped := strings.NewReplacer(`"limit": 1`, `"limit": 3`, `["reader"]`, `["reader", "group:team"]`).Replace(savedPolicyDoc)
-	c.send(http.StatusOK, "alice", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: hujsonDraft(grouped)}, nil)
-	c.send(http.StatusForbidden, "ops", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
-	member := c.current().GetPolicy()
-	for _, g := range member.Groups {
-		if g.GetName() == "team" {
-			g.Members = []string{"dev"}
-		}
-	}
-	c.send(http.StatusForbidden, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: structuredDraft(member)}, nil)
-	c.send(http.StatusOK, "alice", "POST", "/rollback", &policyv1.RollbackPolicyRequest{Revision: 1}, nil)
-
-	ops := c.as("ops")
-	expect(t, ops, http.StatusForbidden, "DELETE", "/v1/policy/rules/r-admin", nil, nil)
-	expect(t, ops, http.StatusForbidden, "POST", "/v1/policy/rules", map[string]any{"project": "*", "principals": []string{"dev"}, "capabilities": []string{"*"}}, nil)
-	expect(t, ops, http.StatusCreated, "POST", "/v1/policy/rules", map[string]any{"project": "*", "principals": []string{"dev"}, "capabilities": []string{"template:read"}}, nil)
 }
 
 func TestSharedPolicyRevisionsAndRollback(t *testing.T) {
@@ -424,7 +390,7 @@ func TestSharedPolicyRevisionsAndRollback(t *testing.T) {
 }
 
 // A team rule with a protected permission is saved with a warning, on every
-// route, and a delegated admin still may not save it.
+// route, also by an admin. Only a super admin may save one with "*".
 func TestSharedPolicySave_PrivilegedTeamGrant(t *testing.T) {
 	c := newSharedPolicyClient(t)
 	const code = "privileged_team_grant"
@@ -465,9 +431,13 @@ func TestSharedPolicySave_PrivilegedTeamGrant(t *testing.T) {
 		if got := paths(checked.GetReport()); !checked.GetReport().GetValid() || !slices.Equal(got, x.want) {
 			t.Errorf("%s: validate = %v", x.name, &checked)
 		}
-		c.send(http.StatusForbidden, "ops", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: draft}, nil)
+		who := "ops"
+		if x.name == "star" {
+			c.send(http.StatusForbidden, who, "PUT", "", &policyv1.ReplacePolicyRequest{Draft: draft}, nil)
+			who = "alice"
+		}
 		var saved policyv1.ReplacePolicyResponse
-		c.send(http.StatusOK, "alice", "PUT", "", &policyv1.ReplacePolicyRequest{Draft: draft}, &saved)
+		c.send(http.StatusOK, who, "PUT", "", &policyv1.ReplacePolicyRequest{Draft: draft}, &saved)
 		if got := paths(saved.GetReport()); !saved.GetSaved() || !saved.GetReport().GetValid() || !slices.Equal(got, x.want) {
 			t.Errorf("%s: save = %v", x.name, &saved)
 		}
@@ -486,13 +456,17 @@ func TestSharedPolicySave_PrivilegedTeamGrant(t *testing.T) {
 		want       int
 	}{{"work_item:read", 0}, {"forge:merge", 1}, {"*", 2}} {
 		body := map[string]any{"project": "*", "principals": []string{"team:flow"}, "capabilities": []string{x.capability}}
-		expect(t, c.as("ops"), http.StatusForbidden, "POST", "/v1/policy/rules", body, nil)
+		who := "ops"
+		if x.capability == "*" {
+			expect(t, c.as(who), http.StatusForbidden, "POST", "/v1/policy/rules", body, nil)
+			who = "alice"
+		}
 		var out struct {
 			Revision struct {
 				Warnings []string `json:"warnings"`
 			} `json:"revision"`
 		}
-		expect(t, c.as("alice"), http.StatusCreated, "POST", "/v1/policy/rules", body, &out)
+		expect(t, c.as(who), http.StatusCreated, "POST", "/v1/policy/rules", body, &out)
 		// The rules of earlier rounds are still there.
 		warnings := out.Revision.Warnings
 		if len(warnings) != x.want || x.want > 0 && !strings.Contains(warnings[x.want-1], "grants "+x.capability+" on project") {

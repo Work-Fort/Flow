@@ -148,7 +148,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			}
 			s, p := active()
 			protected := make([]string, 0)
-			for g := range policy.ProtectedGroups(p, mgr.BootstrapAdmins()) {
+			for g := range policy.ProtectedGroups(p) {
 				protected = append(protected, g)
 			}
 			sort.Strings(protected)
@@ -267,7 +267,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 		}
 	}
 
-	huma.Register(api, op("replace-policy", http.MethodPut, "/v1/policy", "Replace the whole policy (policy:super_admin)"),
+	huma.Register(api, op("replace-policy", http.MethodPut, "/v1/policy", "Replace the whole policy (policy:operate; only policy:super_admin may change who is a super admin)"),
 		func(ctx context.Context, in *struct {
 			Body struct {
 				ExpectedRevision int64               `json:"expected_revision" minimum:"0"`
@@ -281,7 +281,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			return written(ctx)(mgr.Replace(ctx, c, &policy.Policy{Groups: b.Groups, Flow: b.Flow}))
 		})
 
-	huma.Register(api, op("import-policy", http.MethodPost, "/v1/policy/import", "Import a HuJSON policy document (policy:super_admin)"),
+	huma.Register(api, op("import-policy", http.MethodPost, "/v1/policy/import", "Import a HuJSON policy document (policy:operate; only policy:super_admin may change who is a super admin)"),
 		func(ctx context.Context, in *struct {
 			PolicyWriteParams
 			RawBody []byte
@@ -291,7 +291,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				return nil, err
 			}
 			// Authorize before parsing so errors reveal nothing to others.
-			if err := requireAuthz(ctx, authz, policy.CapPolicySuperAdmin, policy.ProjectRef{}); err != nil {
+			if err := requireAuthz(ctx, authz, policy.CapPolicyOperate, policy.ProjectRef{}); err != nil {
 				return nil, err
 			}
 			p, err := policy.Parse(in.RawBody)
@@ -301,7 +301,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 			return written(ctx)(mgr.Replace(ctx, c, p))
 		})
 
-	huma.Register(api, op("rollback-policy", http.MethodPost, "/v1/policy/rollback", "Re-commit an earlier revision (policy:super_admin)"),
+	huma.Register(api, op("rollback-policy", http.MethodPost, "/v1/policy/rollback", "Re-commit an earlier revision (policy:operate; only policy:super_admin may change who is a super admin)"),
 		func(ctx context.Context, in *struct {
 			Body struct {
 				Revision         int64  `json:"revision" minimum:"1"`
@@ -319,7 +319,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				return nil, err
 			}
 			_, p := active()
-			protected := policy.ProtectedGroups(p, mgr.BootstrapAdmins())
+			protected := policy.ProtectedGroups(p)
 			out := make([]policyGroupResponse, 0, len(p.Groups))
 			for name, members := range p.Groups {
 				out = append(out, policyGroupResponse{Name: name, Members: append([]string{}, members...), Protected: protected[name]})
@@ -373,7 +373,7 @@ func registerPolicyRoutes(api huma.API, store domain.PolicyStore, mgr *policy.Ma
 				return nil, err
 			}
 			_, p := active()
-			protected := policy.ProtectedRules(p, mgr.BootstrapAdmins())
+			protected := policy.ProtectedRules(p)
 			out := make([]policyRuleResponse, len(p.Flow))
 			for i, r := range p.Flow {
 				out[i] = policyRuleResponse{Rule: r, Protected: protected[i]}

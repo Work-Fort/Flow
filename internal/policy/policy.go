@@ -292,10 +292,11 @@ func TargetRef(project string) (ref ProjectRef, ok bool) {
 // Policy administration capabilities.
 const (
 	CapPolicyRead = "policy:read"
-	// CapPolicyOperate allows delegated changes, limited by
-	// ValidateDelegatedChange.
+	// CapPolicyOperate makes an admin: any policy change that
+	// ValidateDelegatedChange allows, and all other administration.
 	CapPolicyOperate = "policy:operate"
-	// CapPolicySuperAdmin allows any policy change.
+	// CapPolicySuperAdmin includes CapPolicyOperate. All that it adds is changing
+	// who is a super admin.
 	CapPolicySuperAdmin = "policy:super_admin"
 )
 

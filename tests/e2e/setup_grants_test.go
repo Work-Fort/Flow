@@ -46,7 +46,8 @@ func newSetupGrantsFlow(t *testing.T) *setupGrantsFlow {
 	env := harness.NewEnv(t,
 		harness.WithEnvPolicyFile(writePolicy(t, `{"flow": [
 			{"project": "*", "principals": ["kazw"], "capabilities": ["*"]},
-			{"project": "*", "principals": ["ann"], "capabilities": ["project:provision", "policy:operate"]},
+			{"project": "*", "principals": ["ann"], "capabilities": ["project:provision"]},
+			{"project": "*", "principals": ["olga"], "capabilities": ["policy:operate"]},
 			{"project": "team:tm_1", "principals": ["setup"], "capabilities": ["`+setupCreate+`"]}]}`)),
 		harness.WithEnvMTLS(harness.MTLSOpts{CertFile: srvCert, KeyFile: srvKey, ClientCAFile: caPath, SANSuffix: suffix}),
 		harness.WithEnvExtraArgs("--service-principals", "setup"),
@@ -294,18 +295,12 @@ func TestDisableAutoSetupKeepsIssuedGrants_REST(t *testing.T) {
 	}
 }
 
-// Only policy:super_admin manages setup grants. A delegated administrator with
-// policy:operate gets 403 on every route, and so does the calling service.
-func TestSetupGrantsRefuseDelegatedAdmin_REST(t *testing.T) {
+// Only policy:operate manages setup grants. Anyone else gets 403 on every route,
+// and so does the calling service.
+func TestSetupGrantsNeedAdmin_REST(t *testing.T) {
 	f := newSetupGrantsFlow(t)
 	f.team(1)
-	var check struct {
-		Allowed bool `json:"allowed"`
-	}
-	expect(t, f.client("usr-kazw", "kazw"), http.StatusOK, "POST", "/v1/policy/check", map[string]any{"subject": "100", "username": "ann", "capability": "policy:operate"}, &check)
-	if !check.Allowed {
-		t.Fatal("ann is not a delegated administrator")
-	}
+	olga := f.client("usr-olga", "olga")
 	names := map[string]any{"service_principal": "setup", "operations": []string{setupCreate}, "idempotency_key": "k", "base_revision": "0"}
 	for _, r := range []struct {
 		method, path string
@@ -339,6 +334,9 @@ func TestSetupGrantsRefuseDelegatedAdmin_REST(t *testing.T) {
 			t.Errorf("the service: %s %s: %d, want 403", r.method, r.path, resp.StatusCode)
 		}
 	}
+	expect(t, olga, http.StatusOK, "GET", setupGrantsBase+"/rules", nil, nil)
+	expect(t, olga, http.StatusOK, "GET", setupGrantsBase+"/grants", nil, nil)
+	expect(t, olga, http.StatusOK, "POST", setupGrantsBase+"/rules/enable", names, nil)
 }
 
 // TestSetupGrantsCLI does the same with "flow policy setup-grants".
@@ -374,7 +372,7 @@ func TestSetupGrantsCLI(t *testing.T) {
 	admin(`"revision": "0"`, "rules")
 	admin(`"grants": []`, "list")
 	for _, args := range [][]string{{"rules"}, {"list"}, with("enable"), with("disable"), with("revoke", "--team", "tm_1"), with("bulk-revoke", "--all-teams")} {
-		if out := flow("100", "ann", false, args...); !strings.Contains(out, "policy:super_admin") {
+		if out := flow("100", "ann", false, args...); !strings.Contains(out, "policy:operate") {
 			t.Errorf("flow %v: %s", args, out)
 		}
 	}

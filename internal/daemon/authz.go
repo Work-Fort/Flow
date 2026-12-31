@@ -295,9 +295,10 @@ func (a *AuthzService) allows(pol *policy.Policy, id flowauth.Identity, capabili
 }
 
 // GuardKeyIdentity limits for whom a caller without policy:super_admin may
-// create a key: only for a new identity that has no rights yet. A key for any
-// other would let its holder act as that person or agent. Nobody may create one
-// under the bare username of an external person: it would count as internal.
+// create a key: its holder can act as that person or agent. With policy:operate
+// anyone but a super admin; else only a new identity that has no rights yet.
+// Nobody may create one under the bare username of an external person: it would
+// count as internal.
 func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal string, project policy.ProjectRef, groups []string) error {
 	pol := a.current()
 	if pol != nil && a.isExternalUsername(ctx, principal) {
@@ -306,33 +307,59 @@ func (a *AuthzService) GuardKeyIdentity(ctx context.Context, principal string, p
 	if pol == nil || a.Authorize(ctx, policy.CapPolicySuperAdmin, policy.ProjectRef{}) == nil {
 		return nil
 	}
-	if a.isExternalName(principal) || slices.ContainsFunc(groups, a.isExternalGroup) {
-		return fmt.Errorf("%w: a key for a person or group of an additional sign-in issuer requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
+	admin := a.Authorize(ctx, policy.CapPolicyOperate, policy.ProjectRef{}) == nil
+	if !admin && (a.isExternalName(principal) || slices.ContainsFunc(groups, a.isExternalGroup)) {
+		return fmt.Errorf("%w: a key for a person or group of an additional sign-in issuer requires %s", domain.ErrPermissionDenied, policy.CapPolicyOperate)
 	}
 	pol = a.withTeams(ctx, pol)
 	if pol.TeamsUnknown() {
 		return fmt.Errorf("check whether %q is in a team of the policy: hive's teams can't be read", principal)
 	}
-	privileged := policy.IsProtectedPrincipal(pol, a.bootstrap, principal) ||
-		pol.Can(principal, principal, groups, policy.CapPolicyOperate, policy.ProjectRef{}, project)
-	protected := policy.ProtectedGroups(pol, a.bootstrap)
-	for _, g := range groups {
-		privileged = privileged || protected[strings.TrimSpace(g)]
+	super, err := a.isSuperAdmin(ctx, pol, principal, project, groups)
+	if err != nil {
+		return fmt.Errorf("check whether %q is a super admin: %w", principal, err)
 	}
-	if privileged {
-		return fmt.Errorf("%w: a key for a protected principal or group requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
+	if super {
+		return fmt.Errorf("%w: a key for a super admin or a group of super admins requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
+	}
+	if admin {
+		return nil
 	}
 	if pol.Names(principal, groups) {
-		return fmt.Errorf("%w: a key for a principal or group that the policy gives rights requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
+		return fmt.Errorf("%w: a key for a principal or group that the policy gives rights requires %s", domain.ErrPermissionDenied, policy.CapPolicyOperate)
 	}
 	exists, err := a.identityExists(ctx, principal)
 	if err != nil {
 		return fmt.Errorf("check whether %q exists: %w", principal, err)
 	}
 	if exists {
-		return fmt.Errorf("%w: a key for an existing identity requires %s", domain.ErrPermissionDenied, policy.CapPolicySuperAdmin)
+		return fmt.Errorf("%w: a key for an existing identity requires %s", domain.ErrPermissionDenied, policy.CapPolicyOperate)
 	}
 	return nil
+}
+
+// isSuperAdmin reports whether a key for principal with these groups would be one
+// of a super admin. The policy may know a person by their subject or by their
+// username, so both count for either. An unreachable Hive is an error.
+func (a *AuthzService) isSuperAdmin(ctx context.Context, pol *policy.Policy, principal string, project policy.ProjectRef, groups []string) (bool, error) {
+	protected := policy.ProtectedGroups(pol)
+	if slices.ContainsFunc(groups, func(g string) bool { return protected[strings.TrimSpace(g)] }) {
+		return true, nil
+	}
+	super := func(name string) bool {
+		return name != "" && (policy.IsProtectedPrincipal(pol, a.bootstrap, name) ||
+			pol.Can(name, name, groups, policy.CapPolicySuperAdmin, policy.ProjectRef{}, project))
+	}
+	if super(principal) || a.principals == nil {
+		return super(principal), nil
+	}
+	list, err := a.principals.ListPrincipals(ctx)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil // a Hive without a directory
+	}
+	return slices.ContainsFunc(list, func(p domain.Principal) bool {
+		return (strings.EqualFold(p.Principal, principal) || strings.EqualFold(p.Username, principal)) && (super(p.Principal) || super(p.Username))
+	}), err
 }
 
 // isExternalUsername reports whether name, which has no external prefix, is the
@@ -384,18 +411,18 @@ func (a *AuthzService) identityExists(ctx context.Context, name string) (bool, e
 }
 
 // GuardProtected refuses a change of a template or instance that is marked
-// protected, and any change of the mark, to callers without policy:super_admin.
+// protected, and any change of the mark, to callers without policy:operate.
 // mark is the requested value of the mark, or nil to leave it.
 func (a *AuthzService) GuardProtected(ctx context.Context, kind domain.ConfigKind, ref string, protected bool, mark *bool) error {
 	if a == nil || !protected && (mark == nil || !*mark) {
 		return nil
 	}
-	err := a.Authorize(ctx, policy.CapPolicySuperAdmin, policy.ProjectRef{})
+	err := a.Authorize(ctx, policy.CapPolicyOperate, policy.ProjectRef{})
 	if errors.Is(err, domain.ErrPermissionDenied) {
 		if !protected {
-			return fmt.Errorf("%w: marking %s %q as protected requires %s", domain.ErrPermissionDenied, kind, ref, policy.CapPolicySuperAdmin)
+			return fmt.Errorf("%w: marking %s %q as protected requires %s", domain.ErrPermissionDenied, kind, ref, policy.CapPolicyOperate)
 		}
-		return fmt.Errorf("%w: %s %q is protected; changing it requires %s", domain.ErrPermissionDenied, kind, ref, policy.CapPolicySuperAdmin)
+		return fmt.Errorf("%w: %s %q is protected; changing it requires %s", domain.ErrPermissionDenied, kind, ref, policy.CapPolicyOperate)
 	}
 	return err
 }

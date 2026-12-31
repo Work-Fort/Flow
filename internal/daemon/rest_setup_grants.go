@@ -56,14 +56,14 @@ func registerSetupGrantRoutes(mux *http.ServeMux, store domain.Store, authz *Aut
 	mux.HandleFunc("POST "+setupGrantsPath+"/grants/bulk-revoke", setupGrantCall(a, a.bulkRevoke))
 }
 
-// admin serves a call of the policy administrator. Not a delegated one, and nobody
+// admin serves a call of an admin (policy:operate), and of nobody
 // while no policy is active: setup grants are part of the policy.
 func (a *setupGrantsAPI) admin(serve func(*http.Request, flowauth.Identity) (proto.Message, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := flowauth.IdentityFromContext(r.Context())
 		if !ok || id.Subject == "" || id.External || id.RestrictedScope != "" || !a.authz.PolicyActive() ||
-			a.authz.Authorize(r.Context(), policy.CapPolicySuperAdmin, policy.ProjectRef{}) != nil {
-			writeProblem(w, http.StatusForbidden, "setup grants need "+policy.CapPolicySuperAdmin)
+			a.authz.Authorize(r.Context(), policy.CapPolicyOperate, policy.ProjectRef{}) != nil {
+			writeProblem(w, http.StatusForbidden, "setup grants need "+policy.CapPolicyOperate)
 			return
 		}
 		out, err := serve(r, id)

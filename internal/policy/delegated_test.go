@@ -4,17 +4,12 @@ package policy
 import (
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
 var testBootstrap = []string{"kazw"}
-
-// testOperator is a delegated admin whose sign-in gives a group that the policy
-// does not connect with admins.
-var testOperator = Caller{Name: "ops-bot", Subject: "ops-sub", Username: "ops-bot", Groups: []string{"signed-in"}}
 
 func delegationBase() *Policy {
 	return &Policy{
@@ -57,140 +52,122 @@ func rule(p *Policy, id string) int {
 
 func TestValidateDelegatedChangeRejects(t *testing.T) {
 	cases := map[string]func(p *Policy){
-		"add member to admin":            func(p *Policy) { p.Groups["admin"] = append(p.Groups["admin"], "eve") },
-		"remove admin member":            func(p *Policy) { p.Groups["admin"] = nil },
-		"delete admin group":             func(p *Policy) { delete(p.Groups, "admin") },
-		"self into super group":          func(p *Policy) { p.Groups["superusers"] = append(p.Groups["superusers"], "ops-bot") },
-		"add operator":                   func(p *Policy) { p.Groups["agent-operations"] = append(p.Groups["agent-operations"], "eve") },
-		"bootstrap into group":           func(p *Policy) { p.Groups["team-leads-neon"] = append(p.Groups["team-leads-neon"], "kazw") },
-		"bootstrap into new":             func(p *Policy) { p.Groups["fresh"] = []string{"kazw"} },
-		"super principal moved":          func(p *Policy) { p.Groups["team-leads-neon"] = append(p.Groups["team-leads-neon"], "root-user") },
-		"admin member moved":             func(p *Policy) { p.Groups["team-leads-neon"] = append(p.Groups["team-leads-neon"], "alice") },
-		"grant star":                     addRule("eve", "*"),
-		"grant super_admin":              addRule("eve", CapPolicySuperAdmin),
-		"grant operate":                  addRule("eve", CapPolicyOperate),
-		"grant to admin group":           addRule("group:admin", "work_item:read"),
-		"grant to bootstrap":             addRule("kazw", "work_item:read"),
-		"wildcard bot:manage":            addRule("*", "bot:manage"),
-		"wildcard provider:manage":       addRule("*", CapProviderManage),
-		"wildcard policy:read":           addRule("*", CapPolicyRead),
-		"grant agent:wake":               addRule("eve", CapAgentWake),
-		"wildcard forge:merge":           addRule("*", "forge:merge"),
-		"delete admin rule":              func(p *Policy) { p.Flow = slices.Delete(p.Flow, 0, 1) },
-		"delete operator rule":           func(p *Policy) { p.Flow = slices.Delete(p.Flow, 1, 2) },
-		"delete protected named":         func(p *Policy) { i := rule(p, "r-alice"); p.Flow = slices.Delete(p.Flow, i, i+1) },
-		"narrow super rule":              func(p *Policy) { p.Flow[rule(p, "r-super")].Principals = []string{"root-user"} },
-		"edit admin rule":                func(p *Policy) { p.Flow[0].Project = "flow" },
-		"escalate normal rule":           func(p *Policy) { p.Flow[rule(p, "r-leads")].Capabilities = []string{"*"} },
-		"join a group with an admin":     func(p *Policy) { p.Groups["mixed"] = append(p.Groups["mixed"], "eve") },
-		"leave a group with an admin":    func(p *Policy) { p.Groups["mixed"] = []string{"alice"} },
-		"grant to a group with an admin": addRule("group:mixed", "project:read"),
-		"edit its rule":                  func(p *Policy) { p.Flow[rule(p, "r-mixed")].Capabilities = []string{"work_item:write"} },
-		"grant to everyone":              addRule("*", "project:read"),
-		"delete rule for everyone":       func(p *Policy) { i := rule(p, "r-all"); p.Flow = slices.Delete(p.Flow, i, i+1) },
-		"narrow rule for everyone":       func(p *Policy) { p.Flow[rule(p, "r-all")].Principals = []string{"eve"} },
-		"widen rule to everyone":         func(p *Policy) { p.Flow[rule(p, "r-leads")].Principals = []string{"*"} },
-		"grant to a team":                addRule("team:flow", "project:read"),
-		"grant to themselves":            addRule("ops-bot", "project:read"),
-		"grant to own subject":           addRule("ops-sub", "project:read"),
-		"grant to own prefix":            addRule("ops-s*", "project:read"),
-		"grant to own sign-in group":     addRule("group:signed-in", "project:read"),
-		"create own sign-in group":       func(p *Policy) { p.Groups["signed-in"] = []string{"eve"} },
-		"join a privileged group":        func(p *Policy) { p.Groups["onlookers"] = append(p.Groups["onlookers"], "eve") },
-		"leave a privileged group":       func(p *Policy) { p.Groups["onlookers"] = nil },
-		"edit a privileged rule":         func(p *Policy) { p.Flow[rule(p, "r-merge")].Description = "x" },
-		"retarget normal rule":           func(p *Policy) { p.Flow[rule(p, "r-leads")].Principals = []string{"group:superusers"} },
+		"add member to admin":          func(p *Policy) { p.Groups["admin"] = append(p.Groups["admin"], "eve") },
+		"remove admin member":          func(p *Policy) { p.Groups["admin"] = nil },
+		"delete admin group":           func(p *Policy) { delete(p.Groups, "admin") },
+		"self into super group":        func(p *Policy) { p.Groups["superusers"] = append(p.Groups["superusers"], "ops-bot") },
+		"grant star":                   addRule("eve", "*"),
+		"grant star to everyone":       addRule("*", "*"),
+		"grant star to a team":         addRule("team:flow", "*"),
+		"grant super_admin":            addRule("eve", CapPolicySuperAdmin),
+		"grant super_admin and others": addRule("eve", "project:read", CapPolicySuperAdmin),
+		"grant super_admin on a project": func(p *Policy) {
+			p.Flow = append(p.Flow, Rule{Project: "flow", Principals: []string{"eve"}, Capabilities: []string{CapPolicySuperAdmin}})
+		},
+		"delete admin rule":    func(p *Policy) { p.Flow = slices.Delete(p.Flow, 0, 1) },
+		"copy admin rule":      func(p *Policy) { p.Flow = append(p.Flow, p.Flow[0]) },
+		"narrow super rule":    func(p *Policy) { p.Flow[rule(p, "r-super")].Principals = []string{"root-user"} },
+		"widen super rule":     func(p *Policy) { i := rule(p, "r-super"); p.Flow[i].Principals = append(p.Flow[i].Principals, "eve") },
+		"describe super rule":  func(p *Policy) { p.Flow[rule(p, "r-super")].Description = "x" },
+		"edit admin rule":      func(p *Policy) { p.Flow[0].Project = "flow" },
+		"demote admin rule":    func(p *Policy) { p.Flow[0].Capabilities = []string{CapPolicyOperate} },
+		"escalate normal rule": func(p *Policy) { p.Flow[rule(p, "r-leads")].Capabilities = []string{CapPolicySuperAdmin} },
+		"escalate operators":   func(p *Policy) { p.Flow[rule(p, "r-ops")].Capabilities = []string{"*"} },
+		"empty policy":         func(p *Policy) { *p = Policy{} },
 	}
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) {
-			err := ValidateDelegatedChange(delegationBase(), edit(fn), testBootstrap, testOperator)
+			err := ValidateDelegatedChange(delegationBase(), edit(fn))
 			if !errors.Is(err, domain.ErrPermissionDenied) {
 				t.Fatalf("err = %v, want ErrPermissionDenied", err)
 			}
 		})
 	}
+	if err := ValidateDelegatedChange(delegationBase(), nil); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Errorf("no policy: %v", err)
+	}
 }
 
 func TestValidateDelegatedChangeAllows(t *testing.T) {
 	cases := map[string]func(p *Policy){
-		"no change":           func(*Policy) {},
-		"reorder rules":       func(p *Policy) { slices.Reverse(p.Flow) },
-		"onboard agent":       func(p *Policy) { p.Groups["team-leads-neon"] = append(p.Groups["team-leads-neon"], "agent-new") },
-		"offboard agent":      func(p *Policy) { p.Groups["team-leads-neon"] = nil },
-		"new group":           func(p *Policy) { p.Groups["team-new"] = []string{"agent-new"} },
-		"project write rule":  addRule("group:team-leads-neon", "work_item:write"),
-		"grant to a holder":   addRule("group:onlookers", "project:read"),
-		"harmless prefix":     addRule("svc-*", "project:read"),
-		"edit normal rule":    func(p *Policy) { p.Flow[rule(p, "r-leads")].Capabilities = []string{"work_item:write"} },
-		"delete normal rule":  func(p *Policy) { i := rule(p, "r-leads"); p.Flow = slices.Delete(p.Flow, i, i+1) },
-		"delete normal group": func(p *Policy) { delete(p.Groups, "team-leads-neon") },
+		"no change":                  func(*Policy) {},
+		"reorder rules":              func(p *Policy) { slices.Reverse(p.Flow) },
+		"new rule IDs":               func(p *Policy) { p.Flow[0].ID, p.Flow[1].ID = "x", "y" },
+		"reorder principals":         func(p *Policy) { slices.Reverse(p.Flow[rule(p, "r-super")].Principals) },
+		"onboard agent":              func(p *Policy) { p.Groups["team-leads-neon"] = append(p.Groups["team-leads-neon"], "agent-new") },
+		"offboard agent":             func(p *Policy) { p.Groups["team-leads-neon"] = nil },
+		"new group":                  func(p *Policy) { p.Groups["team-new"] = []string{"agent-new"} },
+		"delete normal group":        func(p *Policy) { delete(p.Groups, "team-leads-neon") },
+		"delete normal rule":         func(p *Policy) { i := rule(p, "r-leads"); p.Flow = slices.Delete(p.Flow, i, i+1) },
+		"add operator":               func(p *Policy) { p.Groups["agent-operations"] = append(p.Groups["agent-operations"], "eve") },
+		"remove operators":           func(p *Policy) { p.Groups["agent-operations"] = nil },
+		"delete operator rule":       func(p *Policy) { i := rule(p, "r-ops"); p.Flow = slices.Delete(p.Flow, i, i+1) },
+		"grant to themselves":        addRule("ops-bot", "project:read"),
+		"grant to admin group":       addRule("group:admin", "work_item:read"),
+		"grant to bootstrap":         addRule("kazw", "work_item:read"),
+		"rule of a super admin":      func(p *Policy) { i := rule(p, "r-alice"); p.Flow = slices.Delete(p.Flow, i, i+1) },
+		"super admin in other group": func(p *Policy) { p.Groups["mixed"] = []string{"bob", "root-user", "kazw"} },
+		"grant to everyone":          addRule("*", "bot:manage", "forge:merge"),
+		"rule for everyone":          func(p *Policy) { i := rule(p, "r-all"); p.Flow = slices.Delete(p.Flow, i, i+1) },
+		"grant to a team":            addRule("team:flow", CapPolicyOperate),
+		"new holder in a group":      func(p *Policy) { p.Groups["onlookers"] = append(p.Groups["onlookers"], "eve") },
+		"edit a privileged rule":     func(p *Policy) { p.Flow[rule(p, "r-merge")].Project = "*" },
+		"star on one project": func(p *Policy) {
+			p.Flow = append(p.Flow, Rule{Project: "flow", Principals: []string{"eve"}, Capabilities: []string{"*"}})
+		},
 	}
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) {
-			if err := ValidateDelegatedChange(delegationBase(), edit(fn), testBootstrap, testOperator); err != nil {
+			if err := ValidateDelegatedChange(delegationBase(), edit(fn)); err != nil {
 				t.Fatalf("err = %v, want nil", err)
 			}
 		})
 	}
 }
 
-// No privileged capability can be granted, by its shared name or any other.
-func TestDelegatedPrivilegedCapabilities(t *testing.T) {
+// Of all capabilities only policy:super_admin is out of reach, to grant and to
+// revoke.
+func TestDelegatedCapabilities(t *testing.T) {
 	for _, c := range sharedCapabilities {
-		err := ValidateDelegatedChange(delegationBase(), edit(addRule("eve", c.capability)), testBootstrap, testOperator)
-		if errors.Is(err, domain.ErrPermissionDenied) != c.privileged {
-			t.Errorf("grant %s: %v, privileged = %v", c.capability, err, c.privileged)
+		with := edit(addRule("eve", c.capability))
+		for what, err := range map[string]error{
+			"grant":  ValidateDelegatedChange(delegationBase(), with),
+			"revoke": ValidateDelegatedChange(with, delegationBase()),
+		} {
+			if errors.Is(err, domain.ErrPermissionDenied) != (c.capability == CapPolicySuperAdmin) {
+				t.Errorf("%s %s: %v", what, c.capability, err)
+			}
 		}
 	}
-	// A direct holder of policy:operate is an admin like any other.
-	base := func() *Policy {
-		return &Policy{Flow: []Rule{{ID: "r", Project: "*", Principals: []string{"dora"}, Capabilities: []string{CapPolicyOperate}}}}
+}
+
+// The group "admin" is like any other unless a rule makes it super admins.
+func TestDelegatedAdminGroup(t *testing.T) {
+	doc := func(capability string, members ...string) *Policy {
+		return &Policy{Groups: map[string][]string{"admin": members}, Flow: []Rule{
+			{ID: "r", Project: "*", Principals: []string{"group:admin"}, Capabilities: []string{capability}},
+		}}
 	}
-	after := base()
-	addRule("dora", "project:read")(after)
-	if err := ValidateDelegatedChange(base(), after, nil, testOperator); !errors.Is(err, domain.ErrPermissionDenied) {
-		t.Errorf("rule for another delegated admin: %v", err)
+	if err := ValidateDelegatedChange(doc(CapPolicyOperate, "kazw"), doc(CapPolicyOperate, "kazw", "eve")); err != nil {
+		t.Errorf("group of admins: %v", err)
+	}
+	if err := ValidateDelegatedChange(doc("*", "kazw"), doc("*", "kazw", "eve")); !errors.Is(err, domain.ErrPermissionDenied) {
+		t.Errorf("group of super admins: %v", err)
 	}
 }
 
 func TestProtectedGroupsAndRules(t *testing.T) {
 	p := delegationBase()
-	want := []string{"admin", "agent-operations", "mixed", "onlookers", "superusers"}
-	if got := sortedKeys(ProtectedGroups(p, testBootstrap)); !slices.Equal(got, want) {
+	if got, want := sortedKeys(ProtectedGroups(p)), []string{"admin", "superusers"}; !slices.Equal(got, want) {
 		t.Errorf("groups = %q, want %q", got, want)
 	}
-	for i, protected := range ProtectedRules(p, testBootstrap) {
-		if want := p.Flow[i].ID != "r-leads"; protected != want {
+	for i, protected := range ProtectedRules(p) {
+		if want := p.Flow[i].ID == "r-admin" || p.Flow[i].ID == "r-super"; protected != want {
 			t.Errorf("rule %s protected = %v, want %v", p.Flow[i].ID, protected, want)
 		}
 	}
-}
-
-func TestDelegatedPolicyTests(t *testing.T) {
-	doc := func(tests string) *Policy {
-		p, err := Parse([]byte(`{"flow": [], "tests": ` + tests + `}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	const a, b = `{"name": "a", "principal": "eve", "deny": ["flow:project:read"]}`, `{"name": "b", "principal": "eve", "deny": ["flow:audit:read"]}`
-	for name, c := range map[string]struct {
-		before, after string
-		ok            bool
-	}{
-		"same":        {"[" + a + "]", "[" + a + "]", true},
-		"add":         {"[" + a + "]", "[" + b + "," + a + "]", true},
-		"add first":   {"[]", "[" + a + "]", true},
-		"remove":      {"[" + a + "," + b + "]", "[" + a + "]", false},
-		"remove all":  {"[" + a + "]", "[]", false},
-		"remove copy": {"[" + a + "," + a + "]", "[" + a + "," + b + "]", false},
-		"change":      {"[" + a + "]", strings.Replace("["+a+"]", "project:read", "project:write", 1), false},
-		"rename":      {"[" + a + "]", strings.Replace("["+a+"]", `"a"`, `"c"`, 1), false},
-	} {
-		if err := sameOtherKeys(doc(c.before), doc(c.after)); (err == nil) != c.ok || err != nil && !errors.Is(err, domain.ErrPermissionDenied) {
-			t.Errorf("%s: %v, want ok=%v", name, err, c.ok)
-		}
+	if got, want := sortedKeys(ProtectedPrincipals(p, testBootstrap)), []string{"alice", "kazw", "root-user", "sam"}; !slices.Equal(got, want) {
+		t.Errorf("principals = %q, want %q", got, want)
 	}
 }
 

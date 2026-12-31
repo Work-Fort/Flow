@@ -63,6 +63,7 @@ func newPrincipalsEnv(t *testing.T) *principalsEnv {
 		{Project: "alpha", Principals: []string{"ann", "bob", "bot-a", "x:ext", "stranger"}, Capabilities: []string{"agent:read"}},
 		{Project: "*", Principals: []string{"root"}, Capabilities: []string{"agent:read"}},
 		{Project: "*", Principals: []string{"reader"}, Capabilities: []string{"project:read"}},
+		{Project: "*", Principals: []string{"admin"}, Capabilities: []string{policy.CapPolicyOperate}},
 	}}}
 	e.authz.WithTeamDirectory(teams)
 	return &principalsEnv{actionEnv: e, dir: dir, teams: teams}
@@ -175,6 +176,7 @@ func TestPrincipals_FullDirectoryNeedsEveryProject(t *testing.T) {
 	for _, p := range e.dir.list {
 		all = append(all, p.Principal)
 	}
+	e.sees(oidcUser("admin"), "", all...)
 	list := e.sees(oidcUser("root"), "", all...)
 	if i := slices.Index(all, "bot-ab"); len(list) > i && (list[i].TeamID != "tm-team-b" || len(list[i].Teams) != 2) {
 		t.Errorf("bot-ab = %+v", list[i])

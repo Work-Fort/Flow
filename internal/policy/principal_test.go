@@ -60,45 +60,36 @@ func TestGlobsRejectedOnWriteOnly(t *testing.T) {
 	}
 }
 
-func TestDelegatedPrefixLimits(t *testing.T) {
-	// "ops-*" holds policy:operate, so every ops-… principal is protected.
+func TestProtectedPrefix(t *testing.T) {
+	// "root-*" is a super admin, so every root-... principal is protected. An
+	// admin's prefix protects nobody.
 	base := func() *Policy {
 		p := delegationBase()
 		p.Flow = append(p.Flow,
-			Rule{ID: "r-prefix", Project: "*", Principals: []string{"ops-*"}, Capabilities: []string{CapPolicyOperate}},
-			Rule{ID: "r-workers", Project: "*", Principals: []string{"local-worker-*"}, Capabilities: []string{"work_item:read"}})
+			Rule{ID: "r-prefix", Project: "*", Principals: []string{"root-*"}, Capabilities: []string{CapPolicySuperAdmin}},
+			Rule{ID: "r-ops-prefix", Project: "*", Principals: []string{"ops-*"}, Capabilities: []string{CapPolicyOperate}})
 		return p
 	}
-	join := func(group, member string) func(*Policy) {
-		return func(p *Policy) { p.Groups[group] = append(p.Groups[group], member) }
-	}
 	for name, c := range map[string]struct {
-		edit func(*Policy)
-		ok   bool
+		principal, capability string
+		ok                    bool
 	}{
-		"prefix over bootstrap admin":   {addRule("kaz*", "work_item:read"), false},
-		"prefix over admin member":      {addRule("al*", "work_item:read"), false},
-		"prefix over super principal":   {addRule("root-*", "work_item:read"), false},
-		"prefix inside protected one":   {addRule("ops-a*", "work_item:read"), false},
-		"prefix around protected one":   {addRule("op*", "work_item:read"), false},
-		"name inside protected prefix":  {addRule("ops-new", "work_item:read"), false},
-		"move name in protected prefix": {join("team-leads-neon", "ops-new"), false},
-		"prefix gets bot:manage":        {addRule("local-worker-*", "bot:manage"), false},
-		"prefix gets forge:merge":       {addRule("svc-*", "forge:merge"), false},
-		"prefix gets policy:read":       {addRule("svc-*", CapPolicyRead), false},
-		"prefix gets star":              {addRule("svc-*", "*"), false},
-		"harmless prefix":               {addRule("svc-*", "work_item:read"), true},
-		"widen worker prefix":           {addRule("local-worker-*", "work_item:write"), true},
-		"unrelated member":              {join("team-leads-neon", "opsy"), true},
+		"ordinary grant around it": {"roo*", "work_item:read", true},
+		"bot:manage for a prefix":  {"local-worker-*", "bot:manage", true},
+		"operate for a prefix":     {"svc-*", CapPolicyOperate, true},
+		"star for a prefix":        {"svc-*", "*", false},
+		"super for a prefix":       {"svc-*", CapPolicySuperAdmin, false},
 	} {
 		after := base()
-		c.edit(after)
-		err := ValidateDelegatedChange(base(), after, testBootstrap, Caller{})
+		addRule(c.principal, c.capability)(after)
+		err := ValidateDelegatedChange(base(), after)
 		if c.ok && err != nil || !c.ok && !errors.Is(err, domain.ErrPermissionDenied) {
 			t.Errorf("%s: err = %v, want ok=%v", name, err, c.ok)
 		}
 	}
-	for name, want := range map[string]bool{"ops-new": true, "ops-*": true, "ops-a*b*": true, "alice": true, "local-worker-1": false, "opsy": false} {
+	for name, want := range map[string]bool{
+		"root-new": true, "root-*": true, "alice": true, "Alice": true, "kazw": true, "sam": true, "ops-new": false, "ops-bot": false, "bob": false, "rooty": false,
+	} {
 		if got := IsProtectedPrincipal(base(), testBootstrap, name); got != want {
 			t.Errorf("IsProtectedPrincipal(%q) = %v, want %v", name, got, want)
 		}

@@ -157,7 +157,7 @@ type Template struct {
 	Transitions      []Transition      `json:"transitions"`
 	IntegrationHooks []IntegrationHook `json:"integration_hooks,omitempty"`
 	UIConfig         json.RawMessage   `json:"ui_config"`
-	// Protected: only policy:super_admin may change the template.
+	// Protected: only policy:operate may change the template.
 	Protected bool      `json:"protected,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -195,7 +195,7 @@ type Instance struct {
 	// MaxWIP is how many items may be active (past the first step and not at
 	// a final one) at once; 0 is no limit.
 	MaxWIP int `json:"max_wip,omitempty"`
-	// Protected: only policy:super_admin may change the instance.
+	// Protected: only policy:operate may change the instance.
 	Protected bool      `json:"protected,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

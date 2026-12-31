@@ -417,7 +417,7 @@ func (a *scheduleAPI) canWriteItems(ctx context.Context, s *domain.Schedule) err
 // caller that creates work items. It takes work_item:write on the project of
 // the target instance, and instance:write there and on every project that the
 // schedule names. Webhook targets, protected instances (without
-// policy:super_admin) and intervals under minOwnItemInterval are refused.
+// policy:operate) and intervals under minOwnItemInterval are refused.
 func (a *scheduleAPI) canWriteOwnItems(ctx context.Context, s *domain.Schedule) error {
 	if schedules.IsWebhookTarget(s.Target) {
 		return fmt.Errorf("%w: a schedule with a webhook target requires %s", domain.ErrPermissionDenied, policy.CapScheduleWrite)
@@ -452,7 +452,7 @@ func (a *scheduleAPI) canWriteOwnItems(ctx context.Context, s *domain.Schedule) 
 }
 
 // guardProtectedInstance refuses a protected instance to callers without
-// policy:super_admin. A missing instance is left to the schedule's validation.
+// policy:operate. A missing instance is left to the schedule's validation.
 func (a *scheduleAPI) guardProtectedInstance(ctx context.Context, id string) error {
 	if id == "" {
 		return nil
@@ -467,10 +467,10 @@ func (a *scheduleAPI) guardProtectedInstance(ctx context.Context, id string) err
 	if !inst.Protected {
 		return nil
 	}
-	err = a.authz.Authorize(ctx, policy.CapPolicySuperAdmin, policy.ProjectRef{})
+	err = a.authz.Authorize(ctx, policy.CapPolicyOperate, policy.ProjectRef{})
 	if errors.Is(err, domain.ErrPermissionDenied) {
 		return fmt.Errorf("%w: instance %q is protected; scheduling work items for it requires %s or %s",
-			domain.ErrPermissionDenied, id, policy.CapScheduleWrite, policy.CapPolicySuperAdmin)
+			domain.ErrPermissionDenied, id, policy.CapScheduleWrite, policy.CapPolicyOperate)
 	}
 	return err
 }

@@ -126,7 +126,7 @@ func TestExtraIssuer(t *testing.T) {
 	expectStatus(t, env, "unknown issuer", stranger.SignClaims(claims(stranger.Issuer())), "GET", "/v1/projects", nil, http.StatusUnauthorized)
 	expectStatus(t, env, "forged main issuer", testers.SignClaims(claims(env.JWKS.Issuer())), "GET", "/v1/projects", nil, http.StatusUnauthorized)
 
-	// Only a super admin may mint a key that acts as a tester.
+	// Only an admin may mint a key that acts as a tester.
 	keys := env.JWKS.SignJWT("sub-keys", "keys", "Keys", "user")
 	expectStatus(t, env, "key manager", keys, "POST", "/v1/keys", map[string]any{"name": "k", "principal": "someone"}, http.StatusCreated)
 	for _, body := range []map[string]any{

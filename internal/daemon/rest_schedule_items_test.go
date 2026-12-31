@@ -30,12 +30,12 @@ const scheduleItemsPolicy = `{"flow": [
 	{"project": "alpha", "principals": ["scoped-a"], "capabilities": ["schedule:write", "schedule:read", "work_item:write", "work_item:read"]},
 	{"project": "alpha", "principals": ["reader-a"], "capabilities": ["schedule:read"]},
 	{"project": "beta", "principals": ["reader-b"], "capabilities": ["schedule:read"]},
-	{"project": "alpha", "principals": ["own", "own-super", "other"], "capabilities": ["instance:write", "work_item:write"]},
+	{"project": "alpha", "principals": ["own", "own-admin", "other"], "capabilities": ["instance:write", "work_item:write"]},
 	{"project": "alpha", "principals": ["own-items"], "capabilities": ["work_item:write"]},
 	{"project": "alpha", "principals": ["own-inst"], "capabilities": ["instance:write"]},
 	{"project": "alpha", "principals": ["star-a"], "capabilities": ["*"]},
 	{"project": "beta", "principals": ["own"], "capabilities": ["work_item:write"]},
-	{"project": "*", "principals": ["own-super"], "capabilities": ["policy:super_admin"]}
+	{"project": "*", "principals": ["own-admin"], "capabilities": ["policy:operate"]}
 ]}`
 
 // newScheduleItemsEnv serves schedules, templates, work items and approvals,
@@ -354,9 +354,9 @@ func TestOwnWorkItemSchedules(t *testing.T) {
 	e.do("own", 403, "PATCH", path+"/"+fast, obj{"interval": "5m"})
 	e.do("own", 403, "DELETE", path+"/"+fast, nil)
 
-	// policy:super_admin lifts only the protection.
-	e.do("own-super", 201, "POST", path, body(obj{"work_item": obj{"instance_id": "ins_prot", "title": "t"}}))
-	e.do("own-super", 403, "POST", path, body(obj{"cron_expr": nil, "interval": "5s"}))
+	// policy:operate lifts only the protection.
+	e.do("own-admin", 201, "POST", path, body(obj{"work_item": obj{"instance_id": "ins_prot", "title": "t"}}))
+	e.do("own-admin", 403, "POST", path, body(obj{"cron_expr": nil, "interval": "5s"}))
 
 	// "*" on one project gives neither schedule:write nor agent:schedule.
 	e.do("star-a", 201, "POST", path, body(nil))

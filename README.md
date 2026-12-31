@@ -217,7 +217,7 @@ slot, keep waiting instead. Refusals such as 400 or 403 fail right away. The sam
 only set the first values. After that Flow ignores them: use `flow settings runtime set`, which needs no restart. Keys,
 secrets and certificates stay in the startup flags and are never stored.
 
-Flow contacts a Nexus only if a global `policy:super_admin` has approved it for the purpose and the credential, with
+Flow contacts a Nexus only if an admin (a global `policy:operate`) has approved it for the purpose and the credential, with
 `flow settings nexus-origins approve`. The first start approves the servers in the flags. Revoking works at once: workers
 and jobs at that server stay there and are blocked until it is approved again. Flow then sends that server nothing, and drops
 what its webhooks say about these workers and jobs. Approved again, Flow asks the server for their state. A hold that Nexus
@@ -1604,7 +1604,7 @@ also take `work_item:write` on the project of the target instance or item.
 `agent:wake` allows waking any other agent with `POST /v1/wakes`, and nothing else: no access to other agents' schedules,
 and no reading or acknowledging of their wakes. `schedule:write` and `agent:schedule` on `*` still allow it too. Only a
 rule for all projects gives `agent:wake`. It is [privileged](#what--gives-and-privileged-capabilities), because the text
-of a wake tells an agent what to do: only `policy:super_admin` may grant it or change who holds it.
+of a wake tells an agent what to do.
 
 ```json
 {"project": "*", "principals": ["group:machine-admins"], "capabilities": ["agent:wake"]}
@@ -1614,7 +1614,7 @@ Without `schedule:write`, callers can also create, change and delete their own s
 (`work_item`), with `work_item:write` on the target instance's project and `instance:write` on it and on the projects of
 the schedule's `instance_id` and `project_id`. The schedule must run on `cron_expr`, `run_at` or an `interval` of at
 least 1 minute, and have no webhook target and no `work_item_id`; no instance it names may be protected, unless the
-caller has `policy:super_admin`. A change is checked against the schedule before and after it. The items get the same
+caller has `policy:operate`. A change is checked against the schedule before and after it. The items get the same
 `requester` as items that the caller creates directly.
 
 Outside accounts (see [Sign-in issuers and names](#sign-in-issuers-and-names)) cannot create or change schedules or
@@ -2134,7 +2134,7 @@ every request, also on one that is sent again, and audits a refusal.
 
 ### Setup grants for new teams
 
-A rule like the one above is needed for each team. Instead, an administrator with `policy:super_admin` can opt in once per
+A rule like the one above is needed for each team. Instead, an administrator with `policy:operate` can opt in once per
 service and operation, and Flow then issues the permission itself at the first call for a team that Hive created after the
 opt-in. This is off by default. The routes and messages are `workfort.common.v1/delegation_opt_in.proto`, under
 `/v1/policy/setup-grants`:
@@ -2422,10 +2422,10 @@ records nothing.
 object as deployed from config files (declared objects that already match are
 marked through `POST /v1/config/deployed`). Updating or deleting a marked
 project, vocabulary, template or instance by hand (REST, UI, CLI, MCP) needs
-`policy:operate` or `policy:super_admin`, or returns 403 (`policy:super_admin`
-if it is `protected`, for apply too). Such edits persist
+`policy:operate`, or returns 403. Such edits persist
 and show as drift in the next plan. With no policy active, everyone may edit.
-The policy is applied as one `PUT /v1/policy` revision (`policy:super_admin`).
+The policy is applied as one `PUT /v1/policy` revision (`policy:operate`, or
+`policy:super_admin` if it changes who is a super admin).
 
 Endpoints added for apply: `POST/PATCH/DELETE /v1/vocabularies[/{id}]`
 (`vocabulary:write`), `DELETE /v1/instances/{id}` (409 while it has work
@@ -2597,9 +2597,9 @@ roles. Guards see the caller's groups as `actor.groups`.
 `GET /v1/principals` (`?kind=user|agent&q=`) lists the people and agents of
 Hive's principal directory (`GET /v1/directory/principals`, cached for 30s and
 revalidated with its ETag). While a policy is active, the caller needs `agent:read`
-on at least one project; others get 403, and the assignee picker of Flow's UI then
-offers no directory. Callers with `agent:read` on every project (`"*"`), and super
-admins, get the whole directory. Everyone else gets only themselves and the people
+on at least one project, or `policy:operate`; others get 403, and the assignee picker of Flow's UI then
+offers no directory. Callers with `agent:read` on every project (`"*"`), and
+admins (`policy:operate`), get the whole directory. Everyone else gets only themselves and the people
 and agents who share a team with them now; `teams` then lists only the shared
 teams, and `team_id` is empty unless it is one of them. Hive's team directory
 (`GET /v1/directory/teams`) is asked on every such request; if it can't be read, the
@@ -2701,8 +2701,8 @@ The server is an argument, because `--url` is the address of Flow in every comma
 | --- | --- |
 | `GET /v1/settings/runtime` | The settings, `saved_revision`, `applied_revision` and `apply_error`. |
 | `PATCH /v1/settings/runtime` | Change the settings in the body; the others stay. `expected_revision` must be the saved revision, else the answer is 409 (`stale_revision`). |
-| `GET /v1/settings/nexus-origins` | The approved Nexus servers, the credentials in use, and what is blocked now. Takes `settings:read` or `policy:super_admin`. |
-| `PATCH /v1/settings/nexus-origins` | Approve (`add`) or revoke (`remove`) servers. It has a revision of its own. Takes `policy:super_admin`. |
+| `GET /v1/settings/nexus-origins` | The approved Nexus servers, the credentials in use, and what is blocked now. Takes `settings:read` or `policy:operate`. |
+| `PATCH /v1/settings/nexus-origins` | Approve (`add`) or revoke (`remove`) servers. It has a revision of its own. Takes `policy:operate`. |
 
 MCP has `get_runtime_settings` and `update_runtime_settings`. The bodies are the types of
 `workfort/flow/v1/runtime_settings.proto`. Every change is recorded as a `runtime_settings_updated` audit event with the
@@ -2720,8 +2720,8 @@ old and new values.
 
 **Rights.** Reading takes `settings:read`, changing takes `settings:read` and `settings:write`. Only a rule for all
 projects (`"project": "*"`, without `instances`) can give them, by name or with `*`. Bootstrap admins, services,
-`policy:operate` and `policy:super_admin` don't have them without such a rule. Only `policy:super_admin` may add, change
-or remove these grants, or the members of a group that has them.
+`policy:operate` and `policy:super_admin` don't have them without such a rule. `policy:operate` may add, change and
+remove these grants.
 
 ### Mobile push
 
@@ -2953,9 +2953,9 @@ service that stores objects, and answers with a `workfort.common.v1.StorageUsage
 - `buckets` are projects and instances (`kind` `project` or `instance`, chosen with `?bucket_kind=`), the largest first.
   They overlap, so don't add them up. Both they and `visible_live_bytes` have only what the caller may read with
   `work_item:read`. Someone who may read only some instances of a project gets those, not the project.
-- `fort_totals` needs `policy:super_admin` in a rule for all projects; others get `fort_totals_withheld`.
+- `fort_totals` needs `policy:operate` in a rule for all projects; others get `fort_totals_withheld`.
 - `estimated_reclaimable_bytes` is what deleting every attachment that no gate subject names would free. In a bucket it
-  needs `work_item:transition` there and `policy:super_admin`; without both it is always left out.
+  needs `work_item:transition` there and `policy:operate`; without both it is always left out.
 - An absent count is unknown, never 0. If Flow doesn't know the size of an attachment, the answer is `incomplete` and has the
   sum of the known ones. A sum too large for a signed 64-bit number is left out, also as `incomplete`.
 - Audit archives (`--audit-sink-file`, `--audit-s3-bucket`) aren't measured. While one is configured, an answer with
@@ -3006,7 +3006,7 @@ names. The answer is a `workfort.flow.v1.WorkerAttemptLease`:
 - An attempt has no lease, and gets 404, if Hive's directory doesn't list its agent as enabled, or if its runtime has no
   node and drive IDs (the local runtime). The same goes for workers that were started before Flow had leases.
 - It needs `worker_lease:read`, named in a rule for all projects. `*` and being a bootstrap admin don't give it, and a Flow
-  that runs without a policy refuses everyone. It gives no access to work items. Only `policy:super_admin` may grant it:
+  that runs without a policy refuses everyone. It gives no access to work items:
 
 ```json
 {"project": "*", "principals": ["service-hive"], "capabilities": ["worker_lease:read"]}
@@ -3314,9 +3314,10 @@ seed comes first.
   check, and the `metadata` of `/ui/health` has `policy_required` and
   `policy_active`, with `status` `degraded` while none is active.
 - `policy:read`: read the policy, its history, and dry-run checks.
-- `policy:operate`: delegated changes to unprotected groups and rules (see below).
-- `policy:super_admin`: any change, including import, replace and rollback.
-  `*` includes it.
+- `policy:operate`: makes an admin. Any change, including import, replace and
+  rollback, except to who is a super admin (see below).
+- `policy:super_admin`: also decides who is a super admin. It adds nothing else to
+  `policy:operate`, which it includes. `*` in a rule for all projects includes it.
 
 ```sh
 flow policy import permissions.hujson      # replaces the whole policy
@@ -3325,30 +3326,32 @@ flow policy eval work_item:write --username <name> --project <project>
 flow admin policy import --db <dsn> permissions.hujson --tests flow-tests.hujson
 ```
 
-**What a delegated admin may not change.** These limits on `policy:operate` without `policy:super_admin` are the same
-on every route, in MCP and in the CLI. Flow refuses with `403`:
+**What only a super admin may change.** Super admins are the bootstrap admins and everyone a rule gives
+`policy:super_admin`, or `*` on all projects. `policy:operate` without `policy:super_admin` may change everything else in
+the policy, for everyone and with every other capability, `policy:operate` and
+[privileged](#what--gives-and-privileged-capabilities) ones included. On every route, in MCP and in the CLI, Flow refuses
+with `403`:
 
-- a rule that grants a [privileged capability](#what--gives-and-privileged-capabilities) or `*`, and any other change of
-  who holds one, such as a new member of a group that has it;
-- a rule or group that applies to an admin, delegated or super, before or after the change: by name, group, prefix or
-  `*`. The admins are the bootstrap admins, everyone the policy gives `*`, `policy:super_admin` or `policy:operate`, and
-  the caller, with the names and groups of their sign-in. Rules for a `team:` count too, because who is in it
-  changes in Hive;
-- a change or removal of a policy test. Adding tests is allowed.
+- adding, changing or removing a rule that gives `policy:super_admin`, or `*` on all projects;
+- changing a group that such a rule names.
 
-**API keys.** Creating a key (`POST /v1/keys`, `bot:manage`) for an existing identity needs `policy:super_admin`. Other
+The policy API lists these rules and groups as `protected`. The group `admin` is one only if such a rule names it.
+Rule IDs don't count, so a document without them can be imported.
+
+**API keys.** Creating a key (`POST /v1/keys`) needs `bot:manage`. With `policy:operate` as well, it may be for anyone but
+a super admin, by subject or username, or a group of super admins: those need `policy:super_admin`. Other
 callers may only create the first key of a new identity without rights: no key (revoked ones count), no audit event, not
 in Hive's directory, not a configured service, and neither it nor the key's groups named in the policy. Rules for `*` do
-not count. While Hive cannot be reached, they cannot create keys.
+not count. While Hive cannot be reached, only super admins can create keys.
 
 A new key is an agent's if its principal is exactly the ID of an agent in Hive, and no person has that name. Only such a
 key can publish and merge as the agent. Keys from before this version, and keys made while Hive did not answer, are not
 marked: create a new one. `flow admin key create --agent` marks a key without asking Hive.
 
-**Protected templates and instances.** `protected: true` on a template or instance lets only `policy:super_admin` change
+**Protected templates and instances.** `protected: true` on a template or instance lets only `policy:operate` change
 or delete it: its gates, transitions, configs and rules, moves, and `flow config apply` too. Setting and clearing the
-mark needs `policy:super_admin` as well. Use it for gates that release code or grant access. Work items move as before.
-An instance follows its template, so protect both. A project with a protected instance can only be deleted by a super
+mark needs `policy:operate` as well. Use it for gates that release code or grant access. Work items move as before.
+An instance follows its template, so protect both. A project with a protected instance can only be deleted by an
 admin.
 
 ```sh
@@ -3455,15 +3458,15 @@ A rule's principal is a subject or username, `group:<name>`, `team:<slug>`, `*` 
 `local-worker-*`. `team:<slug>` is a Hive team: Flow reads its members from Hive's directory (`team:read`) and keeps them
 for 15 seconds. A person never counts as an agent of the team with the same name, nor an agent as a person. While Hive
 does not answer, or if two teams have the slug, the rule matches nobody. A group of a sign-in token, and a person of an
-additional issuer, never counts as a team or member. Changing the policy itself still needs `policy:super_admin` or `policy:operate` from another kind of principal.
+additional issuer, never counts as a team or member. Changing the policy itself still needs `policy:operate` from another kind of principal.
 A prefix matches the caller's subject only, never the username, which people may be able to choose. Any other use
 of `*`, including in group members, is rejected when a policy is written. Policies stored by older versions still
 load; such entries match nobody and are logged as a warning. Minting a key whose name matches a prefix rule needs
-`policy:super_admin`.
+`policy:operate`, or `policy:super_admin` if the rule makes super admins.
 
 Grant `*` and privileged capabilities to policy groups or named principals, not to `team:<slug>`: team leads choose the
 members of a team in Hive. `flow policy check`, the `warnings` of a policy change and the shared policy API (code
-`privileged_team_grant`) name every rule that does. It is only a warning, so `policy:super_admin` can still save it.
+`privileged_team_grant`) name every rule that does. It is only a warning, so the policy can still be saved.
 
 A rule for `*` also reaches outside testers. `flow policy check`, the log and the `warnings` of a policy change
 name every such rule. [docs/examples/tester-policy.hujson](docs/examples/tester-policy.hujson) is a starting point for
@@ -3500,10 +3503,8 @@ identities one by one, so add the new ones there if such an identity delivers we
 ### Shared policy API
 
 Flow serves `workfort.policy.v1`, the policy API that all WorkFort services share, under `/v1/policy/shared`. `GET /ui/health` lists it in `capabilities` and `capability_base_paths`. The routes under
-`/v1/policy` are unchanged. Reading, `validate` and `eval` need `policy:read`; saving needs `policy:operate`,
-and rolling back `policy:super_admin`.
-A delegated admin (`policy:operate` without `policy:super_admin`) may change only groups and rules, within the same limits
-as in `/v1/policy`, and add tests. Changing or removing a test or another key is refused with `403`.
+`/v1/policy` are unchanged. Reading, `validate` and `eval` need `policy:read`; saving and rolling back need `policy:operate`.
+Without `policy:super_admin`, a change of who is a super admin is refused with `403`, as in `/v1/policy`.
 
 | Route | Returns |
 | --- | --- |
@@ -3512,8 +3513,8 @@ as in `/v1/policy`, and add tests. Changing or removing a test or another key is
 | `GET /v1/policy/shared/revisions?before=&limit=` | Saved revisions, newest first (50, at most 200). Pass `next_before` as `before` for the next page |
 | `GET /v1/policy/shared/revisions/{revision}` | One revision. If it is not valid any more, only its source |
 | `PUT /v1/policy/shared` | Saves a draft, structured or HuJSON: `200`, `422` with a report if it is invalid or a test fails, `409` if `base_revision` is not current, `403` if you may not make this change |
-| `POST /v1/policy/shared/validate` | The same report, without saving. A delegated admin also sees what they may not change, as `policy_admin_required` |
-| `POST /v1/policy/shared/rollback` | Saves an earlier revision as a new one, with the same checks and status codes. Only for `policy:super_admin`, whatever the revision would change |
+| `POST /v1/policy/shared/validate` | The same report, without saving. An admin who is not a super admin also sees what they may not change, as `policy_admin_required` |
+| `POST /v1/policy/shared/rollback` | Saves an earlier revision as a new one, with the same checks and status codes |
 | `POST /v1/policy/shared/eval` | Who may do what, and why (see below) |
 
 Permissions have three-part names there, such as `flow:work_item:write` for `work_item:write`,
@@ -3600,7 +3601,7 @@ A token goes to the issuer that its `iss` claim names; any other issuer is refus
 - A rule or policy group with a plain username (`bob`) never matches its people, whatever they are called. Only with a
   `username_prefix`, such as `t-`, do rules also match their usernames (`t-bob`).
 - Its people are never agents, services or bootstrap admins, whatever the token claims.
-- Only `policy:super_admin` may mint an API key for such a name or group. A key whose principal starts with the subject
+- Only `policy:operate` may mint an API key for such a name or group. A key whose principal starts with the subject
   or username prefix, in any case, has the same limits as the person. Nobody can mint one for a username without a
   prefix that Hive lists for such a person: use `tester:<sub>`.
 - Two additional issuers need different subject and group prefixes, and different username prefixes if both have one.

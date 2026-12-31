@@ -51,7 +51,7 @@ type WorkflowTemplate struct {
 	// UIConfig is an opaque, client-owned JSON object (or nil). Flow
 	// stores and returns it verbatim and never interprets its contents.
 	UIConfig json.RawMessage `json:"ui_config,omitempty"`
-	// Protected lets only policy:super_admin change the template.
+	// Protected lets only policy:operate change the template.
 	Protected bool `json:"protected,omitempty"`
 	// SetProtected changes Protected on UpdateTemplate, which ignores that
 	// field itself, so that a writer holding a stale template cannot clear the
@@ -150,7 +150,7 @@ type WorkflowInstance struct {
 	// and not at a final one) at once; 0 is no limit. An item that would
 	// exceed it can't leave the first step (ErrMaxWIP).
 	MaxWIP int `json:"max_wip,omitempty"`
-	// Protected lets only policy:super_admin change the instance. Its items
+	// Protected lets only policy:operate change the instance. Its items
 	// move as usual.
 	Protected bool `json:"protected,omitempty"`
 	// SetProtected changes Protected on UpdateInstance (see
