@@ -137,16 +137,16 @@ func TestCommands_Manifest(t *testing.T) {
 		t.Fatalf("manifest = %v", &m)
 	}
 	for i, want := range []struct {
-		name, route, endpoint string
-		aliases               []string
+		name, description, route, endpoint string
+		aliases                            []string
 	}{
-		{"workitem", "/work-items/{arg}", "/v1/commands/workitem/completions", []string{"wi"}},
-		{"milestone", "/milestones/{arg}", "/v1/commands/milestone/completions", []string{"ms", "mst"}},
+		{"workitem", "Open a work item", "/work-items/{arg}", "/v1/commands/workitem/completions", []string{"wi"}},
+		{"milestone", "Open a milestone", "/milestones/{arg}", "/v1/commands/milestone/completions", []string{"ms", "mst"}},
 	} {
 		c := m.GetCommands()[i]
 		if c.GetName() != want.name || !slices.Equal(c.GetAliases(), want.aliases) || c.GetCompletionsEndpoint() != want.endpoint ||
 			c.GetAction().GetKind() != "navigate" || c.GetAction().GetRoute() != want.route ||
-			!c.GetRequiresArg() || c.Shareable == nil || c.GetShareable() || c.GetDescription() == "" {
+			!c.GetRequiresArg() || c.Shareable == nil || c.GetShareable() || c.GetDescription() != want.description {
 			t.Errorf("command = %v", c)
 		}
 		if !safeServicePath(c.GetCompletionsEndpoint()) {

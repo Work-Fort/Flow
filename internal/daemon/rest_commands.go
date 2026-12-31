@@ -38,7 +38,7 @@ func slashCommands() *commonv1.SlashCommandManifest {
 		Commands: []*commonv1.SlashCommand{{
 			Name:                "workitem",
 			Aliases:             []string{"wi"},
-			Description:         "Jump to a Flow work item",
+			Description:         "Open a work item",
 			Usage:               "/workitem <id or query>",
 			ArgPlaceholder:      "wi_… or title",
 			RequiresArg:         true,
@@ -48,7 +48,7 @@ func slashCommands() *commonv1.SlashCommandManifest {
 		}, {
 			Name:                "milestone",
 			Aliases:             []string{"ms", "mst"},
-			Description:         "Jump to a Flow milestone",
+			Description:         "Open a milestone",
 			Usage:               "/milestone <id or name>",
 			ArgPlaceholder:      "name or id",
 			RequiresArg:         true,
