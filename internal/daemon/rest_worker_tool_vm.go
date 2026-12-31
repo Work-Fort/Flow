@@ -5,11 +5,11 @@ import (
 	"context"
 	"net/http"
 
+	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
 	"github.com/danielgtaylor/huma/v2"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/Work-Fort/Flow/internal/flowwire"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -43,7 +43,7 @@ func registerWorkerToolVMRoute(api huma.API, svc *workflow.Service, authz *Authz
 			return nil, err
 		}
 		extendDeadlines(ctx, workflow.ToolVMBudget)
-		var req flowwire.CreateWorkerToolVmRequest
+		var req flowv1.CreateWorkerToolVmRequest
 		if err := wire.Unmarshal(input.RawBody, &req); err != nil {
 			return nil, huma.Error400BadRequest("request body is not a CreateWorkerToolVmRequest: " + err.Error())
 		}
@@ -53,7 +53,7 @@ func registerWorkerToolVMRoute(api huma.API, svc *workflow.Service, authz *Authz
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		out, err := newWorkerJobOutput(&flowwire.CreateWorkerToolVmResponse{
+		out, err := newWorkerJobOutput(&flowv1.CreateWorkerToolVmResponse{
 			VmId: g.VMID, VmName: g.VMName, Node: g.Node, ExecToken: g.Token, ExecTokenExpiresAt: timestamppb.New(g.ExpiresAt),
 		})
 		if err != nil {
