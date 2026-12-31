@@ -32,6 +32,25 @@ type ToolVMSpec struct {
 	// User is a numeric UID or UID:GID, never root. Empty is the image's, which
 	// the runtime refuses if it is root.
 	User string
+	// Recorded is the item's tool VM as Flow last recorded it, or zero.
+	Recorded ToolVMRecord
+	// Made is called once the VM and its drive exist, before the VM first gets the
+	// drive, also for a VM that was found. An error ends the call.
+	Made func(ToolVM) error
+}
+
+// ToolVMRecord is what Flow keeps of a tool VM: the immutable IDs by which it and its
+// scratch drive are removed.
+type ToolVMRecord struct{ VMID, DriveID string }
+
+// ToolVMRef names what RemoveToolVM removes.
+type ToolVMRef struct {
+	WorkItemID string
+	NodeURL    string
+	// AttemptID is the worker's last attempt, if known. Its scratch drive goes even
+	// if no tool VM was recorded.
+	AttemptID string
+	Recorded  ToolVMRecord
 }
 
 // ToolVMAttemptKey stands for an attempt in the runtime, where others may read it:
@@ -47,6 +66,12 @@ type ToolVM struct {
 	VMName string `json:"vm_name"`
 	Node   string `json:"node,omitempty"`
 	State  string `json:"state"`
+	// DriveID is the scratch drive, if the call was about it.
+	DriveID string `json:"-"`
+	// The VM's hold in the runtime. HoldID is the ID that whoever holds it gave.
+	Held           bool   `json:"-"`
+	HoldID         string `json:"-"`
+	HoldGeneration uint32 `json:"-"`
 }
 
 // ToolVMGrant is a tool VM with the right to exec in it, and nowhere else.
@@ -68,8 +93,14 @@ type ToolVMLauncher interface {
 	EnsureToolVM(ctx context.Context, spec ToolVMSpec) (*ToolVMGrant, error)
 	// InspectToolVM returns ErrNotFound if the item has no tool VM.
 	InspectToolVM(ctx context.Context, workItemID, nodeURL string) (*ToolVM, error)
+	// HoldToolVM revokes all tokens of the item's tool VM and then holds the VM in
+	// the runtime, which keeps it and its scratch drive also past stopped_ttl_sec.
+	// It returns ErrNotFound if the item has no tool VM.
+	HoldToolVM(ctx context.Context, workItemID, nodeURL, holdID, reason string) error
+	// ReleaseToolVM ends the hold that vm, from InspectToolVM, has.
+	ReleaseToolVM(ctx context.Context, vm ToolVM) error
 	// RemoveToolVM revokes all tokens of the item's tool VM, and then removes it and
-	// its scratch drive. It returns the VM, or nil if there was none, which is no
-	// error.
-	RemoveToolVM(ctx context.Context, workItemID, nodeURL string) (*ToolVM, error)
+	// its scratch drive, held or not. It returns the VM, or nil if there was none,
+	// which is no error. It leaves alone what only has the name of either.
+	RemoveToolVM(ctx context.Context, ref ToolVMRef) (*ToolVM, error)
 }

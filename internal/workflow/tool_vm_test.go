@@ -75,12 +75,16 @@ type toolLauncher struct {
 	*inspectingLauncher
 	vm        *domain.ToolVM
 	specs     []domain.ToolVMSpec
+	removed   []domain.ToolVMRef
 	removeErr error
 }
 
 func (l *toolLauncher) EnsureToolVM(_ context.Context, spec domain.ToolVMSpec) (*domain.ToolVMGrant, error) {
 	l.specs = append(l.specs, spec)
-	l.vm = &domain.ToolVM{VMID: "tvm-1", VMName: "tool-wi-wk", Node: spec.NodeURL, State: domain.WorkerStateRunning}
+	l.vm = &domain.ToolVM{VMID: "tvm-1", VMName: "tool-wi-wk", DriveID: "drv-1", Node: spec.NodeURL, State: domain.WorkerStateRunning}
+	if err := spec.Made(*l.vm); err != nil {
+		return nil, err
+	}
 	return &domain.ToolVMGrant{ToolVM: *l.vm, Token: "nxe_secret", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
@@ -91,7 +95,12 @@ func (l *toolLauncher) InspectToolVM(context.Context, string, string) (*domain.T
 	return l.vm, nil
 }
 
-func (l *toolLauncher) RemoveToolVM(context.Context, string, string) (*domain.ToolVM, error) {
+func (l *toolLauncher) HoldToolVM(context.Context, string, string, string, string) error { return nil }
+
+func (l *toolLauncher) ReleaseToolVM(context.Context, domain.ToolVM) error { return nil }
+
+func (l *toolLauncher) RemoveToolVM(_ context.Context, ref domain.ToolVMRef) (*domain.ToolVM, error) {
+	l.removed = append(l.removed, ref)
 	if l.removeErr != nil {
 		return nil, l.removeErr
 	}
@@ -133,6 +142,12 @@ func TestToolVM_AuditAndRemovalRetry(t *testing.T) {
 	f.svc.ReconcileWorkerTeardowns(ctx, true)
 	if f.teardownRecord(t) != nil || l.vm != nil {
 		t.Fatal("the retry left the teardown or the tool VM")
+	}
+
+	for _, ref := range l.removed {
+		if ref.Recorded != (domain.ToolVMRecord{VMID: "tvm-1", DriveID: "drv-1"}) || ref.AttemptID != cur.SpawnAttemptID {
+			t.Errorf("removal of %+v, want the recorded VM and drive of the attempt", ref)
+		}
 	}
 
 	events, err := f.store.ListAuditEventsByWorkflow(ctx, "ins_wk")

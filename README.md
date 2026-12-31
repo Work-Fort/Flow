@@ -405,11 +405,14 @@ all credentials; the tool VM has none. The runner has to support it. Without `to
   the image's user counts, and Nexus refuses root. The image must not need a command: Flow can't give it one.
 - Flow refuses to save `shares`, `secret_files`, a root `user` and unknown fields.
 - `POST /v1/items/{id}/worker/tool-vm` (`workfort.flow.v1.CreateWorkerToolVmRequest`) works only for the item's worker, with
-  the `FLOW_SPAWN_ATTEMPT_ID` of its current attempt. It creates the VM `tool-<item>` and the drive `tls-<item>` on the
+  the `FLOW_SPAWN_ATTEMPT_ID` of its current attempt. It creates the VM `tool-<item>` and a drive `tls-<item>-…` on the
   worker's node, and returns the VM with a token for Nexus's exec calls in it. A repeat returns the same VM with a new token
   and revokes the earlier ones, which closes their streams. Flow never stores or logs the token, and never passes exec calls on.
-- Stopping, restarting or losing the worker, a hold on it, and leaving the worker step revoke the tokens and then remove the
-  VM and its drive, with everything the runner did not fetch. After a hold, restart the worker to get a new tool VM.
+- Stopping, restarting or losing the worker and leaving the worker step revoke the tokens and then remove the VM and its
+  drive, with everything the runner did not fetch. Flow removes only what it made for the item, by ID; a VM or drive that
+  only has the name stays.
+- A hold on the worker revokes the tokens too, but keeps the VM and `/workspace`: Flow also holds the VM in Nexus, which
+  then keeps it past `stopped_ttl_sec`. After the release, the same attempt asks again and gets the same VM with a new token.
 - `flow items worker inspect` shows it as `TOOL_VM`. Audit events: `worker_tool_vm_created` and `worker_tool_vm_removed`.
 - Flow's Nexus identity needs `vm:launch` and `vm:exec` for these VMs. The workers' own identity must not get `vm:exec`.
 - Workers of one project that share an identity are told apart only by the attempt ID, which is no credential.

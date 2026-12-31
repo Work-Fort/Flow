@@ -308,6 +308,7 @@ func (s *Service) heldQueued(ctx context.Context, q *domain.QueuedSpawn) bool {
 // holdReleased lets the next start of a released target through.
 func (s *Service) holdReleased(h *domain.Hold) {
 	if h.TargetKind == domain.HoldTargetWorker && s.workers != nil {
+		s.toolVMReleased(h)
 		s.retryQueuedSpawns(spawnWake{all: true})
 	}
 }

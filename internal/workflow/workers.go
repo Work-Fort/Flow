@@ -633,7 +633,7 @@ func (s *Service) tryTeardown(ctx context.Context, inst *domain.WorkflowInstance
 	s.closeTraces(ctx, rec.WorkItemID)
 	s.workers.dropWatch(rec.WorkItemID)
 	// After the stop, in which the worker may still fetch its work from the tool VM.
-	toolErr := s.removeToolVM(ctx, inst, rec.InstanceID, rec.WorkItemID, rec.NodeURL, toolVMRemovedWithWorker)
+	toolErr := s.removeToolVM(ctx, inst, rec.InstanceID, rec.WorkItemID, rec.NodeURL)
 	var clone *domain.SecretsClone
 	var err error
 	if c := s.workers.cleaner; c != nil {

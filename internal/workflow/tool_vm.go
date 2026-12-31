@@ -30,9 +30,6 @@ const (
 	ToolVMBudget = toolVMCreateTimeout + 15*time.Second
 	// toolVMCreateTimeout bounds the creation of a tool VM.
 	toolVMCreateTimeout = 3 * time.Minute
-
-	toolVMRemovedWithWorker = "worker_removed"
-	toolVMRemovedByHold     = "hold"
 )
 
 // toolVMConfig is tool_vm in an instance's runtime config.
@@ -138,7 +135,7 @@ type WorkerToolVMRequest struct {
 // CreateWorkerToolVM creates the tool VM of the calling worker's attempt, or finds
 // it, and returns it with a new exec token. Only the item's current worker may
 // call it, and only while nothing stops or holds that worker. It runs on the item's op
-// queue, so the removal of the worker, which starts after such a stop or hold,
+// queue, so the removal or hold of the VM, which starts after such a stop or hold,
 // always sees the VM.
 func (s *Service) CreateWorkerToolVM(ctx context.Context, req WorkerToolVMRequest) (*domain.ToolVMGrant, error) {
 	if _, _, _, err := s.authorizeToolVM(ctx, req); err != nil {
@@ -231,6 +228,13 @@ func (s *Service) ensureToolVM(ctx context.Context, req WorkerToolVMRequest) (*d
 	if err != nil {
 		return nil, fmt.Errorf("look up the instance's shares and drives: %w", err)
 	}
+	if err := s.releaseToolVM(ctx, req.WorkItemID, run.NodeURL); err != nil {
+		return nil, err
+	}
+	recorded, err := s.recordedToolVM(ctx, inst.ID, req.WorkItemID)
+	if err != nil {
+		return nil, err
+	}
 	grant, err := s.workers.toolVMs.EnsureToolVM(ctx, domain.ToolVMSpec{
 		WorkItemID: req.WorkItemID, InstanceID: inst.ID, AttemptID: req.SpawnAttemptID, NodeURL: run.NodeURL,
 		Image: c.Image, DependencyDrive: c.DependencyDrive, Resources: resources,
@@ -238,104 +242,179 @@ func (s *Service) ensureToolVM(ctx context.Context, req WorkerToolVMRequest) (*d
 		// Without a limit of its own, it may run as long as the worker.
 		MaxDurationSec: cmp.Or(c.MaxDurationSec, s.workerDefaults().WorkerSizing.Override(cfg.WorkerSizing).MaxDurationSec),
 		StoppedTTLSec:  c.StoppedTTLSec, User: c.User,
+		Recorded: recorded,
+		Made: func(vm domain.ToolVM) error {
+			if recorded.VMID == vm.VMID {
+				return nil
+			}
+			log.Info("worker tool VM created", "work_item", req.WorkItemID, "vm_id", vm.VMID, "node", vm.Node)
+			return s.tryRecordAudit(ctx, inst, &domain.AuditEvent{Type: domain.AuditEventWorkerToolVMCreated, WorkflowID: inst.ID, Payload: mustMarshalJSON(map[string]any{
+				"work_item_id": req.WorkItemID, "worker_run_id": run.ID, "vm_id": vm.VMID, "vm_name": vm.VMName, "drive_id": vm.DriveID, "node": vm.Node, "image": c.Image,
+			})})
+		},
 	})
 	if err != nil {
 		log.Warn("worker tool VM not ready", "work_item", req.WorkItemID, "err", err)
 		return nil, err
 	}
-	if s.recordedToolVM(ctx, inst.ID, req.WorkItemID) != grant.VMID {
-		log.Info("worker tool VM created", "work_item", req.WorkItemID, "vm_id", grant.VMID, "node", grant.Node)
-		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerToolVMCreated, WorkflowID: inst.ID, Payload: mustMarshalJSON(map[string]any{
-			"work_item_id": req.WorkItemID, "worker_run_id": run.ID, "vm_id": grant.VMID, "vm_name": grant.VMName, "node": grant.Node, "image": c.Image,
-		})})
-	}
 	return grant, nil
 }
 
-// recordedToolVM returns the ID of the item's tool VM that the audit log has as
-// created and not as removed, or "".
-func (s *Service) recordedToolVM(ctx context.Context, instanceID, itemID string) string {
-	vmID := ""
+// recordedToolVM returns the item's tool VM that the audit log has as created and
+// not as removed, or zero.
+func (s *Service) recordedToolVM(ctx context.Context, instanceID, itemID string) (domain.ToolVMRecord, error) {
+	var rec domain.ToolVMRecord
 	for _, typ := range []domain.AuditEventType{domain.AuditEventWorkerToolVMCreated, domain.AuditEventWorkerToolVMRemoved} {
 		events, err := s.store.ListAuditEventsFiltered(ctx, domain.AuditFilter{WorkflowID: instanceID, EventType: string(typ)})
 		if err != nil {
-			log.Warn("worker tool VM: audit history", "work_item", itemID, "err", err)
-			return ""
+			return domain.ToolVMRecord{}, fmt.Errorf("read the recorded tool VM: %w", err)
 		}
 		for _, e := range events {
 			var p struct {
 				WorkItemID string `json:"work_item_id"`
 				VMID       string `json:"vm_id"`
+				DriveID    string `json:"drive_id"`
 			}
 			if json.Unmarshal(e.Payload, &p) != nil || p.WorkItemID != itemID {
 				continue
 			}
 			switch {
 			case typ == domain.AuditEventWorkerToolVMCreated:
-				vmID = p.VMID
-			case p.VMID == vmID:
-				vmID = ""
+				rec = domain.ToolVMRecord{VMID: p.VMID, DriveID: p.DriveID}
+			case p.VMID == rec.VMID:
+				rec = domain.ToolVMRecord{}
 			}
 		}
 	}
-	return vmID
+	return rec, nil
 }
 
 // removeToolVM ends the exec tokens of an item's tool VM and removes it. It runs on
 // the item's op queue. Without tool_vm and without a recorded VM it does nothing.
-func (s *Service) removeToolVM(ctx context.Context, inst *domain.WorkflowInstance, instanceID, itemID, node, reason string) error {
+func (s *Service) removeToolVM(ctx context.Context, inst *domain.WorkflowInstance, instanceID, itemID, node string) error {
 	if s.workers.toolVMs == nil {
 		return nil
 	}
-	recorded := s.recordedToolVM(ctx, instanceID, itemID)
-	if cfg, _ := runtimeConfig(inst); recorded == "" && len(cfg.ToolVM) == 0 {
+	recorded, err := s.recordedToolVM(ctx, instanceID, itemID)
+	if err != nil {
+		return err
+	}
+	if cfg, _ := runtimeConfig(inst); recorded.VMID == "" && len(cfg.ToolVM) == 0 {
 		return nil
 	}
-	vm, err := s.workers.toolVMs.RemoveToolVM(ctx, itemID, node)
+	ref := domain.ToolVMRef{WorkItemID: itemID, NodeURL: node, Recorded: recorded}
+	if a, err := s.CurrentHoldAttempt(ctx, domain.HoldTargetWorker, "wkr_"+itemID); err != nil {
+		return fmt.Errorf("remove the tool VM: read the worker's attempt: %w", err)
+	} else if a != nil {
+		ref.AttemptID = a.SpawnAttemptID
+	}
+	vm, err := s.workers.toolVMs.RemoveToolVM(ctx, ref)
 	if err != nil {
 		return fmt.Errorf("remove the tool VM: %w", err)
 	}
-	if vm == nil && recorded == "" {
+	if vm == nil && recorded.VMID == "" {
 		return nil
 	}
-	payload := map[string]any{"work_item_id": itemID, "vm_id": recorded, "reason": reason}
+	payload := map[string]any{"work_item_id": itemID, "vm_id": recorded.VMID}
 	if vm != nil {
 		payload["vm_id"], payload["vm_name"], payload["node"] = vm.VMID, vm.VMName, vm.Node
 	}
-	log.Info("worker tool VM removed", "work_item", itemID, "vm_id", payload["vm_id"], "reason", reason)
+	log.Info("worker tool VM removed", "work_item", itemID, "vm_id", payload["vm_id"])
 	s.recordAudit(context.WithoutCancel(ctx), inst, domain.AuditEvent{Type: domain.AuditEventWorkerToolVMRemoved, WorkflowID: instanceID, Payload: mustMarshalJSON(payload)})
 	return nil
 }
 
-// toolVMHeld starts the removal of the tool VM of a worker with a new hold.
+// toolVMHeld starts to hold the tool VM of a worker with a new hold: its exec tokens
+// end, and the VM and its workspace stay for the same attempt.
 func (s *Service) toolVMHeld(ctx context.Context, h *domain.Hold) {
 	if h.TargetKind == domain.HoldTargetWorker {
-		s.removeHeldToolVM(context.WithoutCancel(ctx), strings.TrimPrefix(h.TargetID, "wkr_"))
+		s.holdToolVM(context.WithoutCancel(ctx), strings.TrimPrefix(h.TargetID, "wkr_"))
 	}
 }
 
-// removeHeldToolVM removes the tool VM of a worker that is held now. If that
-// fails, the liveness sweep tries again while the hold is open.
-func (s *Service) removeHeldToolVM(ctx context.Context, itemID string) {
-	if s.workers == nil || s.workers.toolVMs == nil {
-		return
-	}
-	item, inst, _, cfg, ok, err := s.itemWorkerContext(ctx, itemID)
-	if err != nil || !ok || len(cfg.ToolVM) == 0 {
-		return
-	}
-	s.runWorkerOp(itemID, func(ctx context.Context) {
-		if _, held := s.workerHeld(ctx, itemID); !held {
-			return
+// holdToolVM holds the tool VM of a worker that is held now. If that fails, the
+// liveness sweep tries again while the hold is open.
+func (s *Service) holdToolVM(ctx context.Context, itemID string) {
+	s.toolVMOp(ctx, itemID, func(ctx context.Context, node string) {
+		h, err := s.ActiveHold(ctx, domain.HoldTargetWorker, "wkr_"+itemID)
+		if err == nil && h != nil {
+			err = s.workers.toolVMs.HoldToolVM(ctx, itemID, node, h.ID, h.Reason)
 		}
-		if err := s.removeToolVM(ctx, inst, inst.ID, itemID, s.workerNode(ctx, item, cfg, nil), toolVMRemovedByHold); err != nil {
-			log.Warn("tool VM of a held worker not removed; Flow tries again", "work_item", itemID, "err", err)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			log.Warn("tool VM of a held worker not held; Flow tries again", "work_item", itemID, "err", err)
 		}
 	})
 }
 
-// sweepHeldToolVM is removeHeldToolVM for a tool VM that is left although the
-// worker is held.
+// toolVMReleased ends the hold of a released worker's tool VM. The worker then asks
+// for it again, which gives it a new token. That call ends a hold that is left, too.
+func (s *Service) toolVMReleased(h *domain.Hold) {
+	itemID := strings.TrimPrefix(h.TargetID, "wkr_")
+	s.toolVMOp(context.Background(), itemID, func(ctx context.Context, node string) {
+		if _, held := s.workerHeld(ctx, itemID); held {
+			return
+		}
+		if err := s.releaseToolVM(ctx, itemID, node); err != nil {
+			log.Warn("tool VM of a released worker is still held; the worker's next call for it tries again", "work_item", itemID, "err", err)
+		}
+	})
+}
+
+// toolVMOp runs op on the op queue of an item whose worker may have a tool VM.
+func (s *Service) toolVMOp(ctx context.Context, itemID string, op func(ctx context.Context, node string)) {
+	if s.workers == nil || s.workers.toolVMs == nil {
+		return
+	}
+	item, _, _, cfg, ok, err := s.itemWorkerContext(ctx, itemID)
+	if err != nil {
+		log.Warn("tool VM: work item not read", "work_item", itemID, "err", err)
+		return
+	}
+	if !ok {
+		return
+	}
+	if len(cfg.ToolVM) == 0 {
+		// The setting may be gone, but not the VM.
+		if rec, err := s.recordedToolVM(ctx, item.InstanceID, itemID); err == nil && rec.VMID == "" {
+			return
+		}
+	}
+	s.runWorkerOp(itemID, func(ctx context.Context) { op(ctx, s.workerNode(ctx, item, cfg, nil)) })
+}
+
+// releaseToolVM ends Flow's hold of an item's tool VM, if it has one. Somebody else's
+// hold stays, and is ErrInvalidState. It runs on the item's op queue.
+func (s *Service) releaseToolVM(ctx context.Context, itemID, node string) error {
+	vm, err := s.workers.toolVMs.InspectToolVM(ctx, itemID, node)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil || !vm.Held {
+		return err
+	}
+	ours, err := s.isToolVMHold(ctx, itemID, vm)
+	if err != nil {
+		return err
+	}
+	if !ours {
+		return fmt.Errorf("%w: the tool VM is held in Nexus, and not by Flow", domain.ErrInvalidState)
+	}
+	return s.workers.toolVMs.ReleaseToolVM(ctx, *vm)
+}
+
+// isToolVMHold reports whether vm is held for a hold of the item's worker.
+func (s *Service) isToolVMHold(ctx context.Context, itemID string, vm *domain.ToolVM) (bool, error) {
+	if !vm.Held || vm.HoldID == "" {
+		return false, nil
+	}
+	h, err := s.store.GetHold(ctx, vm.HoldID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil && h.TargetKind == domain.HoldTargetWorker && h.TargetID == "wkr_"+itemID, err
+}
+
+// sweepHeldToolVM is holdToolVM for a tool VM that isn't held although its worker is.
 func (s *Service) sweepHeldToolVM(ctx context.Context, cfg runtimeInstanceConfig, item *domain.WorkItem) {
 	if s.workers.toolVMs == nil || len(cfg.ToolVM) == 0 {
 		return
@@ -343,8 +422,12 @@ func (s *Service) sweepHeldToolVM(ctx context.Context, cfg runtimeInstanceConfig
 	if _, held := s.workerHeld(ctx, item.ID); !held {
 		return
 	}
-	if _, err := s.workers.toolVMs.InspectToolVM(ctx, item.ID, s.workerNode(ctx, item, cfg, nil)); err == nil {
-		s.removeHeldToolVM(ctx, item.ID)
+	vm, err := s.workers.toolVMs.InspectToolVM(ctx, item.ID, s.workerNode(ctx, item, cfg, nil))
+	if err != nil {
+		return
+	}
+	if ours, err := s.isToolVMHold(ctx, item.ID, vm); err == nil && !ours {
+		s.holdToolVM(ctx, item.ID)
 	}
 }
 
@@ -360,18 +443,21 @@ func (s *Service) toolVMInfo(ctx context.Context, cfg runtimeInstanceConfig, ite
 	if s.workers == nil || s.workers.toolVMs == nil {
 		return nil
 	}
-	recorded := s.recordedToolVM(ctx, item.InstanceID, item.ID)
-	if recorded == "" && len(cfg.ToolVM) == 0 {
+	recorded, err := s.recordedToolVM(ctx, item.InstanceID, item.ID)
+	if err != nil {
+		log.Warn("worker tool VM", "work_item", item.ID, "err", err)
+	}
+	if recorded.VMID == "" && len(cfg.ToolVM) == 0 {
 		return nil
 	}
 	vm, err := s.workers.toolVMs.InspectToolVM(ctx, item.ID, s.workerNode(ctx, item, cfg, nil))
 	switch {
 	case err == nil:
 		return &WorkerToolVMInfo{ToolVM: *vm}
-	case errors.Is(err, domain.ErrNotFound) && recorded == "":
+	case errors.Is(err, domain.ErrNotFound) && recorded.VMID == "":
 		return nil
 	case errors.Is(err, domain.ErrNotFound):
-		return &WorkerToolVMInfo{ToolVM: domain.ToolVM{VMID: recorded, State: domain.WorkerStateMissing}}
+		return &WorkerToolVMInfo{ToolVM: domain.ToolVM{VMID: recorded.VMID, State: domain.WorkerStateMissing}}
 	}
-	return &WorkerToolVMInfo{ToolVM: domain.ToolVM{VMID: recorded, State: "unknown"}, Error: err.Error()}
+	return &WorkerToolVMInfo{ToolVM: domain.ToolVM{VMID: recorded.VMID, State: "unknown"}, Error: err.Error()}
 }

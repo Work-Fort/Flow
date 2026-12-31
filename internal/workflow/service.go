@@ -1331,16 +1331,21 @@ func findCloseTransition(tmpl *domain.WorkflowTemplate, currentStepID, configure
 
 // recordAudit returns the event as it was stored.
 func (s *Service) recordAudit(ctx context.Context, inst *domain.WorkflowInstance, e domain.AuditEvent) domain.AuditEvent {
+	_ = s.tryRecordAudit(ctx, inst, &e)
+	return e
+}
+
+// tryRecordAudit is recordAudit for an event that Flow has to find again.
+func (s *Service) tryRecordAudit(ctx context.Context, inst *domain.WorkflowInstance, e *domain.AuditEvent) error {
 	if s.store == nil {
-		return e
+		return nil
 	}
 	if inst != nil && inst.ProjectID != "" && e.Project == "" {
 		if p, err := s.store.GetProject(ctx, inst.ProjectID); err == nil && p != nil {
 			e.Project = p.Name
 		}
 	}
-	_ = s.store.RecordAuditEvent(ctx, &e)
-	return e
+	return s.store.RecordAuditEvent(ctx, e)
 }
 
 func (s *Service) loadCurrentContext(ctx context.Context, w *domain.WorkItem) (*domain.Step, *domain.WorkflowTemplate, *domain.WorkflowInstance, error) {
