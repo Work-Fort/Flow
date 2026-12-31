@@ -26,14 +26,14 @@ func (e transportError) Unwrap() error { return e.err }
 // isPlacementSkip returns true when err means the target Nexus node is
 // unreachable or has VM/Drive runtime endpoints disabled (404 / 503).
 func isPlacementSkip(err error) bool {
-	if err == nil {
-		return false
-	}
+	return isOutage(err) || errors.Is(err, domain.ErrNotFound)
+}
+
+// isOutage reports whether Nexus gave no answer, or said that it is unavailable.
+// What the request was for may have happened all the same.
+func isOutage(err error) bool {
 	var te transportError
-	if errors.As(err, &te) {
-		return true
-	}
-	return errors.Is(err, domain.ErrRuntimeUnavailable) || errors.Is(err, domain.ErrNotFound)
+	return errors.As(err, &te) || errors.Is(err, domain.ErrRuntimeUnavailable)
 }
 
 func (d *Driver) bearerToken() string {
