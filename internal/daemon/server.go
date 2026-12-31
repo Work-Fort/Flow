@@ -405,7 +405,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if cfg.Workers != nil && cfg.BackgroundCtx != nil {
 		if cfg.Hive.Pauses != nil { // before anything starts workers
 			svc = svc.WithFleetPause(cfg.Hive.Pauses)
-			svc.StartFleetPause(cfg.BackgroundCtx)
+			svc.PrepareFleetPause(cfg.BackgroundCtx)
 		}
 		// On this service, so reconciliation shares the per-item queue.
 		go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)
@@ -433,6 +433,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		go svc.RunRuleSchedules(cfg.BackgroundCtx, cfg.RuleScheduleInterval)
 		go svc.RunModelIssues(cfg.BackgroundCtx, cfg.ModelIssueInterval)
 		go svc.RunStaleSweep(cfg.BackgroundCtx, cfg.StaleSweepInterval)
+		go svc.RunFleetPause(cfg.BackgroundCtx)
 		svc.StartAutoStart(cfg.BackgroundCtx)
 		go pub.Run(cfg.BackgroundCtx, publicationInterval)
 	}

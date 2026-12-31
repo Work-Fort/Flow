@@ -65,15 +65,16 @@ type pauseTeam struct {
 	read time.Time
 }
 
-// WithFleetPause makes the workers follow Hive's pauses. StartFleetPause starts that.
+// WithFleetPause makes the workers follow Hive's pauses, which PrepareFleetPause and
+// then RunFleetPause start.
 func (s *Service) WithFleetPause(src domain.FleetPauseSource) *Service {
 	s.pause.src, s.pause.wake = src, make(chan struct{}, 1)
 	return s
 }
 
-// StartFleetPause loads the pauses that Flow knew before it stopped and follows Hive's
-// in the background until ctx ends. It must run before anything starts workers.
-func (s *Service) StartFleetPause(ctx context.Context) {
+// PrepareFleetPause loads the pauses that Flow knew before it stopped, and lets nothing
+// start until RunFleetPause asked Hive. It must run before anything starts workers.
+func (s *Service) PrepareFleetPause(ctx context.Context) {
 	p := &s.pause
 	if p.src == nil {
 		return
@@ -82,8 +83,15 @@ func (s *Service) StartFleetPause(ctx context.Context) {
 	p.mu.Lock()
 	p.reading = make(chan struct{})
 	p.mu.Unlock()
-	go s.watchFleetPause(ctx)
+}
+
+// RunFleetPause follows Hive's pauses until ctx ends.
+func (s *Service) RunFleetPause(ctx context.Context) {
+	if s.pause.src == nil {
+		return
+	}
 	go s.runPauseHolds(ctx)
+	s.watchFleetPause(ctx)
 }
 
 func (s *Service) loadFleetPause(ctx context.Context) {
