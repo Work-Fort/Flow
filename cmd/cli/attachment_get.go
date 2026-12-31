@@ -19,7 +19,7 @@ func newItemsAttachmentCmd(opts *cliOptions) *cobra.Command {
 		Use:   "attachment",
 		Short: "Work with one attachment of a work item",
 	}
-	cmd.AddCommand(newItemsAttachmentGetCmd(opts))
+	cmd.AddCommand(newItemsAttachmentGetCmd(opts), newItemsAttachmentDeleteCmd(opts))
 	return cmd
 }
 
@@ -69,6 +69,30 @@ directory, and an existing file is not replaced.`,
 	}
 	cmd.Flags().StringVarP(&output, "output", "o", "", "File or existing directory to write to, or - for standard output (default: the attachment's filename in the current directory)")
 	return cmd
+}
+
+func newItemsAttachmentDeleteCmd(opts *cliOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "delete <item-id> <att-id>",
+		Short: "Delete an attachment of a work item and its file for good (work_item:transition)",
+		Long: "Delete an attachment of a work item and its file for good.\n\n" +
+			"Flow refuses to delete a file that a gate of the item names.",
+		Args: cobra.ExactArgs(2),
+		RunE: func(c *cobra.Command, args []string) error {
+			client, err := opts.apiClient(c)
+			if err != nil {
+				return err
+			}
+			if err := client.DeleteAttachment(c.Context(), args[0], args[1]); err != nil {
+				return err
+			}
+			if opts.JSON {
+				return writeJSONValue(c.OutOrStdout(), map[string]any{"id": args[1], "work_item_id": args[0], "deleted": true})
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "Deleted %s of %s\n", args[1], args[0])
+			return err
+		},
+	}
 }
 
 // attachmentPath returns where to save a, and whether a file there may be

@@ -33,6 +33,7 @@ func Commands() []*cobra.Command {
 		newRejectCmd(),
 		newAccessCmd(),
 		newProjectsCmd(),
+		newBotsCmd(),
 		newProvidersCmd(),
 		newSchedulesCmd(),
 		newNetworkCmd(),

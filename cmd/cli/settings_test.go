@@ -69,7 +69,8 @@ func TestCLI_SettingsNexusOrigins(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		requests = append(requests, strings.TrimSpace(r.Method+" "+r.URL.Path+" "+string(body)))
 		_, _ = io.WriteString(w, `{"revision":"4","origins":[{"url":"https://a.example","credential":"NEXUS_CREDENTIAL_JOBS_KEY","purpose":"NEXUS_PURPOSE_JOBS"}],`+
-			`"blocked":[{"url":"https://b.example","purpose":"NEXUS_PURPOSE_WORKERS","missing_approvals":["NEXUS_CREDENTIAL_WORKER_KEY"],"blocked_references":2}]}`)
+			`"blocked":[{"url":"https://b.example","purpose":"NEXUS_PURPOSE_WORKERS","missing_approvals":["NEXUS_CREDENTIAL_WORKER_KEY"],"blocked_references":2}],`+
+			`"credentials_in_use":[{"purpose":"NEXUS_PURPOSE_JOBS","credentials":["NEXUS_CREDENTIAL_JOBS_KEY"]}],"updated_at":"2026-12-30T08:00:00Z","updated_by":"kim"}`)
 	}))
 	defer srv.Close()
 	tok := filepath.Join(t.TempDir(), "tok")
@@ -83,6 +84,10 @@ func TestCLI_SettingsNexusOrigins(t *testing.T) {
 		want []string
 	}{
 		{[]string{"get"}, []string{get}},
+		{[]string{"list"}, []string{get}},
+		{[]string{"revoke", "https://c.example", "--purpose", "replays", "--credential", "none", "--expected-revision", "4"},
+			[]string{`PATCH /v1/settings/nexus-origins {"expected_revision":"4","remove":[{"url":"https://c.example","credential":"NEXUS_CREDENTIAL_NONE","purpose":"NEXUS_PURPOSE_WEBHOOK_REPLAY"}]}`}},
+		{[]string{"approve", "--purpose", "workers", "--credential", "worker-key"}, nil},
 		{[]string{"approve", "https://c.example", "--purpose", "workers", "--credential", "worker-key"}, []string{get, `PATCH /v1/settings/nexus-origins {"expected_revision":"4","add":` + one + `}`}},
 		{[]string{"revoke", "https://c.example", "--purpose", "workers", "--credential", "worker-key", "--expected-revision", "2"}, []string{`PATCH /v1/settings/nexus-origins {"expected_revision":"2","remove":` + one + `}`}},
 		{[]string{"approve", "https://c.example", "--purpose", "workers"}, nil},
@@ -93,8 +98,13 @@ func TestCLI_SettingsNexusOrigins(t *testing.T) {
 		if (err != nil) != (c.want == nil) || !slices.Equal(requests, c.want) {
 			t.Errorf("%v: requests %q, want %q (err %v)", c.args, requests, c.want, err)
 		}
-		if c.want != nil && (!strings.Contains(out, "approved") || !strings.Contains(out, "blocked, not approved (2 references)")) {
-			t.Errorf("%v: output %q", c.args, out)
+		if c.want == nil {
+			continue
+		}
+		for _, want := range []string{"approved", "blocked, not approved (2 references)", "Flow sends for jobs: jobs-key", "Revision 4, changed 2026-12-30T08:00:00Z by kim"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%v: output %q lacks %q", c.args, out, want)
+			}
 		}
 	}
 }
