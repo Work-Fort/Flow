@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createSignal, flush, For, onSettled, Show } from 'solid-js';
+import { createMemo, createSignal, flush, For, onSettled, Show } from 'solid-js';
 import { flowAPI } from '../client';
 import {
   formatFlowRoute,
@@ -12,6 +12,7 @@ import {
   type Screen,
 } from '../lib/deeplink';
 import { createResource } from '../lib/resource';
+import { createSectionAccess } from '../stores/access';
 import { badgeCount, searchAPI, type SearchEntry } from '../stores/search';
 import type { Project } from '../stores/projects';
 import type { WorkItem } from '../stores/work-items';
@@ -33,20 +34,35 @@ interface NavEntry {
   screen: Screen;
   label: string;
   path: string;
+  /** Outline icon: paths on a 24 by 24 grid. */
+  icon: string;
+  /** Shown only to callers who may open it. */
+  gated?: 'projects' | 'agents' | 'audit';
 }
 
-/** The tabs; every other screen is under "More", which keeps the bar on one line. */
+/** The sections, in the order of the sidebar. */
 const NAV: NavEntry[] = [
-  { screen: 'work-items', label: 'Issues', path: 'work-items' },
-  { screen: 'boards', label: 'Boards', path: 'boards' },
-  { screen: 'milestones', label: 'Milestones', path: 'milestones' },
+  { screen: 'work-items', label: 'Issues', path: 'work-items', icon: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M12 11a1 1 0 1 0 0 2a1 1 0 0 0 0-2' },
+  { screen: 'boards', label: 'Boards', path: 'boards', icon: 'M3 4h5v16H3zM10 4h5v9h-5zM17 4h4v12h-4z' },
+  { screen: 'milestones', label: 'Milestones', path: 'milestones', icon: 'M5 21V4h14l-3 5l3 5H5' },
+  { screen: 'projects', label: 'Projects', path: 'projects', gated: 'projects', icon: 'M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z' },
+  { screen: 'agents', label: 'Agents', path: 'agents', gated: 'agents', icon: 'M12 4v4M7 8h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2M2 13v2M22 13v2M9 13v1M15 13v1' },
+  { screen: 'audit', label: 'Audit', path: 'audit', gated: 'audit', icon: 'M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1M14 3v5h5M9 13h6M9 17h6' },
+  { screen: 'settings', label: 'Settings', path: 'settings', icon: 'M3 7h10M17 7h4M15 5a2 2 0 1 0 0 4a2 2 0 0 0 0-4M3 17h4M11 17h10M9 15a2 2 0 1 0 0 4a2 2 0 0 0 0-4' },
 ];
-const NAV_MORE: NavEntry[] = [
-  { screen: 'projects', label: 'Projects', path: 'projects' },
-  { screen: 'agents', label: 'Agents', path: 'agents' },
-  { screen: 'audit', label: 'Audit', path: 'audit' },
-  { screen: 'settings', label: 'Settings', path: 'settings' },
-];
+const FLOW_ICON = 'M4 3h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1M16 15h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1M6 9v7a2 2 0 0 0 2 2h7';
+
+/** Beside the sidebar the page keeps 32px at its sides, so four lanes of a
+ *  board fit on a 1440px screen; narrow screens keep the theme's gutter. */
+const GUTTER = 'clamp(1rem, calc(4vw * var(--void-rhythm)), 2rem)';
+
+function Icon(props: { path: string }) {
+  return (
+    <svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style={{ flex: 'none' }}>
+      <path d={props.path} />
+    </svg>
+  );
+}
 
 export function AppShell(props: { connected: boolean; route?: string; fort?: string }) {
   const [screen, setScreen] = createSignal<Screen>('inbox');
@@ -75,10 +91,10 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     setSelectedWorkItem(item ?? null);
   }
 
-  function openFromBoard(id: string, inst: Instance, item?: WorkItem) {
+  function openFromBoard(item: WorkItem, inst: Instance) {
     setDetailFrom('work-items');
     setSelectedInstanceId(inst.id);
-    openWorkItem(id, item);
+    openWorkItem(item.id, item);
     syncUrl('push');
   }
   // The project wizard, and the setup it shows once one runs.
@@ -315,6 +331,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     syncUrl('push');
   }
 
+  const access = createSectionAccess(() => selectedProject()?.id);
+  const sections = createMemo(() => NAV.filter((n) => !n.gated || access[n.gated]()));
   const navLink = (n: NavEntry) => (
     <a
       href={`${base()}/${n.path}`}
@@ -326,180 +344,170 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
         navigate(n.screen);
       }}
     >
+      <Icon path={n.icon} />
       {n.label}
       <Show when={n.screen === 'work-items' && badgeCount(summary()) > 0}>
         {' '}
-        <void-badge size="sm" color="notice" data-count="nav">{badgeCount(summary())}</void-badge>
+        <void-badge size="sm" color="error" data-count="nav" style={{ 'margin-inline-start': 'auto' }}>{badgeCount(summary())}</void-badge>
       </Show>
     </a>
   );
 
   return (
-    <>
-      <void-nav-bar aria-label="Flow navigation">
-        <void-nav-links style={{ flex: '0 1 auto', 'min-inline-size': '0' }}>
-          <For each={NAV}>{navLink}</For>
+    <void-shell nav="side">
+      <void-sidebar aria-label="Flow navigation">
+        <void-brand>
+          <Icon path={FLOW_ICON} />
+          Flow
+        </void-brand>
+        <void-nav-links>
+          <For each={sections()}>{navLink}</For>
         </void-nav-links>
-        <void-nav-menu aria-label="More" style={{ order: '2', flex: 'none' }}>
-          <void-nav-menu-item current={NAV_MORE.some((n) => n.screen === navScreen()) || undefined}>
-            <void-nav-menu-trigger>
-              <button type="button" data-nav-more="">
-                More
-                <svg viewBox="0 0 12 12" width="0.75em" height="0.75em" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" data-caret="">
-                  <path d="M2 4l4 4 4-4" />
-                </svg>
-              </button>
-            </void-nav-menu-trigger>
-            <void-nav-menu-content>
-              <void-stack gap="tight">
-                <For each={NAV_MORE}>{navLink}</For>
-              </void-stack>
-            </void-nav-menu-content>
-          </void-nav-menu-item>
-        </void-nav-menu>
-      </void-nav-bar>
+      </void-sidebar>
 
-      <void-page width="wide">
-        <Show when={!props.connected}>
-          <void-banner color="warning">
-            <void-banner-description>Flow service unreachable</void-banner-description>
-          </void-banner>
-        </Show>
+      {/* Not a <main>: the host page has one around every app. */}
+      <div data-page="" style={{ flex: '1 1 auto', 'min-inline-size': '0', 'align-self': 'stretch', '--void-gutter': GUTTER }}>
+        <void-page width="full">
+          <Show when={!props.connected}>
+            <void-banner color="warning">
+              <void-banner-description>Flow service unreachable</void-banner-description>
+            </void-banner>
+          </Show>
 
-        <Show when={screen() === 'projects' && wizard()}>
-          {(w) => (
-            <ProjectWizard
-              fort={props.fort}
-              runId={w().runId}
-              onRun={(runId) => { setWizard({ runId }); syncUrl('replace'); }}
-              onBack={() => { setWizard(null); setSelectedProject(null); syncUrl('push'); }}
+          <Show when={screen() === 'projects' && wizard()}>
+            {(w) => (
+              <ProjectWizard
+                fort={props.fort}
+                runId={w().runId}
+                onRun={(runId) => { setWizard({ runId }); syncUrl('replace'); }}
+                onBack={() => { setWizard(null); setSelectedProject(null); syncUrl('push'); }}
+                onOpenBoard={openBoard}
+              />
+            )}
+          </Show>
+
+          <Show when={screen() === 'projects' && !wizard()}>
+            <Show
+              when={selectedProject()}
+              fallback={
+                <>
+                  <void-page-head>
+                    <h1>Projects</h1>
+                    <void-actions>
+                      <void-button variant="filled" onClick={() => { setWizard({}); syncUrl('push'); }}>New project</void-button>
+                    </void-actions>
+                  </void-page-head>
+                  <ProjectList onSelect={(p) => { setSelectedProject(p); syncUrl('push'); }} />
+                </>
+              }
+            >
+              <ProjectDetail
+                project={selectedProject()!}
+                onBack={() => { setSelectedProject(null); syncUrl('push'); }}
+                backHref={`${base()}/projects`}
+                onUpdated={(p) => setSelectedProject(p)}
+                onDeleted={() => { setSelectedProject(null); syncUrl('replace'); }}
+              />
+            </Show>
+          </Show>
+
+          <Show when={queueShown()}>
+            <ActionQueue
+              mode={screen() === 'inbox' ? 'needs' : 'all'}
+              filters={queueFilters()}
+              drawerItemId={drawerItemId()}
+              summary={summary()}
+              onNavigate={navigateQueue}
+              onSummaryChanged={() => void refetchSummary()}
+              itemHref={(id, projectId) => formatFlowRoute(base(), { screen: 'work-items', workItemId: id, projectId })}
+              onOpenDetail={openDetailFromQueue}
+              onOpenBoard={openBoardFromQueue}
+            />
+          </Show>
+
+          <Show when={screen() === 'boards'}>
+            <BoardsView
+              query={boardQuery()}
+              onQueryChange={(q) => { setBoardQuery(q); syncUrl('replace'); }}
+              boardHref={boardHref}
               onOpenBoard={openBoard}
             />
-          )}
-        </Show>
-
-        <Show when={screen() === 'projects' && !wizard()}>
-          <Show
-            when={selectedProject()}
-            fallback={
-              <>
-                <void-page-head>
-                  <h1>Projects</h1>
-                  <void-actions>
-                    <void-button variant="filled" onClick={() => { setWizard({}); syncUrl('push'); }}>New project</void-button>
-                  </void-actions>
-                </void-page-head>
-                <ProjectList onSelect={(p) => { setSelectedProject(p); syncUrl('push'); }} />
-              </>
-            }
-          >
-            <ProjectDetail
-              project={selectedProject()!}
-              onBack={() => { setSelectedProject(null); syncUrl('push'); }}
-              backHref={`${base()}/projects`}
-              onUpdated={(p) => setSelectedProject(p)}
-              onDeleted={() => { setSelectedProject(null); syncUrl('replace'); }}
-            />
           </Show>
-        </Show>
 
-        <Show when={queueShown()}>
-          <ActionQueue
-            mode={screen() === 'inbox' ? 'needs' : 'all'}
-            filters={queueFilters()}
-            drawerItemId={drawerItemId()}
-            summary={summary()}
-            onNavigate={navigateQueue}
-            onSummaryChanged={() => void refetchSummary()}
-            itemHref={(id, projectId) => formatFlowRoute(base(), { screen: 'work-items', workItemId: id, projectId })}
-            onOpenDetail={openDetailFromQueue}
-            onOpenBoard={openBoardFromQueue}
-          />
-        </Show>
-
-        <Show when={screen() === 'boards'}>
-          <BoardsView
-            query={boardQuery()}
-            onQueryChange={(q) => { setBoardQuery(q); syncUrl('replace'); }}
-            boardHref={boardHref}
-            onOpenBoard={openBoard}
-          />
-        </Show>
-
-        <Show when={screen() === 'work-items' && (board() || selectedWorkItemId())}>
-          <Show
-            when={selectedWorkItemId()}
-            keyed
-            fallback={
-              <Workspace
-                projectId={selectedProject()?.id ?? null}
-                projectName={selectedProject()?.name}
-                instanceId={selectedInstanceId()}
-                onInstanceChange={(id) => { setSelectedInstanceId(id); syncUrl('replace'); }}
-                itemHref={itemHref}
-                onOpenItem={(wi: WorkItem, inst: Instance) => openFromBoard(wi.id, inst, wi)}
-                onOpenItemId={openFromBoard}
-              />
-            }
-          >
-            {(id) => (
-              <WorkItemDetail
-                itemId={id}
-                initial={selectedWorkItem()}
-                onBack={backFromDetail}
-                backHref={detailBackHref()}
-                backLabel={detailBackLabel()}
-                boardHref={boardHref}
-                onOpenBoard={openBoard}
-                itemHref={(id) => itemHref({ id })}
-                onOpenItem={(id) => { openWorkItem(id); syncUrl('push'); }}
-                onChanged={(wi) => { setSelectedWorkItem(wi); void refetchSummary(); }}
-              />
-            )}
+          <Show when={screen() === 'work-items' && (board() || selectedWorkItemId())}>
+            <Show
+              when={selectedWorkItemId()}
+              keyed
+              fallback={
+                <Workspace
+                  projectId={selectedProject()?.id ?? null}
+                  projectName={selectedProject()?.name}
+                  instanceId={selectedInstanceId()}
+                  onInstanceChange={(id) => { setSelectedInstanceId(id); syncUrl('replace'); }}
+                  itemHref={itemHref}
+                  onOpenItem={openFromBoard}
+                />
+              }
+            >
+              {(id) => (
+                <WorkItemDetail
+                  itemId={id}
+                  initial={selectedWorkItem()}
+                  onBack={backFromDetail}
+                  backHref={detailBackHref()}
+                  backLabel={detailBackLabel()}
+                  boardHref={boardHref}
+                  onOpenBoard={openBoard}
+                  itemHref={(id) => itemHref({ id })}
+                  onOpenItem={(id) => { openWorkItem(id); syncUrl('push'); }}
+                  onChanged={(wi) => { setSelectedWorkItem(wi); void refetchSummary(); }}
+                />
+              )}
+            </Show>
           </Show>
-        </Show>
 
-        <Show when={screen() === 'milestones'}>
-          <Show when={milestoneTarget()} keyed>
-            {(t) => (
-              <MilestonesView
-                scope={t.scope ?? projectScope()}
-                milestoneId={t.id}
-                itemHref={itemHref}
-                onScopeChange={(scope) => {
-                  setMilestoneView({ scope, id: null });
-                  syncUrl('replace');
-                }}
-                milestoneHref={(m) => `${base()}/milestones/${encodeURIComponent(m.id)}`}
-                onMilestoneOpen={(m) => {
-                  setMilestoneView({ scope: { scope_type: m.scope_type, scope_id: m.scope_id }, id: m.id });
-                  syncUrl('push');
-                }}
-                onOpenItem={(wi: WorkItem) => {
-                  setSelectedInstanceId(wi.instance_id);
-                  setBoard(true);
-                  setDetailFrom('work-items');
-                  openWorkItem(wi.id, wi);
-                  setScreen('work-items');
-                  syncUrl('push');
-                }}
-              />
-            )}
+          <Show when={screen() === 'milestones'}>
+            <Show when={milestoneTarget()} keyed>
+              {(t) => (
+                <MilestonesView
+                  scope={t.scope ?? projectScope()}
+                  milestoneId={t.id}
+                  itemHref={itemHref}
+                  onScopeChange={(scope) => {
+                    setMilestoneView({ scope, id: null });
+                    syncUrl('replace');
+                  }}
+                  milestoneHref={(m) => `${base()}/milestones/${encodeURIComponent(m.id)}`}
+                  onMilestoneOpen={(m) => {
+                    setMilestoneView({ scope: { scope_type: m.scope_type, scope_id: m.scope_id }, id: m.id });
+                    syncUrl('push');
+                  }}
+                  onOpenItem={(wi: WorkItem) => {
+                    setSelectedInstanceId(wi.instance_id);
+                    setBoard(true);
+                    setDetailFrom('work-items');
+                    openWorkItem(wi.id, wi);
+                    setScreen('work-items');
+                    syncUrl('push');
+                  }}
+                />
+              )}
+            </Show>
           </Show>
-        </Show>
 
-        <Show when={screen() === 'agents'}>
-          <AgentPoolView />
-        </Show>
+          <Show when={screen() === 'agents'}>
+            <AgentPoolView />
+          </Show>
 
-        <Show when={screen() === 'audit'}>
-          <AuditLogView project={selectedProject()} />
-        </Show>
+          <Show when={screen() === 'audit'}>
+            <AuditLogView project={selectedProject()} />
+          </Show>
 
-        <Show when={screen() === 'settings'}>
-          <SettingsView onBadgeWindowSaved={() => void refetchSummary()} />
-        </Show>
-      </void-page>
-    </>
+          <Show when={screen() === 'settings'}>
+            <SettingsView onBadgeWindowSaved={() => void refetchSummary()} />
+          </Show>
+        </void-page>
+      </div>
+    </void-shell>
   );
 }

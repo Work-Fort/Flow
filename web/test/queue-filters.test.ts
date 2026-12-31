@@ -9,7 +9,6 @@ import {
   filterChips,
   pageOffset,
   setFacet,
-  toneColor,
 } from '../src/lib/queue-filters';
 
 const principals = [
@@ -150,11 +149,5 @@ describe('badges', () => {
     expect(actionBadge('approval')).toEqual({ label: 'Awaiting Approval', color: 'notice' });
     expect(actionBadge('both')?.label).toContain('Awaiting Approval');
     expect(actionBadge('')).toBeNull();
-  });
-
-  it('maps step tones', () => {
-    expect(toneColor('danger')).toBe('error');
-    expect(toneColor('success')).toBe('success');
-    expect(toneColor(undefined)).toBe('default');
   });
 });

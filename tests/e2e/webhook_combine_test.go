@@ -113,3 +113,32 @@ func TestCombineWebhook_MergeDispatchesToProjectChannel(t *testing.T) {
 		t.Errorf("no message posted to #flow channel; messages = %+v", msgs)
 	}
 }
+
+func TestCombineWebhook_PushDispatchesAuthor(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+
+	tok := env.Daemon.SignJWT("svc-cw3", "flow-cw3", "Flow CW3", "service")
+	c := harness.NewClient(env.Daemon.BaseURL(), tok)
+	if status, _, err := c.PostJSON("/v1/projects",
+		map[string]any{"name": "flow", "channel_name": "#flow"}, nil); err != nil || status != 201 {
+		t.Fatalf("create project: status=%d err=%v", status, err)
+	}
+
+	for _, sender := range []string{"agent-1", ""} {
+		if status, body := postCombineE2E(t, env, tok, "push", map[string]any{
+			"repository": map[string]any{"name": "flow"},
+			"sender":     map[string]any{"username": sender},
+			"ref":        "refs/heads/main",
+			"before":     "abc",
+			"after":      "def",
+		}); status != http.StatusNoContent {
+			t.Fatalf("push status = %d, want 204; body=%s", status, body)
+		}
+	}
+
+	msgs := filterMessages(env.Sharkfin.Messages(), "#flow")
+	if len(msgs) != 2 || msgs[0].Body != "Commit on main: def by agent-1" || msgs[1].Body != "Commit on main: def" {
+		t.Fatalf("messages = %+v", msgs)
+	}
+}

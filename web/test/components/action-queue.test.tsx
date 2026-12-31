@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { formatDateTime, formatShortDate } from '../../src/lib/datetime';
 import { render } from '@solidjs/web';
 import { createSignal, flush } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +7,7 @@ import { ActionQueue, type QueueNavigation } from '../../src/components/action-q
 import type { QueueFilters } from '../../src/lib/deeplink';
 import type { QueueMode } from '../../src/lib/queue-filters';
 import { resetPrincipalsCache } from '../../src/stores/principals';
-import { click, crowdedRows, input, mockFetch, tick, type Call } from '../helpers';
+import { click, crowdedRows, input, mockFetch, stubClipboard, tick, type Call } from '../helpers';
 
 const HA = 'tpl_builtin_human_action';
 
@@ -206,6 +207,29 @@ afterEach(() => {
 });
 
 describe('ActionQueue', () => {
+  it('shows only the day an item is due, and the time on hover or focus', async () => {
+    routes();
+    mount({ mode: 'all' });
+    await tick();
+    const cell = q('td[data-due]')!;
+    const day = cell.querySelector('void-tooltip-trigger > time')!;
+    expect(day.textContent).toBe(formatShortDate('2026-12-24T09:00:00Z'));
+    expect(day.textContent).not.toContain(':');
+    expect(day.getAttribute('tabindex')).toBe('0');
+    expect(cell.querySelector('void-tooltip-content')!.textContent).toBe(formatDateTime('2026-12-24T09:00:00Z'));
+  });
+
+  it('leaves the due cell empty without a date, and says so to screen readers', async () => {
+    routes({ items: [entry({ due_at: undefined })] });
+    mount({ mode: 'all' });
+    await tick();
+    const cell = q('td[data-due]')!;
+    expect(cell.textContent!.trim()).toBe('No due date');
+    expect(cell.querySelector('span')!.getAttribute('style')).toContain('clip-path');
+    expect(cell.querySelector('time, void-tooltip')).toBeNull();
+    expect(el.textContent).not.toContain('\u2014');
+  });
+
   it('lists the caller\'s items with resolved names, badges and counts', async () => {
     const calls = routes();
     mount();
@@ -217,13 +241,40 @@ describe('ActionQueue', () => {
     const table = q('void-table')!;
     for (const a of ['compact', 'hoverable', 'sticky-header', 'manual']) expect(table.hasAttribute(a)).toBe(true);
     const row = q('tr[data-item="wi_1"]')!;
-    expect(row.querySelector('[data-id-pill]')!.textContent).toBe('wi_1');
+    expect(row.querySelector('[data-id-pill] [data-item-id]')!.textContent).toBe('wi_1');
     expect(row.querySelector('[data-assignee]')!.textContent).toBe('Kaz Walker');
     expect(row.querySelector('[data-action-kind="assigned"]')!.textContent).toBe('Assigned');
     expect(row.textContent).toContain('Ops');
     expect(row.textContent).toContain('ops-tasks');
     expect(row.querySelector('a[data-action="open-item"]')!.getAttribute('href')).toBe('/flow/work-items/wi_1?project_id=prj_ops');
-    expect(q('[data-total]')!.textContent).toBe('1–1 of 1');
+    expect(q('[data-total]')!.textContent).toBe('1 to 1 of 1');
+  });
+
+  it('copies the ID of a row in one click, without opening the row', async () => {
+    const copied = stubClipboard();
+    routes({ items: [entry({ id: 'wi_3a91c0de' })] });
+    mount();
+    await tick();
+    const before = navs.length;
+    const pill = q('tr[data-item="wi_3a91c0de"] [data-id-pill]')!;
+    const button = pill.querySelector('button[data-action="copy-id"]')!;
+    const result = pill.querySelector('[role="status"]')!;
+    expect(button.getAttribute('aria-label')).toBe('Copy ID wi_3a91c0de');
+    expect(button.getAttribute('title')).toBe('Copy ID');
+    expect(result.textContent).toBe('');
+    // The ID and the icon are one button.
+    click(button.querySelector('[data-item-id]'));
+    await tick();
+    expect(copied).toEqual(['wi_3a91c0de']);
+    click(button.querySelector('svg'));
+    await tick();
+    expect(copied).toEqual(['wi_3a91c0de', 'wi_3a91c0de']);
+    expect(result.textContent).toBe('Copied');
+    // Tapping the result opens nothing either.
+    click(result);
+    await tick();
+    expect(navs).toHaveLength(before);
+    expect(q('void-drawer[data-drawer="action"]')!.hasAttribute('open')).toBe(false);
   });
 
   it('shows the approval badge and an empty state', async () => {
@@ -238,6 +289,59 @@ describe('ActionQueue', () => {
     mount();
     await tick();
     expect(q('[data-empty]')!.textContent).toContain('Nothing needs your action');
+  });
+
+  it('shows the step as a dot and a word, so only action and priority are badges', async () => {
+    routes({
+      items: [
+        entry({ action_kind: 'approval', step_type: 'gate', status: 'Review', tone: 'warning' }),
+        entry({ id: 'wi_2', status: 'Failed', tone: 'danger', action_kind: '' }),
+        entry({ id: 'wi_3', status: '', tone: '', action_kind: '' }),
+      ],
+    });
+    mount({ mode: 'all' });
+    await tick();
+    const state = (id: string) => q(`tr[data-item="${id}"] void-state`)!;
+    expect(['wi_1', 'wi_2', 'wi_3'].map((id) => [state(id).textContent, state(id).getAttribute('color')])).toEqual([
+      ['Review', 'warning'],
+      ['Failed', 'error'],
+      ['stp_ha_open', 'default'],
+    ]);
+    const badges = (id: string) => Array.from(el.querySelectorAll(`tr[data-item="${id}"] void-badge`)).map((b) => b.textContent);
+    expect(badges('wi_1')).toEqual(['Awaiting Approval', 'high']);
+    expect(badges('wi_2')).toEqual(['high']);
+  });
+
+  it('colours only high and critical priorities', async () => {
+    routes({ items: ['low', 'normal', 'high', 'critical'].map((priority) => entry({ id: `wi_${priority}`, priority })) });
+    mount({ mode: 'all' });
+    await tick();
+    const shown = ['low', 'normal', 'high', 'critical'].map((p) => {
+      const l = q(`tr[data-item="wi_${p}"] [data-priority]`)!;
+      return [l.textContent, l.tagName, l.getAttribute('color')];
+    });
+    expect(shown).toEqual([
+      ['low', 'SPAN', null],
+      ['normal', 'SPAN', null],
+      ['high', 'VOID-BADGE', 'warning'],
+      ['critical', 'VOID-BADGE', 'error'],
+    ]);
+  });
+
+  it('shows titles bold, as row text without an underline', async () => {
+    routes();
+    mount({ mode: 'all' });
+    await tick();
+    expect(q('td > void-row-text > strong > a[data-action="open-item"]')!.textContent).toBe('Rotate the key');
+  });
+
+  it('keeps 24px around the toolbar', async () => {
+    routes();
+    mount({ mode: 'all' });
+    await tick();
+    const stack = q('void-toolbar')!.parentElement!;
+    expect([stack.tagName, stack.getAttribute('gap')]).toEqual(['VOID-STACK', 'stack']);
+    expect(stack.contains(q('void-table'))).toBe(true);
   });
 
   it('shows the tags of each item in both modes', async () => {
@@ -459,7 +563,8 @@ describe('action drawer', () => {
     mount({ drawer: 'wi_1' });
     await tick();
     expect(inDrawer('void-drawer-title')!.textContent).toBe('Rotate the key');
-    expect(inDrawer('void-drawer-description')!.textContent).toBe('wi_1 · Ops · ops-tasks');
+    expect(inDrawer('void-drawer-description [data-item-id]')!.textContent).toBe('wi_1');
+    expect(inDrawer('void-drawer-description')!.textContent).toContain(' · Ops · ops-tasks');
     expect(inDrawer('[data-testid="drawer-step"]')!.textContent).toBe('Open');
     expect(inDrawer('[data-field="requester"]')!.textContent).toBe('Flow Dev');
     expect(inDrawer('[data-field="instructions"]')!.textContent).toBe('Use the vault CLI.');

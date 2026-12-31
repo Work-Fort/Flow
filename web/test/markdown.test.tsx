@@ -6,7 +6,9 @@ import { Markdown } from '../src/components/markdown';
 import { parseMarkdown, safeLink } from '../src/lib/markdown';
 
 function html(text: string): string {
-  return el(text).innerHTML.replace(/<!---->/g, ''); // Solid's markers
+  return el(text)
+    .innerHTML.replace(/<!---->/g, '') // Solid's markers
+    .replaceAll(' style="max-inline-size: var(--void-measure);"', ''); // has its own test
 }
 
 function el(text: string): Element {
@@ -45,6 +47,16 @@ describe('Markdown formatting', () => {
     expect(list.querySelector('input')).toBeNull();
     expect(Array.from(list.querySelectorAll('[role="img"]')).map((m) => m.getAttribute('aria-label'))).toEqual(['Done', 'Not done']);
     expect(Array.from(el('- [x] done\n- plain').querySelectorAll('li')).map((li) => li.style.listStyle.includes('none'))).toEqual([true, false]);
+  });
+
+  it('keeps running text to a readable line, and gives tables and code the whole width', () => {
+    const md = el('text\n\n- a\n\n1. b\n\n- [ ] c\n\n> q\n\n```\ncode\n```\n\n| a |\n|---|\n| 1 |');
+    const width = (sel: string) => Array.from(md.querySelectorAll<HTMLElement>(sel)).map((e) => e.style.maxInlineSize || e.style.getPropertyValue('max-inline-size'));
+    for (const sel of [':scope > p', ':scope > ul', ':scope > ol', ':scope > blockquote']) {
+      expect(width(sel).length).toBeGreaterThan(0);
+      expect(new Set(width(sel))).toEqual(new Set(['var(--void-measure)']));
+    }
+    expect(width(':scope > pre, :scope > void-table, blockquote > p')).toEqual(['', '', '']);
   });
 
   it('renders tables with alignment and escaped pipes', () => {

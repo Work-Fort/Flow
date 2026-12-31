@@ -100,7 +100,7 @@ export function MilestoneEditDialog(props: EditProps) {
 
   return (
     <void-dialog open={props.open || undefined} size="md" aria-label={editing() ? 'Edit milestone' : 'New milestone'} ref={listen('void-close', close)}>
-      <void-dialog-title>{editing() ? 'Edit milestone' : 'New milestone'} — {props.scopeLabel}</void-dialog-title>
+      <void-dialog-title>{editing() ? 'Edit milestone' : 'New milestone'}: {props.scopeLabel}</void-dialog-title>
       <void-dialog-body>
         <Show when={props.open}>
           <form onSubmit={submit}>
@@ -236,7 +236,7 @@ export function MilestoneCompleteDialog(props: CompleteProps) {
               <void-field label="Carry open items to">
                 <void-select>
                   <select name="carry_over_milestone_id" value={carry()} onChange={(e: Event) => setCarry((e.target as HTMLSelectElement).value)}>
-                    <option value="">Automatic — next active, else first planned, else unassigned</option>
+                    <option value="">Automatic: next active, else first planned, else unassigned</option>
                     <For each={props.others}>
                       {(m) => <option value={m.id}>{milestoneLabel(m)}{m.status === 'planned' ? ' (planned)' : ''}</option>}
                     </For>

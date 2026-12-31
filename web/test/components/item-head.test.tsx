@@ -5,7 +5,7 @@ import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WorkItemDetail } from '../../src/components/work-item-detail';
 import { primaryTransition } from '../../src/stores/templates';
-import { click, crowdedRows, input, instance, mockFetch, template, tick, workItem } from '../helpers';
+import { click, crowdedRows, input, instance, mockFetch, stubClipboard, template, tick, workItem } from '../helpers';
 
 const step = (id: string, type: string, position: number) => ({ id, template_id: 'tpl_1', key: id.slice(4), name: id.slice(4), type, position });
 const move = (id: string, name: string, from: string, to: string) => ({ id, template_id: 'tpl_1', key: id.slice(4), name, from_step_id: from, to_step_id: to });
@@ -88,6 +88,35 @@ describe('work item callout', () => {
     expect(id.textContent).toBe('wi_1');
     expect(id.style.textTransform).toBe('none');
     expect(id.style.fontFamily).toBe('var(--void-font-mono)');
+  });
+
+  it('copies the ID in one click and says so for a moment', async () => {
+    const copied = stubClipboard();
+    const { el } = await open();
+    const crumb = el.querySelector('void-breadcrumbs')!;
+    const button = crumb.querySelector('button[data-action="copy-id"]')!;
+    const result = crumb.querySelector<HTMLElement>('[role="status"]')!;
+    vi.useFakeTimers();
+    try {
+      click(button);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(copied).toEqual(['wi_1']);
+      expect(result.textContent).toBe('Copied');
+      // To the right of the ID, never over a title above or below it.
+      expect(result.style.insetInlineStart || result.style.getPropertyValue('inset-inline-start')).toBe('100%');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(result.textContent).toBe('');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not claim a copy the browser refused', async () => {
+    stubClipboard(() => Promise.reject(new Error('denied')));
+    const { el } = await open();
+    click(el.querySelector('void-breadcrumbs button[data-action="copy-id"]'));
+    await tick();
+    expect(el.querySelector('void-breadcrumbs [role="status"]')!.textContent).toBe('Could not copy');
   });
 
   it('names and opens the blockers; one the caller may not read keeps its ID', async () => {

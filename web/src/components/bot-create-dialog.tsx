@@ -51,7 +51,7 @@ export function BotCreateDialog(props: Props) {
             ></void-input>
           </void-field>
           <void-collapsible>
-            <void-collapsible-trigger>Advanced — bring your own key</void-collapsible-trigger>
+            <void-collapsible-trigger>Advanced: bring your own key</void-collapsible-trigger>
             <void-collapsible-content>
               <void-stack gap="inside">
                 <void-checkbox checked={byo()} ref={listen('void-change', (e: Event) => setByo(eventChecked(e)))}>

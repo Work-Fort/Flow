@@ -91,7 +91,7 @@ export function QuickCreateDialog(props: Props) {
 
   return (
     <void-dialog open={props.open || undefined} size="lg" aria-label="New work item" ref={listen('void-close', close)}>
-      <void-dialog-title>New item{props.instanceName ? ` — ${props.instanceName}` : ''}</void-dialog-title>
+      <void-dialog-title>New item{props.instanceName ? `: ${props.instanceName}` : ''}</void-dialog-title>
       <void-dialog-body>
         <Show when={props.open}>
           <form onSubmit={submit}>

@@ -7,14 +7,22 @@ import { click, tick, crowdedRows } from '../helpers';
 
 // AppShell owns routing; its screens are stubbed with buttons that fire the
 // callbacks it passes them.
-vi.mock('../../src/client', () => ({
-  flowAPI: {
+const api = vi.hoisted(() => ({ gets: [] as string[], deny: {} as Record<string, number>, needs: 0 }));
+vi.mock('../../src/client', () => {
+  class FlowAPIError extends Error {
+    constructor(public status: number, message: string) { super(message); }
+  }
+  return { FlowAPIError, flowAPI: {
     get: (url: string) => {
+      api.gets.push(url);
+      const status = api.deny[url.split('?')[0]!];
+      if (status) return Promise.reject(new FlowAPIError(status, 'no'));
+      if (url === '/v1/me/action-summary') return Promise.resolve({ assigned_count: api.needs, approval_count: 0, total_count: api.needs });
       const id = decodeURIComponent(url.split('/').pop()!);
       return Promise.resolve({ id, name: `Project ${id}` });
     },
-  },
-}));
+  } };
+});
 vi.mock('../../src/components/project-wizard', () => ({
   ProjectWizard: (p: { fort?: string; runId?: string; onRun: (id: string) => void; onBack: () => void; onOpenBoard: (id: string) => void }) => (
     <div data-view="wizard" data-fort={p.fort ?? ''} data-run={p.runId ?? ''}>
@@ -49,12 +57,10 @@ vi.mock('../../src/components/workspace', () => ({
     instanceId: string | null;
     onInstanceChange: (id: string) => void;
     onOpenItem: (wi: unknown, inst: unknown) => void;
-    onOpenItemId: (id: string, inst: unknown) => void;
   }) => (
     <div data-view="workspace" data-project={p.projectId ?? ''} data-instance={p.instanceId ?? ''}>
       <button data-action="instance" onClick={() => p.onInstanceChange('ins_2')} />
       <button data-action="open" onClick={() => p.onOpenItem({ id: 'wi_1', instance_id: 'ins_1' }, { id: 'ins_1' })} />
-      <button data-action="open-id" onClick={() => p.onOpenItemId('wi_far', { id: 'ins_1' })} />
     </div>
   ),
 }));
@@ -143,6 +149,9 @@ async function back() {
 }
 
 beforeEach(() => {
+  api.gets = [];
+  api.deny = {};
+  api.needs = 0;
   window.history.replaceState(null, '', '/');
 });
 
@@ -152,13 +161,69 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('AppShell route sync', () => {
-  it('marks More as a menu with an arrow, which the button name leaves out', async () => {
+describe('AppShell sidebar', () => {
+  const sections = (el: HTMLElement) => Array.from(el.querySelectorAll('void-sidebar void-nav-links > a')).map((a) => a.getAttribute('data-nav'));
+  const ALL = ['work-items', 'boards', 'milestones', 'projects', 'agents', 'audit', 'settings'];
+
+  it('lists the seven sections in order, each with an icon, and nothing under More', async () => {
+    api.needs = 3;
     const el = mount('/flow');
     await tick();
-    const more = el.querySelector('button[data-nav-more]')!;
-    expect(more.textContent!.trim()).toBe('More');
-    expect(more.querySelector('svg[data-caret]')!.getAttribute('aria-hidden')).toBe('true');
+    expect(el.querySelector('void-shell')!.getAttribute('nav')).toBe('side');
+    expect(el.querySelector('void-sidebar > void-brand')!.textContent!.trim()).toBe('Flow');
+    expect(el.querySelector('void-brand svg')!.getAttribute('aria-hidden')).toBe('true');
+    expect(sections(el)).toEqual(ALL);
+    const links = Array.from(el.querySelectorAll('void-nav-links > a'));
+    expect(links.map((a) => a.textContent!.trim())).toEqual(['Issues 3', 'Boards', 'Milestones', 'Projects', 'Agents', 'Audit', 'Settings']);
+    expect(links.every((a) => a.querySelector('svg[aria-hidden="true"]'))).toBe(true);
+    expect(el.querySelector('a[data-nav="work-items"] void-badge')!.getAttribute('color')).toBe('error');
+    expect(el.querySelector('void-nav-menu, void-nav-bar')).toBeNull();
+  });
+
+  it('marks only the current section', async () => {
+    const el = mount('/flow');
+    await tick();
+    for (const screen of ALL) {
+      nav(el, screen);
+      await tick();
+      expect(Array.from(el.querySelectorAll('[aria-current]')).map((a) => a.getAttribute('data-nav'))).toEqual([screen]);
+    }
+  });
+
+  it('leaves out the sections the caller may not open', async () => {
+    api.deny = { '/v1/projects': 403, '/v1/agents': 404, '/v1/audit': 403 };
+    const el = mount('/flow');
+    expect(sections(el)).toEqual(['work-items', 'boards', 'milestones', 'settings']);
+    await tick();
+    expect(sections(el)).toEqual(['work-items', 'boards', 'milestones', 'settings']);
+  });
+
+  it('keeps a section whose check failed for another reason', async () => {
+    api.deny = { '/v1/agents': 502 };
+    const el = mount('/flow');
+    await tick();
+    expect(sections(el)).toEqual(ALL);
+  });
+
+  it('asks for the audit log of the selected project', async () => {
+    const el = mount('/flow/projects', { route: '/flow/projects' });
+    await tick();
+    expect(api.gets).toContain('/v1/audit?limit=1');
+    act(el, 'select');
+    await tick();
+    expect(api.gets).toContain('/v1/audit?limit=1&project_id=prj_1');
+  });
+});
+
+describe('AppShell route sync', () => {
+  it('uses the whole width on every screen', async () => {
+    const el = mount('/flow');
+    await tick();
+    for (const screen of ['work-items', 'boards', 'milestones', 'projects', 'agents', 'audit']) {
+      nav(el, screen);
+      await tick();
+      expect(el.querySelector('void-page')!.getAttribute('width')).toBe('full');
+    }
   });
 
   it('restores the initial route from props.route without touching history', async () => {
@@ -264,15 +329,6 @@ describe('AppShell route sync', () => {
     expect(push).toHaveBeenCalledTimes(2);
   });
 
-  it('opens an item named in the board header, of any board, and returns to the board', async () => {
-    const el = mount('/flow/work-items?view=board&instance_id=ins_1', { route: '/flow/work-items?view=board&instance_id=ins_1' });
-    await tick();
-    act(el, 'open-id');
-    expect(url()).toBe('/flow/work-items/wi_far');
-    act(el, 'back');
-    expect(url()).toBe('/flow/work-items?view=board&instance_id=ins_1');
-  });
-
   it('pushes the URL of a linked milestone without remounting the view', async () => {
     const el = mount('/forts/main/flow/milestones/ms_1', { route: '/flow/milestones/ms_1', fort: 'main' });
     await tick();
@@ -370,10 +426,7 @@ describe('AppShell action queue routing', () => {
     expect(view(el).getAttribute('data-view')).toBe('queue');
     expect(view(el).getAttribute('data-mode')).toBe('needs');
     expect(el.querySelector('a[data-nav="work-items"]')!.getAttribute('aria-current')).toBe('page');
-    const names = (sel: string) => Array.from(el.querySelectorAll(`${sel} a[data-nav]`)).map((a) => a.getAttribute('data-nav'));
-    expect(names('void-nav-links')).toEqual(['work-items', 'boards', 'milestones']);
-    expect(names('void-nav-menu-content')).toEqual(['projects', 'agents', 'audit', 'settings']);
-    expect(crowdedRows(el.querySelector('void-nav-bar')!.parentElement!)).toEqual([]);
+    expect(crowdedRows(el)).toEqual([]);
     expect(push).not.toHaveBeenCalled();
   });
 

@@ -17,7 +17,7 @@ export function AgentPoolView() {
   const { agents } = createAgentsStore(filter);
 
   function leaseCountdown(expiresAt: string | null | undefined): string {
-    if (!expiresAt) return '—';
+    if (!expiresAt) return 'no lease';
     const diff = new Date(expiresAt).getTime() - Date.now();
     if (diff <= 0) return 'expired';
     const s = Math.floor(diff / 1000);
@@ -26,7 +26,7 @@ export function AgentPoolView() {
   }
 
   return (
-    <>
+    <void-stack gap="stack">
       <void-page-head>
         <h1>Agent Pool</h1>
       </void-page-head>
@@ -94,15 +94,13 @@ export function AgentPoolView() {
                       <span data-void-type="caption">{agent.model}</span>
                     </Show>
                   </void-row-text>
-                  <void-badge color={agent.assigned ? 'info' : 'default'} variant="outline">
-                    {agent.assigned ? 'Claimed' : 'Idle'}
-                  </void-badge>
+                  <void-state color={agent.assigned ? 'success' : 'default'}>{agent.assigned ? 'Claimed' : 'Idle'}</void-state>
                 </void-row>
               )}
             </For>
           </void-rows>
         </Show>
       </Show>
-    </>
+    </void-stack>
   );
 }

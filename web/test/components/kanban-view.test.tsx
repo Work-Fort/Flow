@@ -6,7 +6,8 @@ import { KanbanView } from '../../src/components/views/kanban-view';
 import type { WorkspaceViewProps } from '../../src/lib/view-registry';
 import { orderedSteps, type Template } from '../../src/stores/templates';
 import type { WorkItem } from '../../src/stores/work-items';
-import { click, planningTemplate, workItem } from '../helpers';
+import type { Milestone } from '../../src/stores/milestones';
+import { click, planningMilestones, planningTemplate, workItem } from '../helpers';
 
 let dispose: (() => void) | undefined;
 afterEach(() => dispose?.());
@@ -43,15 +44,34 @@ describe('KanbanView', () => {
     expect(b.getAttribute('aria-label')).toBe('Cluster Migration');
     expect((b as HTMLElement).style.getPropertyValue('--void-board-height')).not.toBe('');
     expect(b.hasAttribute('tabindex')).toBe(false);
-    const columns = Array.from(b.children);
-    expect(columns.map((c) => c.tagName)).toEqual(Array(4).fill('VOID-BOARD-COLUMN'));
+    const columns = Array.from(b.querySelectorAll('void-board-column'));
+    expect(columns).toHaveLength(4);
     expect(columns.every((c) => c.firstElementChild!.tagName === 'VOID-BOARD-COLUMN-HEAD')).toBe(true);
     expect(columns.map((c) => c.querySelector('h2')!.textContent)).toEqual(['To Do', 'In Progress', 'Review', 'Done']);
     expect(columns.map((c) => c.querySelector('[data-lane-count]')!.textContent)).toEqual(['0', '1', '0', '0']);
-    expect(lane('stp_todo').style.flexBasis).toBe('auto');
-    expect(lane('stp_doing').style.flexBasis).toBe('');
+    // An empty lane is as wide as the others.
+    expect(lane('stp_todo').style.flexBasis).toBe('');
     click(el.querySelector('[data-item="wi_1"] button'));
     expect(opened).toEqual(['wi_1']);
+  });
+
+  it('draws a line between lanes, the empty ones too, and none under their names', () => {
+    const b = mount([{ id: 'wi_1' }]).el.querySelector('void-board') as HTMLElement;
+    const kinds = Array.from(b.children).map((c) => (c.hasAttribute('data-lane-separator') ? '|' : c.getAttribute('data-lane')));
+    expect(kinds).toEqual(['stp_todo', '|', 'stp_doing', '|', 'stp_review', '|', 'stp_done']);
+    const line = b.querySelector('[data-lane-separator]') as HTMLElement;
+    expect(line.getAttribute('aria-hidden')).toBe('true');
+    expect(line.style.inlineSize || line.getAttribute('style')).toContain('1px');
+    expect(b.style.getPropertyValue('--void-board-gap')).toBe('16px');
+    expect(b.style.getPropertyValue('--void-board-column-width')).toBe('16rem');
+    expect(b.style.getPropertyValue('--void-board-column-head-rule')).toBe('none');
+    // The board fills its height, so the lines reach the bottom of it.
+    expect(b.getAttribute('style')).toContain('block-size');
+  });
+
+  it('starts every card title at the top of its card', () => {
+    const { card } = mount([{ id: 'wi_1' }]);
+    expect((card('wi_1').querySelector('void-card-header') as HTMLElement).getAttribute('style')).toContain('align-content: start');
   });
 
   it('can be scrolled by keyboard when it has no cards', () => {
@@ -84,7 +104,7 @@ describe('KanbanView', () => {
   it('keeps cards to what matters', () => {
     const { card } = mount(
       [{ id: 'wi_1' }, { id: 'wi_2', priority: 'high', assigned_agent_id: 'agt_1' }, { id: 'wi_3' }],
-      { blocked: new Set(['wi_3']), ownerName: () => 'Infra Dev' }
+      { blocked: new Map([['wi_3', 'Blocked by Move DB']]), ownerName: () => 'Infra Dev' }
     );
     expect(card('wi_1').textContent).toBe('Fix bug');
     expect(card('wi_1').querySelector('void-card-body')).toBeNull();
@@ -93,6 +113,16 @@ describe('KanbanView', () => {
     // Keys a board asks for are always shown.
     dispose!();
     expect(mount([{ id: 'wi_1' }], { config: { card_fields: ['priority'] } }).card('wi_1').textContent).toContain('normal');
+  });
+
+  it('colours only the priority: the milestone is grey text', () => {
+    const { card } = mount([{ id: 'wi_1', priority: 'high', milestone_id: 'ms_a1' }, { id: 'wi_2', milestone_id: 'ms_a1' }], {
+      planning: { milestones: planningMilestones as unknown as Milestone[], scope: 'all', place: async () => {} },
+    });
+    const m = card('wi_1').querySelector('[data-milestone="ms_a1"]')!;
+    expect([m.tagName, m.getAttribute('data-void-type'), m.textContent]).toEqual(['SPAN', 'caption', '#1 GA']);
+    expect(Array.from(card('wi_1').querySelectorAll('void-badge')).map((b) => b.textContent)).toEqual(['high']);
+    expect(card('wi_2').querySelector('void-badge')).toBeNull();
   });
 
   it('has no cutline without an active milestone', () => {

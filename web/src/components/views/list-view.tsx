@@ -3,13 +3,15 @@
 // the active cutline, planned milestones, unassigned backlog and the
 // (collapsed) icebox — with inline rank, move, promote and icebox controls.
 import { createMemo, createSignal, For, Show } from 'solid-js';
+import { PriorityLabel } from '../priority-label';
+import { StepState } from '../step-state';
 import { DataTable, type DataTableColumn } from '../primitives/data-table';
 import { ItemLink } from '../primitives/item-link';
 import { OverflowMenu, type OverflowAction } from '../primitives/overflow-menu';
 import { StackedSections, type StackedSection } from '../primitives/stacked-sections';
 import { errorText } from '../../lib/errors';
 import { TagList } from '../tag-list';
-import { DEFAULT_TABLE_COLUMNS, columnLabel, itemText, priorityColor } from '../../lib/item-columns';
+import { DEFAULT_TABLE_COLUMNS, columnLabel, itemText } from '../../lib/item-columns';
 import { buildStack, isBelowCutlineStarted, moveToMilestone, rankMove, type StackSection } from '../../lib/planning';
 import type { WorkspaceViewProps } from '../../lib/view-registry';
 import { milestoneLabel, type Milestone } from '../../stores/milestones';
@@ -65,6 +67,9 @@ export function ListView(props: WorkspaceViewProps) {
               <Show when={!withTitle.includes('tags')}>
                 <TagList tags={item.tags} />
               </Show>
+              <Show when={props.blocked?.has(item.id)}>
+                <void-badge size="sm" color="error" data-cue="blocked" title={props.blocked!.get(item.id)}>blocked</void-badge>
+              </Show>
               <Show when={isBelowCutlineStarted(props.template, item, milestoneById())}>
                 <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
                   below cutline
@@ -74,17 +79,13 @@ export function ListView(props: WorkspaceViewProps) {
           );
         }
         if (key === 'step') {
-          return (
-            <void-badge size="sm" variant="outline" color={stepById().get(item.current_step_id)?.type === 'gate' ? 'notice' : 'default'}>
-              {stepName(item.current_step_id)}
-            </void-badge>
-          );
+          return <StepState template={props.template} stepId={item.current_step_id} />;
         }
         if (key === 'tags') {
           return <void-actions><TagList tags={item.tags} /></void-actions>;
         }
         if (key === 'priority') {
-          return <void-badge size="sm" variant="outline" color={priorityColor(item.priority)}>{item.priority}</void-badge>;
+          return <PriorityLabel priority={item.priority} />;
         }
         return <span>{itemText(item, key, stepName)}</span>;
       },
@@ -172,7 +173,7 @@ export function ListView(props: WorkspaceViewProps) {
 
   const table = (s: StackSection, empty: string) => () => (
     <DataTable
-      label={`${props.template.name} items — ${sectionName(s)}`}
+      label={`${props.template.name} items: ${sectionName(s)}`}
       columns={columns(s.items)}
       rows={s.items}
       rowKey={(i) => i.id}
@@ -224,7 +225,7 @@ export function ListView(props: WorkspaceViewProps) {
             id: s.id,
             kind: 'divider',
             title: 'Active cutline',
-            meta: n === 0 ? 'No active milestones — everything below is not yet committed' : 'Work above this line is committed',
+            meta: n === 0 ? 'No active milestones. Everything below is not yet committed.' : 'Work above this line is committed',
           };
         }
         case 'unassigned':

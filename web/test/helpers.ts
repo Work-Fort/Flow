@@ -38,6 +38,20 @@ export function mockFetch(handler: Handler) {
   return calls;
 }
 
+/** Stubs the clipboard, which jsdom lacks, and records what is written to it. */
+export function stubClipboard(write: () => Promise<void> = () => Promise.resolve()) {
+  const written: string[] = [];
+  vi.stubGlobal('navigator', {
+    clipboard: {
+      writeText: (text: string) => {
+        written.push(text);
+        return write();
+      },
+    },
+  });
+  return written;
+}
+
 export const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
 /**

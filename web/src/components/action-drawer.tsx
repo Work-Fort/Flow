@@ -3,6 +3,9 @@
 // answers (complete / decline or another transition, approve / reject at a
 // gate) with a note, without leaving the queue.
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
+import { PriorityLabel } from './priority-label';
+import { StepState } from './step-state';
+import { stepTone, toneColor } from '../lib/step-tone';
 import { AssigneePicker } from './assignee-picker';
 import { GateSubject, hasGateSubject } from './gate-subject';
 import { Markdown } from './markdown';
@@ -18,7 +21,6 @@ import { createGateSubject } from '../lib/gate-subject';
 import { ItemID } from './primitives/item-id';
 import { OverflowMenu } from './primitives/overflow-menu';
 import { TagList } from './tag-list';
-import { priorityColor } from '../lib/item-columns';
 import { actionBadge } from '../lib/queue-filters';
 import { createResource } from '../lib/resource';
 import { fetchInstance } from '../stores/instances';
@@ -91,7 +93,6 @@ export function ActionDrawer(props: Props) {
     Object.entries(fields()).filter(([k, v]) => !SHOWN_ELSEWHERE.has(k) && v !== null && v !== undefined && v !== '')
   );
   const title = () => current()?.title || entry()?.title || props.itemId || '';
-  const stepLabel = () => (template() ? stepName(template(), current()?.current_step_id ?? '') : entry()?.status || current()?.current_step_id || '');
   const priority = () => current()?.priority || entry()?.priority || 'normal';
   const due = () => str('due_at') || entry()?.dueAt || '';
   const requester = () => str('requester') || entry()?.requester || '';
@@ -189,7 +190,7 @@ export function ActionDrawer(props: Props) {
       <void-drawer-title>{title()}</void-drawer-title>
       <void-drawer-description>
         <span data-void-type="caption">
-          <ItemID id={props.itemId ?? ''} />
+          <Show when={props.itemId}><ItemID id={props.itemId!} /></Show>
           <Show when={entry()?.projectName || entry()?.projectId}>{` · ${entry()!.projectName || entry()!.projectId}`}</Show>
           <Show when={instance()?.name || entry()?.instanceName}>{` · ${instance()?.name || entry()!.instanceName}`}</Show>
         </span>
@@ -204,13 +205,16 @@ export function ActionDrawer(props: Props) {
             </Show>
 
             <void-actions>
-              <void-badge variant="outline" color={isGate() ? 'notice' : 'default'} data-testid="drawer-step">
-                {stepLabel()}
-              </void-badge>
+              <Show
+                when={template() && current()}
+                fallback={<void-state color={toneColor(entry()?.tone)} data-testid="drawer-step">{entry()?.status || current()?.current_step_id || ''}</void-state>}
+              >
+                <StepState template={template()} stepId={current()!.current_step_id} data-testid="drawer-step" />
+              </Show>
               <Show when={badge()}>
                 <void-badge size="sm" color={badge()!.color} data-testid="drawer-action-kind">{badge()!.label}</void-badge>
               </Show>
-              <void-badge size="sm" variant="outline" color={priorityColor(priority())}>{priority()}</void-badge>
+              <PriorityLabel priority={priority()} />
               <TagList tags={current()?.tags} />
               <void-spacer></void-spacer>
               <SharkfinButton link={current()?.sharkfin} />
@@ -221,11 +225,11 @@ export function ActionDrawer(props: Props) {
                 <dl>
                   <div>
                     <dt>Due</dt>
-                    <dd data-field="due_at">{due() ? formatDateTime(due()) : '—'}</dd>
+                    <dd data-field="due_at">{due() ? formatDateTime(due()) : 'No due date'}</dd>
                   </div>
                   <div>
                     <dt>Requester</dt>
-                    <dd data-field="requester">{requester() ? assigneeLabel(props.directory?.principals, requester()) : '—'}</dd>
+                    <dd data-field="requester">{requester() ? assigneeLabel(props.directory?.principals, requester()) : 'None'}</dd>
                   </div>
                   <div>
                     <dt>Updated</dt>
@@ -233,7 +237,7 @@ export function ActionDrawer(props: Props) {
                   </div>
                   <div>
                     <dt>Workflow</dt>
-                    <dd>{instance()?.name || entry()?.instanceName || current()?.instance_id || '—'}</dd>
+                    <dd>{instance()?.name || entry()?.instanceName || current()?.instance_id || 'None'}</dd>
                   </div>
                 </dl>
               </void-description-list>
@@ -302,7 +306,7 @@ export function ActionDrawer(props: Props) {
                         {([k, v]) => (
                           <div>
                             <dt>{k}</dt>
-                            <dd>{formatFieldValue(v)}</dd>
+                            <dd>{formatFieldValue(v) || 'None'}</dd>
                           </div>
                         )}
                       </For>
@@ -316,6 +320,7 @@ export function ActionDrawer(props: Props) {
                 version={`${current()!.updated_at}|${current()!.current_step_id}`}
                 directory={props.directory}
                 stepName={(id) => (template() ? stepName(template(), id) : id)}
+                stepColor={(id) => toneColor(stepTone(template(), id))}
                 compact
               />
 

@@ -103,8 +103,8 @@ export function ProjectDetail(props: Props) {
         </void-section-head>
         <void-description-list justify="start">
           <dl>
-            <div><dt>Channel</dt><dd>{props.project.channel_name ?? '—'}</dd></div>
-            <div><dt>Vocabulary</dt><dd>{props.project.vocabulary_id ?? '—'}</dd></div>
+            <div><dt>Channel</dt><dd>{props.project.channel_name ?? 'None'}</dd></div>
+            <div><dt>Vocabulary</dt><dd>{props.project.vocabulary_id ?? 'None'}</dd></div>
             <div>
               <dt>Retention</dt>
               <dd>{props.project.retention_days != null ? `${props.project.retention_days} days` : 'Permanent'}</dd>

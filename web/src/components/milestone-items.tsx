@@ -3,13 +3,14 @@
 // board or a list, flat by priority or in collapsible groups by workflow or
 // project.
 import { createMemo, Show } from 'solid-js';
+import { PriorityLabel } from './priority-label';
+import { StepState } from './step-state';
 import type { JSX } from '@solidjs/web';
 import { DataTable, type DataTableColumn } from './primitives/data-table';
 import { ItemLink } from './primitives/item-link';
-import { LaneBoard } from './primitives/lane-board';
+import { CARD_HEADER, LaneBoard } from './primitives/lane-board';
 import { StackedSections, type StackedSection } from './primitives/stacked-sections';
 import { TagList } from './tag-list';
-import { priorityColor } from '../lib/item-columns';
 import {
   buildBoard,
   groupItems,
@@ -20,7 +21,7 @@ import {
   type MilestoneItemsView,
 } from '../lib/milestone-board';
 import type { Milestone } from '../stores/milestones';
-import { stepName, type Template } from '../stores/templates';
+import type { Template } from '../stores/templates';
 import type { WorkItem } from '../stores/work-items';
 
 export interface MilestoneItemsProps {
@@ -107,7 +108,7 @@ export function MilestoneItems(props: MilestoneItemsProps) {
   function card(item: WorkItem, showStep: boolean) {
     return (
       <void-card padding="sm" data-item={item.id} style={{ '--void-card-header-rule': 'none' }}>
-        <void-card-header>
+        <void-card-header style={CARD_HEADER}>
           <void-card-title>{link(item)}</void-card-title>
         </void-card-header>
         <void-card-body>
@@ -143,15 +144,11 @@ export function MilestoneItems(props: MilestoneItemsProps) {
   }
 
   function priorityBadge(item: WorkItem) {
-    return <void-badge size="sm" variant="outline" color={priorityColor(item.priority)} data-priority>{item.priority}</void-badge>;
+    return <PriorityLabel priority={item.priority} />;
   }
 
   function stepBadge(item: WorkItem) {
-    return (
-      <void-badge size="sm" variant="outline" color={props.isDone(item) ? 'success' : 'default'} data-step={item.current_step_id}>
-        {stepName(props.templateOf(item), item.current_step_id)}
-      </void-badge>
-    );
+    return <StepState template={props.templateOf(item)} stepId={item.current_step_id} />;
   }
 
   function originPill(item: WorkItem) {
