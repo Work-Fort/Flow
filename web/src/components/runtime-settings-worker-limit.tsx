@@ -110,7 +110,6 @@ export function WorkerLimitRow(props: { store: RuntimeSettingsStore }) {
           {(d) => (
             <div data-custom-limit style={{ display: 'flex', 'align-items': 'center', gap: 'var(--void-gap-tight)', 'margin-block-start': 'var(--void-gap-tight)' }}>
               <void-input
-                size="sm"
                 type="number"
                 inputmode="decimal"
                 aria-label="Custom limit"
@@ -118,13 +117,13 @@ export function WorkerLimitRow(props: { store: RuntimeSettingsStore }) {
                 value={d().amount}
                 ref={listen('void-input', (e: Event) => setDraft({ ...d(), amount: eventValue(e) }))}
               ></void-input>
-              <void-select size="sm">
+              <void-select>
                 <select aria-label="Unit" onChange={(e: Event) => setDraft({ ...d(), unit: (e.target as HTMLSelectElement).value as Unit })}>
                   <option value="minutes" selected={d().unit === 'minutes'}>minutes</option>
                   <option value="hours" selected={d().unit === 'hours'}>hours</option>
                 </select>
               </void-select>
-              <void-button size="sm" variant="outline" disabled={entered() === undefined || kind() === 'saving'} onClick={() => void saveDraft()}>
+              <void-button variant="outline" disabled={entered() === undefined || kind() === 'saving'} onClick={() => void saveDraft()}>
                 Save
               </void-button>
             </div>

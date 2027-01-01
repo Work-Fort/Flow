@@ -258,6 +258,13 @@ describe('Runtime settings', () => {
       expect(status(LIMIT)).toBe('Saved');
     });
 
+    it('has the custom line in the same size as the dropdown', async () => {
+      await openWith(7200);
+      await pick('custom');
+      expect(custom()!.querySelectorAll('void-input, void-select, void-button')).toHaveLength(3);
+      expect(custom()!.querySelector('[size]')).toBeNull();
+    });
+
     it('takes minutes too', async () => {
       const calls = await openWith(0);
       await pick('custom');
