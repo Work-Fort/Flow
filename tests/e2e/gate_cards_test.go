@@ -364,7 +364,7 @@ func TestGateCards_WireBody(t *testing.T) {
 		if len(qs) != n || len(ups) != 2*n {
 			t.Fatalf("%d questions, %d uploads, want %d and %d", len(qs), len(ups), n, 2*n)
 		}
-		want := map[string]any{"question": "Which?", "for": []any{"kaz"}, "other": true,
+		want := map[string]any{"question": "Which?", "for": []any{"kaz"}, "reply_to": []any{"show-lead"}, "other": true,
 			"attachment_ids": []any{ups[2*n-2].ID, ups[2*n-1].ID}, "options": options}
 		if got := qs[n-1].Body; !reflect.DeepEqual(got, want) {
 			t.Fatalf("sent %v, want %v", got, want)
