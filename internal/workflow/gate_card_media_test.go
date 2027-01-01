@@ -30,18 +30,24 @@ func TestCreateGateCard_Media(t *testing.T) {
 	withTestMedia(t, f.svc, 4<<20)
 	w := f.item(t, "wi_1", "")
 	still := f.attach(t, w.ID, "still.png", "image/png")
+	photo := f.attach(t, w.ID, "photo.jpg", "application/octet-stream")
+	drawing := f.attach(t, w.ID, "drawing.svg", "image/svg+xml")
 	cut1 := f.attach(t, w.ID, "cut1.mp4", "video/mp4")
 	cut2 := f.attach(t, w.ID, "cut2.mov", "video/quicktime")
 
 	for name, tc := range map[string]struct {
 		chat, item []string
 		uploads    []string
-		media      int // index of the upload that plays in the card, or -1
+		media      int // index of the upload shown inside the card, or -1
 	}{
 		"none":                  {nil, nil, nil, -1},
-		"image":                 {nil, []string{still.ID}, []string{"still.png"}, -1},
+		"image":                 {nil, []string{still.ID}, []string{"still.png"}, 0},
 		"video":                 {nil, []string{cut1.ID}, []string{"cut1.mp4"}, 0},
 		"mixed":                 {nil, []string{still.ID, cut2.ID, cut1.ID}, []string{"still.png", "cut2.mov", "cut1.mp4"}, 1},
+		"two images":            {nil, []string{still.ID, photo.ID}, []string{"still.png", "photo.jpg"}, 0},
+		"image after others":    {nil, []string{drawing.ID, photo.ID}, []string{"drawing.svg", "photo.jpg"}, 1},
+		"no picture or video":   {nil, []string{drawing.ID}, []string{"drawing.svg"}, -1},
+		"chat image":            {[]string{"att_poster"}, nil, []string{"att_poster.png"}, 0},
 		"chat image, item clip": {[]string{"att_poster"}, []string{cut1.ID}, []string{"att_poster.png", "cut1.mp4"}, 1},
 		"chat video first":      {[]string{"att_video"}, []string{cut1.ID}, []string{"att_video.mp4", "cut1.mp4"}, 0},
 		"latest video":          {nil, []string{GateCardLatestVideo}, []string{"cut2.mov"}, 0},
@@ -115,6 +121,89 @@ func TestCreateGateCard_ItemAttachmentErrors(t *testing.T) {
 	}
 	if len(f.chat.questions) != 0 || len(f.chat.uploads) != 0 {
 		t.Fatalf("refused cards posted %v, uploaded %v", f.chat.questions, f.chat.uploads)
+	}
+}
+
+// An option shows a file of the item for any caller, also one without a
+// personal sign-in; any other ID is a chat attachment, with its check.
+func TestCreateGateCard_OptionItemAttachments(t *testing.T) {
+	ctx := context.Background()
+	f := newGateCardFixture(t)
+	withTestMedia(t, f.svc, 4<<20)
+	w := f.item(t, "wi_1", "")
+	a, b := f.attach(t, w.ID, "a.png", "image/png"), f.attach(t, w.ID, "b.png", "image/png")
+	empty := f.item(t, "wi_2", "")
+	foreign := f.attach(t, empty.ID, "other.png", "image/png")
+	big, err := f.svc.AddAttachment(ctx, AddAttachmentRequest{WorkItemID: w.ID, Filename: "big.png", ContentType: "image/png",
+		Body: strings.NewReader(strings.Repeat("x", 1<<20+1)), Size: 1<<20 + 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := func(ids ...string) (out []domain.GateCardOption) {
+		for _, id := range ids {
+			out = append(out, domain.GateCardOption{Label: "Layout", Action: domain.GateCardApprove, AttachmentID: id})
+		}
+		return out
+	}
+
+	for name, tc := range map[string]struct {
+		req  CreateGateCardRequest
+		want error
+	}{
+		"other item's":          {CreateGateCardRequest{WorkItemID: w.ID, Options: options(a.ID, foreign.ID)}, domain.ErrPermissionDenied},
+		"chat's, nobody":        {CreateGateCardRequest{WorkItemID: w.ID, Options: options(a.ID, "att_poster")}, domain.ErrPermissionDenied},
+		"too large":             {CreateGateCardRequest{WorkItemID: w.ID, Options: options(a.ID, big.ID)}, ErrAttachmentTooLarge},
+		"no video":              {CreateGateCardRequest{WorkItemID: empty.ID, Options: options(GateCardLatestVideo)}, domain.ErrValidation},
+		"too many with options": {CreateGateCardRequest{WorkItemID: w.ID, Options: options(a.ID, b.ID), ItemAttachmentIDs: slices.Repeat([]string{a.ID}, 9)}, domain.ErrValidation},
+	} {
+		if _, err := f.svc.CreateGateCard(ctx, tc.req); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", name, err, tc.want)
+		}
+	}
+	if len(f.chat.questions)+len(f.chat.uploads)+len(f.chat.downloads)+len(f.chat.checks) != 0 {
+		t.Fatalf("refused cards reached the chat: %+v", f.chat)
+	}
+
+	card, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID, Options: options(a.ID, b.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := f.chat.questions[0]
+	if !slices.Equal(f.chat.uploads, []string{"show:a.png:a.png-bytes", "show:b.png:b.png-bytes"}) || len(f.chat.checks) != 0 ||
+		q.Options[0].AttachmentID != "att_flow_1" || q.Options[1].AttachmentID != "att_flow_2" || q.Options[0].Video || q.Options[1].Video ||
+		q.MediaID != "" || card.Options[0].AttachmentID != "att_flow_1" {
+		t.Fatalf("uploads = %v, checks = %v, question = %+v", f.chat.uploads, f.chat.checks, q)
+	}
+
+	// Files of the item and the chat side by side, and a video.
+	f.attach(t, w.ID, "cut.mp4", "video/mp4")
+	f.chat.uploads = nil
+	if _, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID, Options: options(GateCardLatestVideo, "att_poster"), Person: testPerson}); err != nil {
+		t.Fatal(err)
+	}
+	q = f.chat.questions[1]
+	if !slices.Equal(f.chat.uploads, []string{"show:cut.mp4:cut.mp4-bytes", "show:att_poster.png:data-att_poster"}) ||
+		!q.Options[0].Video || q.Options[1].Video || !slices.Contains(f.chat.checks, "att_poster") || slices.Contains(f.chat.checks, GateCardLatestVideo) {
+		t.Fatalf("uploads = %v, checks = %v, question = %+v", f.chat.uploads, f.chat.checks, q)
+	}
+}
+
+func TestIsImage(t *testing.T) {
+	for _, tc := range []struct {
+		ct, name string
+		want     bool
+	}{
+		{"image/png", "x", true},
+		{"Image/JPEG; q=1", "x", true},
+		{"application/octet-stream", "shot.PNG", true},
+		{"", "shot.avif", true},
+		{"image/svg+xml", "x.png", false},
+		{"", "drawing.svg", false},
+		{"video/mp4", "shot.png", false},
+	} {
+		if got := isImage(tc.ct, tc.name); got != tc.want {
+			t.Errorf("isImage(%q, %q) = %v", tc.ct, tc.name, got)
+		}
 	}
 }
 

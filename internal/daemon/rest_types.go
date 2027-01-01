@@ -742,7 +742,7 @@ type gateCardOptionBody struct {
 	Label        string `json:"label" doc:"Option label"`
 	Action       string `json:"action" enum:"approve,reject" doc:"What choosing the option does"`
 	TransitionID string `json:"transition_id,omitempty" doc:"Approval transition (ID or key) out of the gate step; approve options only"`
-	AttachmentID string `json:"attachment_id,omitempty" doc:"Sharkfin attachment shown with the option; Flow uploads a copy it owns"`
+	AttachmentID string `json:"attachment_id,omitempty" doc:"Shown with the option: an attachment of this work item, latest_video for its newest video, or a Sharkfin attachment with the same check as attachment_ids; Flow uploads a copy it owns"`
 }
 
 type CreateGateCardInput struct {
@@ -755,7 +755,7 @@ type CreateGateCardInput struct {
 		OtherAction       string               `json:"other_action,omitempty" doc:"What a free-text answer does: reject or empty (ignored). Notes never approve."`
 		For               []string             `json:"for,omitempty" doc:"Only these handles' answers count"`
 		ReplyTo           []string             `json:"reply_to,omitempty" doc:"Chat handles that the answers mention (at most 10); defaults to the caller, or the instance's Lead if the caller has no handle"`
-		AttachmentIDs     []string             `json:"attachment_ids,omitempty" doc:"Sharkfin attachments shown with the question, which the signed-in person must be able to read in Sharkfin (403 otherwise, also for API keys and client certificates); Flow uploads copies it owns. The first video of attachment_ids, then item_attachment_ids, plays inside the card"`
+		AttachmentIDs     []string             `json:"attachment_ids,omitempty" doc:"Sharkfin attachments shown with the question, which the signed-in person must be able to read in Sharkfin (403 otherwise, also for API keys and client certificates); Flow uploads copies it owns. The first video of attachment_ids, then item_attachment_ids, or else the first picture, is shown inside the card"`
 		ItemAttachmentIDs []string             `json:"item_attachment_ids,omitempty" doc:"Attachments of this work item shown with the question, or latest_video for its newest video; at most 10 together with attachment_ids"`
 	}
 }

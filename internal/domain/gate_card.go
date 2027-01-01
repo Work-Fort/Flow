@@ -31,7 +31,7 @@ type GateCardOption struct {
 	// the gate step the approval takes.
 	TransitionID string `json:"transition_id,omitempty"`
 	// AttachmentID is the chat attachment shown with the option. Flow
-	// owns it: it is re-uploaded from the caller's attachment.
+	// owns it: it is uploaded from the work item's or the caller's attachment.
 	AttachmentID string `json:"attachment_id,omitempty"`
 }
 
@@ -114,8 +114,8 @@ type ChatQuestion struct {
 	ReplyTo []string
 	// AttachmentIDs are pending uploads shown with the question.
 	AttachmentIDs []string
-	// MediaID, when not empty, is the one of AttachmentIDs that plays inside
-	// the card. A provider that can't play it there posts the card without.
+	// MediaID, when not empty, is the one of AttachmentIDs, a video or a
+	// picture, shown inside the card. A provider that can't show it there posts the card without.
 	MediaID string
 }
 

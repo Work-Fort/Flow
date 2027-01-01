@@ -1812,16 +1812,22 @@ A card shows up to 10 attachments, those of its options included, from:
   attachment of another item, a missing file or an item without a video is
   refused (`400`), one above Sharkfin's upload limit too (`413`); no card is
   posted then.
-- an option's `attachment_id`: a Sharkfin picture or video shown with that option,
-  copied like `attachment_ids`, with the same check.
+- an option's `attachment_id` (`--option-attachment A=att_...`): a picture or video
+  shown with that option. It is an attachment of the same work item, or
+  `latest_video`, which needs no Sharkfin sign-in, so agents can use it; any other
+  ID is a Sharkfin attachment, copied like `attachment_ids`, with the same check.
 
-The first video, `attachment_ids` before `item_attachment_ids`, plays inside the
-card, above the options; the other attachments are shown below it. If Sharkfin
+The first video, `attachment_ids` before `item_attachment_ids`, is shown inside the
+card, above the options. Without a video it is the first picture (not SVG). The other
+attachments are shown below the card. If Sharkfin
 refuses a file inside the card, Flow posts the card with all its files below it.
 
 ```sh
 flow items attach <item-id> ./cut.mp4
 flow items gate-card <item-id> --for kaz --item-attachment latest_video
+# One picture of the item per option:
+flow items gate-card <item-id> --option approve:"Layout A" --option approve:"Layout B" \
+  --option-attachment A=att_... --option-attachment B=att_...
 ```
 
 If Sharkfin refuses Flow itself, say because its identity may not post in the channel, or fails, the call answers `502`

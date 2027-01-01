@@ -55,6 +55,7 @@ flow approve <item-id> --commit <full-sha>  # approve the new head of the open G
 flow reject <item-id> --comment "Needs rebase"
 flow items gate-card <item-id> --for kaz --option approve:Publish --option reject:"Send back"  # ask a human on Sharkfin; the answer approves/rejects as them and mentions you (--reply-to <handle>: someone else)
 flow items gate-card <item-id> --item-attachment latest_video  # show the item's newest video inside the card; or an att_... of the item. --attachment takes Sharkfin attachments
+flow items gate-card <item-id> --option approve:"Layout A" --option approve:"Layout B" --option-attachment A=att_... --option-attachment B=att_...  # one file of the item per option
 flow items gate-cards <item-id>        # the item's gate cards and who resolved them
 flow jobs run 'go vet ./...' 'go test ./...'  # workers only: run commands as one Nexus job on the pushed HEAD and wait; see flow-sdlc
 flow jobs cancel <job-id>              # workers only: cancel a job you started, e.g. after pushing a newer commit
@@ -148,7 +149,7 @@ flow instances rule-runs retry <instance> <run-id>   # start a failed run, or on
 
 A retry uses the rule as it is now, creates no item twice and leaves out the actions that already ran.
 
-`gate_card` shows files with `attachment_ids` (Sharkfin attachments) and `item_attachment_ids` (attachments of the item; `["latest_video"]` is its newest video). The first video plays inside the card. A missing or too large one fails the run, without a card.
+`gate_card` shows files with `attachment_ids` (Sharkfin attachments) and `item_attachment_ids` (attachments of the item; `["latest_video"]` is its newest video). The first video, or else the first picture, is shown inside the card. A missing or too large one fails the run, without a card.
 
 To start Nexus jobs with a rule, see `flow skills show flow-nexus-jobs`.
 

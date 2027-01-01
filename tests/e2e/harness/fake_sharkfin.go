@@ -49,7 +49,7 @@ type SharkfinQuestion struct {
 	AllowOther    bool
 	For           []string
 	AttachmentIDs []string
-	// Media is the attachment that plays inside the card.
+	// Media is the attachment shown inside the card.
 	Media string
 	// Body is the request as sent.
 	Body map[string]any
