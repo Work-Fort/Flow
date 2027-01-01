@@ -109,15 +109,16 @@ export function WorkerLimitRow(props: { store: RuntimeSettingsStore }) {
         <Show when={draft()}>
           {(d) => (
             <div data-custom-limit style={{ display: 'flex', 'align-items': 'center', gap: 'var(--void-gap-tight)', 'margin-block-start': 'var(--void-gap-tight)' }}>
+              {/* Not type="number": its arrows would cover the digits on a narrow screen. */}
               <void-input
-                type="number"
                 inputmode="decimal"
                 aria-label="Custom limit"
                 style={{ flex: '0 1 6rem', 'min-width': '0' }}
                 value={d().amount}
                 ref={listen('void-input', (e: Event) => setDraft({ ...d(), amount: eventValue(e) }))}
               ></void-input>
-              <void-select>
+              {/* On a phone the number gives way, not the name of the unit. */}
+              <void-select style={{ flex: 'none' }}>
                 <select aria-label="Unit" onChange={(e: Event) => setDraft({ ...d(), unit: (e.target as HTMLSelectElement).value as Unit })}>
                   <option value="minutes" selected={d().unit === 'minutes'}>minutes</option>
                   <option value="hours" selected={d().unit === 'hours'}>hours</option>
