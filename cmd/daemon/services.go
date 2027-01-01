@@ -123,7 +123,7 @@ func setHive(cfg *flowDaemon.ServerConfig, a *hiveinfra.Adapter) {
 
 // setWaker lets the Hive that Pylon found wake agents, or tell how the local
 // runtime starts them, when the flags name no other. Either way it tells which
-// agents have a wake spec.
+// agents have a wake spec or a VM.
 func (p peers) setWaker(cfg *flowDaemon.ServerConfig, hive svcclient.Config) {
 	if cfg.AgentWaker != nil || hive.BaseURL == "" {
 		return

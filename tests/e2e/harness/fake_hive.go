@@ -23,6 +23,7 @@ type HiveAgent struct {
 	TeamID    string    `json:"TeamID"`
 	CreatedAt time.Time `json:"CreatedAt"`
 	UpdatedAt time.Time `json:"UpdatedAt"`
+	NexusVMID string    `json:"NexusVMID,omitempty"`
 	// Switch is the agent's on/off state; nil leaves it out, as an old Hive.
 	Switch *HiveAgentSwitch `json:"Switch,omitempty"`
 }
@@ -98,9 +99,10 @@ type FakeHive struct {
 	pauseRev     uint64
 	pauseChanged chan struct{}
 	// asleep holds the agents POST /v1/agents/{id}/wake can start; wakeCalls
-	// counts the calls per agent.
-	asleep    map[string]bool
-	wakeCalls map[string]int
+	// counts the calls per agent, and wakeReasons has their reasons.
+	asleep      map[string]bool
+	wakeCalls   map[string]int
+	wakeReasons map[string][]string
 	// wakeRoom decides, per agent, whether a wake finds room.
 	wakeRoom map[string]func() bool
 
@@ -125,6 +127,20 @@ func (h *FakeHive) AddSleepingAgent(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.asleep[id] = true
+}
+
+// AddSleepingVM registers an agent that wake calls start in its existing VM. It
+// has no wake spec.
+func (h *FakeHive) AddSleepingVM(id, vmID string) {
+	h.AddSleepingAgent(id)
+	h.AddAgent(HiveAgentWithRoles{HiveAgent: HiveAgent{ID: id, Name: id, NexusVMID: vmID}})
+}
+
+// WakeReasons returns the reasons of the calls that asked agent id to wake.
+func (h *FakeHive) WakeReasons(id string) []string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return slices.Clone(h.wakeReasons[id])
 }
 
 // WakeCalls returns how often agent id was asked to wake.
@@ -269,9 +285,10 @@ func NewFakeHive() *FakeHive {
 		agents: make(map[string]HiveAgentWithRoles),
 		roles:  make(map[string]HiveRole),
 
-		asleep:    make(map[string]bool),
-		wakeCalls: make(map[string]int),
-		wakeRoom:  make(map[string]func() bool),
+		asleep:      make(map[string]bool),
+		wakeCalls:   make(map[string]int),
+		wakeReasons: make(map[string][]string),
+		wakeRoom:    make(map[string]func() bool),
 	}
 }
 
@@ -323,8 +340,13 @@ func (h *FakeHive) Start() (baseURL string, stop func()) {
 
 	mux.HandleFunc("POST /v1/agents/{id}/wake", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
+		var body struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
 		h.mu.Lock()
 		h.wakeCalls[id]++
+		h.wakeReasons[id] = append(h.wakeReasons[id], body.Reason)
 		asleep, room := h.asleep[id], h.wakeRoom[id]
 		h.mu.Unlock()
 		if !asleep {
@@ -338,12 +360,13 @@ func (h *FakeHive) Start() (baseURL string, stop func()) {
 		writeJSON(w, http.StatusAccepted, map[string]any{"status": "waking", "agent_id": id})
 	})
 
-	// Only agents that can be woken have a wake spec.
+	// Only agents that can be woken have a wake spec, except those with a VM.
 	mux.HandleFunc("GET /v1/agents/{id}/wake-spec", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.RLock()
-		asleep := h.asleep[r.PathValue("id")]
+		id := r.PathValue("id")
+		hasSpec := h.asleep[id] && h.agents[id].NexusVMID == ""
 		h.mu.RUnlock()
-		if !asleep {
+		if !hasSpec {
 			writeHiveError(w, http.StatusNotFound, "not found")
 			return
 		}

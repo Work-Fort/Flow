@@ -1547,8 +1547,8 @@ For a post without a mention, Flow makes sure right before the start that it wak
 checks says no or gets no answer, nobody is started, and the log says why. Mentions don't need them.
 
 - **In Hive:** the username belongs to exactly one entry of the principal directory, which is an active agent with a wake
-  spec. Flow asks Hive each time and never uses an older copy. In local mode without Hive, the agent must have a
-  container instead.
+  spec or an existing VM (`nexus_vm_id` in `GET /v1/agents/{id}`). In local mode an existing container will do too, and
+  without Hive it is all that counts. Flow asks Hive each time and never uses an older copy.
 - **In Sharkfin:** the post may still wake this agent (`POST /api/v1/wake/check-target`). A Sharkfin without this call
   wakes agents only on mentions.
 

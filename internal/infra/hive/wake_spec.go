@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 
 	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 
@@ -14,11 +15,14 @@ import (
 	"github.com/Work-Fort/Flow/internal/infra/svcclient"
 )
 
-// Compile-time check.
-var _ domain.AgentWakeSpecSource = (*WakeSpecClient)(nil)
+// Compile-time checks.
+var (
+	_ domain.AgentWakeSpecSource = (*WakeSpecClient)(nil)
+	_ domain.AgentVMSource       = (*WakeSpecClient)(nil)
+)
 
-// WakeSpecClient reads agents' wake specs from Hive's
-// GET /v1/agents/{id}/wake-spec.
+// WakeSpecClient reads what Hive can wake an agent with: its wake spec
+// (GET /v1/agents/{id}/wake-spec) or its existing VM (GET /v1/agents/{id}).
 type WakeSpecClient struct {
 	c *svcclient.Client
 }
@@ -71,4 +75,28 @@ func (w *WakeSpecClient) GetAgentWakeSpec(ctx context.Context, agentID string) (
 		Env: spec.GetEnv(), RestartPolicy: spec.GetRestartPolicy(),
 		MaxIdleMinutes: int(spec.GetMaxIdleMinutes()), MaxDurationMinutes: int(spec.GetMaxDurationMinutes()),
 	}, nil
+}
+
+// HasAgentVM implements domain.AgentVMSource: whether the agent's record in
+// Hive has a nexus_vm_id. A 404 (no such agent) is false.
+func (w *WakeSpecClient) HasAgentVM(ctx context.Context, agentID string) (bool, error) {
+	if agentID == "" {
+		return false, fmt.Errorf("hive agent: agent ID is required: %w", domain.ErrValidation)
+	}
+	path := agentPath(agentID)
+	code, _, data, err := w.c.GetWithStatus(ctx, path, nil)
+	if err != nil {
+		return false, err
+	}
+	if code == http.StatusNotFound {
+		return false, nil
+	}
+	if code != http.StatusOK {
+		return false, w.c.StatusError(path, code, data)
+	}
+	var agent hivev1.AgentRecord
+	if err := svcclient.Decode(data, &agent); err != nil {
+		return false, fmt.Errorf("decode hive agent %s: %w", agentID, err)
+	}
+	return strings.TrimSpace(agent.GetNexusVmId()) != "", nil
 }

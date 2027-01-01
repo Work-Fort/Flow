@@ -69,28 +69,35 @@ func newWakeController(cfg ServerConfig, svc *workflow.Service, chat Sharkfin) (
 }
 
 // persistentAgents tells which names belong to persistent agents. With Hive,
-// that takes Hive's directory and wake specs.
+// that takes Hive's directory and something to wake the agent with: a wake
+// spec, an existing VM or, in local mode, an existing container.
 type persistentAgents struct {
 	dir   domain.FreshPrincipalDirectory
 	specs domain.AgentWakeSpecSource
-	// hasContainer decides in local mode without any Hive; nil otherwise.
+	// vms is nil if the source of the wake specs doesn't know VMs.
+	vms domain.AgentVMSource
+	// hasContainer is for local mode; nil otherwise.
 	hasContainer func(ctx context.Context, agentID string) (bool, error)
+	// noHive lets hasContainer decide alone: local mode without any Hive.
+	noHive bool
 }
 
 func newPersistentAgents(cfg ServerConfig, svc *workflow.Service) persistentAgents {
 	p := persistentAgents{specs: cfg.AgentWakeSpecs}
 	p.dir, _ = cfg.Hive.Principals.(domain.FreshPrincipalDirectory)
-	if cfg.LocalAgentWake && cfg.Hive == (Hive{}) && cfg.AgentWakeSpecs == nil {
+	p.vms, _ = cfg.AgentWakeSpecs.(domain.AgentVMSource)
+	if cfg.LocalAgentWake && svc != nil {
 		p.hasContainer = svc.HasAgentContainer
+		p.noHive = cfg.Hive == (Hive{}) && cfg.AgentWakeSpecs == nil
 	}
 	return p
 }
 
 // find returns the canonical ID of the persistent agent whose username is
 // exactly target, or "" when target isn't the name of exactly one entry, or
-// that is not an active agent with a wake spec.
+// that is not an active agent that can be woken.
 func (p persistentAgents) find(ctx context.Context, target string) (string, error) {
-	if p.hasContainer != nil {
+	if p.noHive {
 		if ok, err := p.hasContainer(ctx, target); err != nil || !ok {
 			return "", err
 		}
@@ -116,8 +123,25 @@ func (p persistentAgents) find(ctx context.Context, target string) (string, erro
 	if a.Username != target || strings.TrimSpace(a.Principal) == "" || a.Kind != "agent" || !a.Enabled {
 		return "", nil
 	}
-	if spec, err := p.specs.GetAgentWakeSpec(ctx, a.Principal); err != nil || spec == nil {
+	if ok, err := p.wakeable(ctx, a.Principal); err != nil || !ok {
 		return "", err
 	}
 	return a.Principal, nil
+}
+
+// wakeable reports whether there is something to wake the agent with. Many
+// agents have a VM but no wake spec: Hive starts that VM and never recreates it.
+func (p persistentAgents) wakeable(ctx context.Context, agentID string) (bool, error) {
+	if spec, err := p.specs.GetAgentWakeSpec(ctx, agentID); err != nil || spec != nil {
+		return err == nil, err
+	}
+	if p.vms != nil {
+		if ok, err := p.vms.HasAgentVM(ctx, agentID); err != nil || ok {
+			return err == nil, err
+		}
+	}
+	if p.hasContainer != nil {
+		return p.hasContainer(ctx, agentID)
+	}
+	return false, nil
 }

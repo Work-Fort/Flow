@@ -98,3 +98,9 @@ type AgentRuntime interface {
 type AgentWakeSpecSource interface {
 	GetAgentWakeSpec(ctx context.Context, agentID string) (*AgentWakeSpec, error)
 }
+
+// AgentVMSource tells whether an agent has a persistent VM. An unknown agent
+// has none; an error means that it could not be told.
+type AgentVMSource interface {
+	HasAgentVM(ctx context.Context, agentID string) (bool, error)
+}
