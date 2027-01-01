@@ -190,6 +190,10 @@ func TestGateCards_AnswerFromSharkfin(t *testing.T) {
 		!slices.Equal(qs[0].For, []string{"kaz"}) || len(qs[0].Options) != 3 || card.Options[0].TransitionID != "trn_publish" {
 		t.Fatalf("card = %+v, questions = %+v", card, qs)
 	}
+	// The answer will mention the agent that asked, not Flow.
+	if got := qs[0].Body["reply_to"]; !reflect.DeepEqual(got, []any{"show-lead"}) {
+		t.Fatalf("reply_to = %v, want show-lead", got)
+	}
 	ups := env.Sharkfin.Uploads()
 	if len(ups) != 1 || string(ups[0].Body) != "cut-bytes" || ups[0].Filename != "cut.mp4" || qs[0].Options[0].Media != ups[0].ID {
 		t.Fatalf("attachment not copied: uploads = %+v, question = %+v", ups, qs[0])
@@ -457,7 +461,7 @@ func TestGateCards_VideoFromItem(t *testing.T) {
 	env.Sharkfin.SetRefuseMedia(false)
 
 	// From the CLI.
-	cmd := exec.Command(env.Daemon.Binary(), "items", "gate-card", wi, "--item-attachment", cut.ID)
+	cmd := exec.Command(env.Daemon.Binary(), "items", "gate-card", wi, "--item-attachment", cut.ID, "--reply-to", "@kaz", "--reply-to", "flow")
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "FLOW_") {
 			cmd.Env = append(cmd.Env, kv)
@@ -468,7 +472,7 @@ func TestGateCards_VideoFromItem(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("cli: %v\n%s", err, out)
 	}
-	if q = last(4); q.Media == "" {
+	if q = last(4); q.Media == "" || !reflect.DeepEqual(q.Body["reply_to"], []any{"kaz", "flow"}) {
 		t.Fatalf("question = %+v", q)
 	}
 

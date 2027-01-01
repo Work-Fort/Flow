@@ -109,6 +109,9 @@ type ChatQuestion struct {
 	AllowOther bool
 	// For, when not empty, are the only handles who may answer.
 	For []string
+	// ReplyTo, when not empty, are the handles the answers mention instead of
+	// the asker.
+	ReplyTo []string
 	// AttachmentIDs are pending uploads shown with the question.
 	AttachmentIDs []string
 	// MediaID, when not empty, is the one of AttachmentIDs that plays inside

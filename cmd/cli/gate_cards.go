@@ -18,7 +18,7 @@ const gateCardTimeout = workflow.GateCardBudget + 30*time.Second
 
 func newItemsGateCardCmd(opts *cliOptions) *cobra.Command {
 	var channel, question, other string
-	var options, optionAttachments, forHandles, attachments, itemAttachments []string
+	var options, optionAttachments, forHandles, replyTo, attachments, itemAttachments []string
 	cmd := &cobra.Command{
 		Use:   "gate-card <item-id>",
 		Short: "Post a Sharkfin question card whose answer approves or rejects an item at its gate step",
@@ -35,6 +35,8 @@ that rejects, with the text as the comment.
 
 --other sets what a free-text answer does: approve, reject or none.
 
+The answer mentions you, or the handles given with --reply-to instead.
+
 --attachment takes Sharkfin attachments Flow may read, --item-attachment files
 attached to the item itself (flow items attach), or latest_video for its newest
 video. The first video plays inside the card.`,
@@ -44,7 +46,7 @@ video. The first video plays inside the card.`,
   flow items gate-card wi_123 --item-attachment latest_video`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
-			in := flowclient.GateCardInput{Channel: channel, Question: question, For: forHandles, AttachmentIDs: attachments, ItemAttachmentIDs: itemAttachments}
+			in := flowclient.GateCardInput{Channel: channel, Question: question, For: forHandles, ReplyTo: replyTo, AttachmentIDs: attachments, ItemAttachmentIDs: itemAttachments}
 			for i, spec := range options {
 				head, label, ok := strings.Cut(spec, ":")
 				action, transition, _ := strings.Cut(head, "@")
@@ -98,6 +100,7 @@ video. The first video plays inside the card.`,
 	cmd.Flags().StringArrayVar(&optionAttachments, "option-attachment", nil, "Attachment shown with an option, as OPTION_ID=att_... (repeatable)")
 	cmd.Flags().StringVar(&other, "other", "", "What a free-text answer does: reject or none")
 	cmd.Flags().StringArrayVar(&forHandles, "for", nil, "Only this handle's answers count (repeatable)")
+	cmd.Flags().StringArrayVar(&replyTo, "reply-to", nil, "Who the answer mentions instead of you: a user, mention group or project handle (repeatable, max 10)")
 	cmd.Flags().StringArrayVar(&attachments, "attachment", nil, "Sharkfin attachment that you may read, shown with the question (repeatable); Flow posts a copy. Needs a sign-in token, not an API key")
 	cmd.Flags().StringArrayVar(&itemAttachments, "item-attachment", nil, "Attachment of the item itself shown with the question, or latest_video (repeatable)")
 	return cmd
