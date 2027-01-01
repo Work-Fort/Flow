@@ -625,6 +625,10 @@ func (*minimalFakeStore) UpdateWorkItemComment(context.Context, *domain.WorkItem
 	return nil
 }
 
+func (*minimalFakeStore) SetWorkItemCommentNotice(context.Context, string, string, int64) error {
+	return nil
+}
+
 func (*minimalFakeStore) LinkWorkItems(context.Context, *domain.ExternalLink) error {
 	panic("unimplemented")
 }

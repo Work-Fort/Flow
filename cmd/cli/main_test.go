@@ -7,13 +7,15 @@ import (
 	"testing"
 )
 
-// clientEnvVars are the FLOW_* variables the CLI client resolves. Step B VMs
+// clientEnvVars are the FLOW_* and SHARKFIN_* variables the CLI client resolves. Step B VMs
 // export real values for them (mTLS certs, daemon URL, identity), which would
 // otherwise leak into hermetic tests.
 var clientEnvVars = []string{
 	"FLOW_URL", "FLOW_BIND", "FLOW_PORT", "FLOW_IDENTITY",
 	"FLOW_CA_CERT", "FLOW_CLIENT_CERT", "FLOW_CLIENT_KEY",
 	"FLOW_TOKEN", "FLOW_TOKEN_FILE", "FLOW_CREDENTIALS_FILE",
+	"SHARKFIN_URL", "SHARKFIN_DAEMON", "SHARKFIN_TOKEN", "SHARKFIN_TOKEN_FILE", "SHARKFIN_CREDENTIALS_FILE",
+	"SHARKFIN_CLIENT_CERT", "SHARKFIN_CLIENT_KEY", "SHARKFIN_CA_CERT",
 }
 
 // TestMain scrubs the caller's Flow client environment and isolates XDG

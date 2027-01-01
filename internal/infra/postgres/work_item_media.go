@@ -17,7 +17,7 @@ const workItemAttachmentColumns = `id, work_item_id, filename, content_type, siz
 	sharkfin_attachment_id, source, created_by, created_at, sha256`
 
 const workItemCommentColumns = `id, work_item_id, author_principal, author_display_name, body, attachment_ids,
-	kind, created_at, edited_at, deleted_at`
+	kind, created_at, edited_at, deleted_at, sharkfin_channel, sharkfin_message_id`
 
 // CreateWorkItemAttachment stores a.
 func (s *Store) CreateWorkItemAttachment(ctx context.Context, a *domain.WorkItemAttachment) error {
@@ -148,9 +148,9 @@ func (s *Store) CreateWorkItemComment(ctx context.Context, c *domain.WorkItemCom
 		return err
 	}
 	_, err = s.db.ExecContext(ctx, q(`INSERT INTO work_item_comments (`+workItemCommentColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		c.ID, c.WorkItemID, c.AuthorPrincipal, c.AuthorDisplayName, c.Body, ids, c.Kind, c.CreatedAt,
-		optionalTime(c.EditedAt), optionalTime(c.DeletedAt))
+		optionalTime(c.EditedAt), optionalTime(c.DeletedAt), c.SharkfinChannel, c.SharkfinMessageID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: comment %s", domain.ErrAlreadyExists, c.ID)
@@ -167,7 +167,7 @@ func scanWorkItemComment(row interface{ Scan(...any) error }) (*domain.WorkItemC
 		edited, deleted sql.NullTime
 	)
 	if err := row.Scan(&c.ID, &c.WorkItemID, &c.AuthorPrincipal, &c.AuthorDisplayName, &c.Body, &ids,
-		&c.Kind, &c.CreatedAt, &edited, &deleted); err != nil {
+		&c.Kind, &c.CreatedAt, &edited, &deleted, &c.SharkfinChannel, &c.SharkfinMessageID); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(ids), &c.AttachmentIDs); err != nil {
@@ -236,6 +236,21 @@ func (s *Store) UpdateWorkItemComment(ctx context.Context, c *domain.WorkItemCom
 		return fmt.Errorf("update work item comment: %w", err)
 	} else if n == 0 {
 		return fmt.Errorf("%w: comment %s", domain.ErrNotFound, c.ID)
+	}
+	return nil
+}
+
+// SetWorkItemCommentNotice records the Sharkfin message of a comment's notice.
+func (s *Store) SetWorkItemCommentNotice(ctx context.Context, id, channel string, messageID int64) error {
+	res, err := s.db.ExecContext(ctx, q(`UPDATE work_item_comments SET sharkfin_channel = ?, sharkfin_message_id = ? WHERE id = ?`),
+		channel, messageID, id)
+	if err != nil {
+		return fmt.Errorf("set work item comment notice: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("set work item comment notice: %w", err)
+	} else if n == 0 {
+		return fmt.Errorf("%w: comment %s", domain.ErrNotFound, id)
 	}
 	return nil
 }

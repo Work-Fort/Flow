@@ -394,6 +394,10 @@ func (*minimalBotStore) UpdateWorkItemComment(context.Context, *domain.WorkItemC
 	return nil
 }
 
+func (*minimalBotStore) SetWorkItemCommentNotice(context.Context, string, string, int64) error {
+	return nil
+}
+
 func (*minimalBotStore) LinkWorkItems(context.Context, *domain.ExternalLink) error {
 	panic("unimplemented")
 }

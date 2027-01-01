@@ -12,9 +12,11 @@ import { initials, insertToken, isPlayable, mediaKind, mentionQuery, resolveFlow
 import type { toneColor } from '../lib/step-tone';
 import { buildTimeline, openSharkfin, sharkfinLabel, type TimelineEntry } from '../lib/timeline';
 import { createResource } from '../lib/resource';
+import { reactionMessage } from '../lib/sharkfin-reactions';
 import { approvalsAPI, commentsAPI, mediaAPI, type Attachment, type Comment, type SharkfinLink } from '../stores/media';
 import { findPrincipal, principalName, type Principal, type PrincipalDirectory } from '../stores/principals';
 import { workItemsAPI, type WorkItemHistoryEntry } from '../stores/work-items';
+import { CommentReactions } from './comment-reactions';
 import { Markdown } from './markdown';
 import { OverflowMenu } from './primitives/overflow-menu';
 import { createMediaController, MediaGallery, type MediaController } from './media-gallery';
@@ -355,10 +357,11 @@ export function WorkItemActivity(props: Props) {
 
   function CommentEntry(p: { c: Comment }) {
     const c = () => p.c;
+    let row: HTMLElement | undefined;
     const canEdit = () => !props.readOnly && !c().deleted && c().kind !== 'system' && (!me() || me() === c().author_principal);
     const canDelete = () => !props.readOnly && !c().deleted && c().kind !== 'system';
     return (
-      <void-row data-timeline="comment" data-comment={c().id} data-comment-kind={c().kind} data-deleted={c().deleted ? '' : undefined}>
+      <void-row data-timeline="comment" data-comment={c().id} data-comment-kind={c().kind} data-deleted={c().deleted ? '' : undefined} ref={(el: HTMLElement) => (row = el)}>
         <void-stack gap="tight" style={{ flex: '1', 'min-inline-size': '0' }}>
           <void-actions>
             <void-avatar size="sm" initials={initials(author(c()))} alt={author(c())}></void-avatar>
@@ -478,6 +481,7 @@ export function WorkItemActivity(props: Props) {
                 </For>
               </void-actions>
             </Show>
+            <Show when={reactionMessage(c())}>{(id) => <CommentReactions messageId={untrack(id)} row={() => row} />}</Show>
           </Show>
         </void-stack>
       </void-row>

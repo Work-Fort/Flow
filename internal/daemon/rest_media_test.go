@@ -401,6 +401,12 @@ func TestMediaAPI_CommentsAndGateResolution(t *testing.T) {
 	if len(list) != 2 || list[0].Body != "Looks fine" || !list[1].Deleted || list[1].Body != "" {
 		t.Fatalf("comments = %+v", list)
 	}
+	if n := list[0].SharkfinNotice; n == nil || n.Channel != "flow" || n.MessageID != c.SharkfinNotice.MessageID || n.Error != "" || n.Mentions != nil {
+		t.Fatalf("listed notice = %+v, want message %d", n, c.SharkfinNotice.MessageID)
+	}
+	if edited.SharkfinNotice == nil || list[1].SharkfinNotice != nil {
+		t.Fatalf("notices = %+v (edited), %+v (quiet)", edited.SharkfinNotice, list[1].SharkfinNotice)
+	}
 
 	// A gate card links the item to its Sharkfin message, and approving in
 	// Flow closes the card in Sharkfin.

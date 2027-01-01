@@ -552,6 +552,10 @@ func (*fakeStore) ListWorkItemComments(context.Context, string) ([]*domain.WorkI
 
 func (*fakeStore) UpdateWorkItemComment(context.Context, *domain.WorkItemComment) error { return nil }
 
+func (*fakeStore) SetWorkItemCommentNotice(context.Context, string, string, int64) error {
+	return nil
+}
+
 func (*fakeStore) LinkWorkItems(context.Context, *domain.ExternalLink) error { panic("unimplemented") }
 func (*fakeStore) DeleteExternalLink(context.Context, *domain.ExternalLink) error {
 	panic("unimplemented")

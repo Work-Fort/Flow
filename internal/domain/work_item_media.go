@@ -61,6 +61,10 @@ type WorkItemComment struct {
 	EditedAt      *time.Time
 	// DeletedAt is set on a deleted comment, which keeps its place.
 	DeletedAt *time.Time
+	// SharkfinChannel and SharkfinMessageID name the Sharkfin message that the
+	// comment's notice became. Empty and 0 when none was posted.
+	SharkfinChannel   string
+	SharkfinMessageID int64
 }
 
 // WorkItemMediaStore persists work item attachments and comments.
@@ -87,4 +91,7 @@ type WorkItemMediaStore interface {
 	// UpdateWorkItemComment replaces the body, attachment IDs, EditedAt and
 	// DeletedAt of c. It returns ErrNotFound when there is none.
 	UpdateWorkItemComment(ctx context.Context, c *WorkItemComment) error
+	// SetWorkItemCommentNotice records the Sharkfin message of a comment's
+	// notice. It returns ErrNotFound when there is no such comment.
+	SetWorkItemCommentNotice(ctx context.Context, id, channel string, messageID int64) error
 }

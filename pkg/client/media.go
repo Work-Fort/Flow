@@ -73,11 +73,13 @@ type Comment struct {
 	EditedAt          *time.Time   `json:"edited_at,omitempty"`
 	DeletedAt         *time.Time   `json:"deleted_at,omitempty"`
 	Deleted           bool         `json:"deleted"`
-	// SharkfinNotice is set on a created comment whose notice was asked for.
+	// SharkfinNotice is set on a comment whose notice was posted, and in the
+	// answer to creating one whose notice failed.
 	SharkfinNotice *CommentNotice `json:"sharkfin_notice,omitempty"`
 }
 
-// CommentNotice says where a comment's Sharkfin notice went.
+// CommentNotice is the Sharkfin message that a comment's notice became. Mentions
+// and Error are only in the answer to creating the comment.
 type CommentNotice struct {
 	Channel   string   `json:"channel,omitempty"`
 	MessageID int64    `json:"message_id,omitempty"`
