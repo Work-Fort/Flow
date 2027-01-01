@@ -71,11 +71,11 @@ video. The first video plays inside the card.`,
 			case "":
 			case "none":
 				in.AllowOther = new(bool)
-			case flowclient.GateCardApprove, flowclient.GateCardReject:
+			case flowclient.GateCardReject:
 				allow := true
 				in.AllowOther, in.OtherAction = &allow, other
 			default:
-				return fmt.Errorf("--other must be approve, reject or none")
+				return fmt.Errorf("--other must be reject or none")
 			}
 			client, err := opts.apiClientTimeout(c, gateCardTimeout)
 			if err != nil {
@@ -96,7 +96,7 @@ video. The first video plays inside the card.`,
 	cmd.Flags().StringVar(&question, "question", "", "Question text (default: one naming the item and its step)")
 	cmd.Flags().StringArrayVar(&options, "option", nil, "Option as ACTION[@TRANSITION]:LABEL (repeatable, in order)")
 	cmd.Flags().StringArrayVar(&optionAttachments, "option-attachment", nil, "Attachment shown with an option, as OPTION_ID=att_... (repeatable)")
-	cmd.Flags().StringVar(&other, "other", "", "What a free-text answer does: approve, reject or none")
+	cmd.Flags().StringVar(&other, "other", "", "What a free-text answer does: reject or none")
 	cmd.Flags().StringArrayVar(&forHandles, "for", nil, "Only this handle's answers count (repeatable)")
 	cmd.Flags().StringArrayVar(&attachments, "attachment", nil, "Sharkfin attachment that you may read, shown with the question (repeatable); Flow posts a copy. Needs a sign-in token, not an API key")
 	cmd.Flags().StringArrayVar(&itemAttachments, "item-attachment", nil, "Attachment of the item itself shown with the question, or latest_video (repeatable)")

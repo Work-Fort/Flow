@@ -99,7 +99,7 @@ func seedUnanimousGate(t *testing.T) unanimousGateFixture {
 	}
 	instID := seedInstance(t, store, tmpl)
 	return unanimousGateFixture{
-		Store: store, Svc: workflow.New(store, nil, evaluators.New()),
+		Store: store, Svc: workflow.New(store, reviewers{}, evaluators.New()),
 		TemplateID: tplID, StepA: stepA, GateStep: gateStep, StepC: stepC,
 		InstanceID: instID,
 	}
@@ -224,7 +224,7 @@ func TestAutoAdvance_WrongBranch_RejectionTransitionFirst(t *testing.T) {
 			},
 		}
 		instID := seedInstance(t, store, tmpl)
-		svc := workflow.New(store, nil, evaluators.New())
+		svc := workflow.New(store, reviewers{}, evaluators.New())
 
 		item := createItem(t, store, instID, gateStep)
 		updated, err := svc.ApproveItem(ctx, workflow.ApproveRequest{
@@ -274,7 +274,7 @@ func TestAutoAdvance_WrongBranch_RejectionTransitionFirst(t *testing.T) {
 			},
 		}
 		instID := seedInstance(t, store, tmpl)
-		svc := workflow.New(store, nil, evaluators.New())
+		svc := workflow.New(store, reviewers{}, evaluators.New())
 
 		item := createItem(t, store, instID, gateStep)
 		updated, err := svc.ApproveItem(ctx, workflow.ApproveRequest{

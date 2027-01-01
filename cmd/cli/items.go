@@ -87,7 +87,7 @@ func newItemsCmd() *cobra.Command {
 
 To record that an item waits for another one, use --depends-on with "create"
 or "update". It links the two items, which
-"link --adapter flow --type blocked_by|blocks|related --external-id <wi_id>"
+"link --adapter flow --type blocked_by|blocks|related|required_approval --external-id <wi_id>"
 does too. "get" shows what an item depends on and its open blockers.`,
 		Example: `  # wi_1 waits until wi_2 is done
   flow items update wi_1 --depends-on wi_2
@@ -653,12 +653,13 @@ func newItemsLinkCmd(opts *cliOptions) *cobra.Command {
 		Short: "Link a work item to another one, or to an external forge object",
 		Long: `Link a work item to another one, or to an external forge object.
 
-"link <item-id> --adapter flow --type blocked_by|blocks|related --external-id <wi_id>"
+"link <item-id> --adapter flow --type blocked_by|blocks|related|required_approval --external-id <wi_id>"
 links two items, also of different instances, and saves the link on both:
 
-  blocked_by  <item-id> waits until <wi_id> is done
-  blocks      <wi_id> waits until <item-id> is done
-  related     neither waits
+  blocked_by         <item-id> waits until <wi_id> is done
+  blocks             <wi_id> waits until <item-id> is done
+  required_approval  <item-id> waits until the gates of <wi_id> approve it
+  related            neither waits
 
 When an item's last open blocker is done, Flow posts it and, if the instance's
 runtime config sets auto_start, starts the item or its worker.`,
@@ -691,7 +692,7 @@ runtime config sets auto_start, starts the item or its worker.`,
 		},
 	}
 	cmd.Flags().StringVar(&adapter, "adapter", "", "Adapter name: flow for another work item, or a forge (combine, github)")
-	cmd.Flags().StringVar(&serviceType, "type", "", "External service object type (issue, pull_request, branch); with --adapter flow and another item's ID: related, blocks or blocked_by")
+	cmd.Flags().StringVar(&serviceType, "type", "", "External service object type (issue, pull_request, branch); with --adapter flow and another item's ID: related, blocks, blocked_by or required_approval")
 	cmd.Flags().StringVar(&externalID, "external-id", "", "External identifier (e.g. owner/repo#42); with --adapter flow, the other item's ID")
 	cmd.Flags().StringVar(&linkURL, "link-url", "", "Canonical web URL")
 	_ = cmd.MarkFlagRequired("adapter")

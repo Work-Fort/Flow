@@ -136,7 +136,7 @@ type RuleGateCard struct {
 	// that rejects.
 	Options []RuleGateCardOption `json:"options,omitempty" yaml:"options,omitempty"`
 	// AllowOther allows a free-text answer, applied as OtherAction
-	// ("approve" or "reject") with the text as the comment.
+	// ("reject", or empty for nothing) with the text as the comment.
 	AllowOther  *bool  `json:"allow_other,omitempty" yaml:"allow_other,omitempty"`
 	OtherAction string `json:"other_action,omitempty" yaml:"other_action,omitempty"`
 	// For are the only handles whose answers count; empty is anyone.
@@ -204,6 +204,9 @@ const DefaultRuleLinkType = "related"
 const (
 	LinkTypeBlocks    = "blocks"
 	LinkTypeBlockedBy = "blocked_by"
+	// LinkTypeRequiredApproval is a blocked_by link that only the blocker's
+	// approval satisfies. Flow stores it as blocked_by with RequiredApproval set.
+	LinkTypeRequiredApproval = "required_approval"
 )
 
 // InverseLinkType returns the type of the reverse link of a link of type
@@ -675,9 +678,9 @@ const maxRuleGateCardOptions = 10
 
 func validateRuleGateCard(g *RuleGateCard) error {
 	switch g.OtherAction {
-	case "", "approve", "reject":
+	case "", "reject":
 	default:
-		return fmt.Errorf("%w: gate_card.other_action must be approve or reject, not %q", ErrValidation, g.OtherAction)
+		return fmt.Errorf("%w: gate_card.other_action must be reject or empty, not %q: notes never approve", ErrValidation, g.OtherAction)
 	}
 	if len(g.Options) > maxRuleGateCardOptions {
 		return fmt.Errorf("%w: gate_card has at most %d options", ErrValidation, maxRuleGateCardOptions)

@@ -51,6 +51,9 @@ type stepApprovalResponse struct {
 
 	RequireSignature      bool `json:"require_signature,omitempty" doc:"Refuse approvals and rejections without a signature. Flow only checks that there is one, never that it is valid."`
 	AllowNonApproverClose bool `json:"allow_non_approver_close,omitempty" doc:"Let callers with work_item:transition but without approver_role_id take a close_without_publishing transition from the gate to a terminal step, with a reason"`
+
+	HumanOnly        bool     `json:"human_only,omitempty" doc:"Only a person who signed in themselves may approve or reject. No policy grant replaces that."`
+	AllowedApprovers []string `json:"allowed_approvers,omitempty" doc:"Only these principals or usernames may approve or reject, in any letter case"`
 }
 
 type transitionResponse struct {
@@ -88,6 +91,8 @@ type externalLinkResponse struct {
 	Adapter     string `json:"adapter"`
 	ExternalID  string `json:"external_id"`
 	URL         string `json:"url,omitempty"`
+
+	RequiredApproval bool `json:"required_approval,omitempty" doc:"The blocked item waits for the approval of the blocking one, not only for its end"`
 }
 
 type templateDetailResponse struct {
@@ -174,6 +179,9 @@ type stepApprovalInput struct {
 
 	RequireSignature      bool `json:"require_signature,omitempty" doc:"Refuse approvals and rejections without a signature. Flow only checks that there is one, never that it is valid."`
 	AllowNonApproverClose bool `json:"allow_non_approver_close,omitempty" doc:"Let callers with work_item:transition but without approver_role_id take a close_without_publishing transition from the gate to a terminal step, with a reason"`
+
+	HumanOnly        bool     `json:"human_only,omitempty" doc:"Only a person who signed in themselves may approve or reject. No policy grant replaces that."`
+	AllowedApprovers []string `json:"allowed_approvers,omitempty" doc:"Only these principals or usernames may approve or reject, in any letter case"`
 }
 
 type transitionInput struct {
@@ -476,7 +484,7 @@ type ExternalLinkOutput struct {
 type UpsertExternalLinkInput struct {
 	ID   string `path:"id" doc:"Work item ID"`
 	Body struct {
-		ServiceType string `json:"service_type" doc:"External object type (issue, pull_request, branch)" minLength:"1"`
+		ServiceType string `json:"service_type" doc:"External object type (issue, pull_request, branch); with adapter flow: blocks, blocked_by, required_approval (blocked_by until the other item is approved) or related" minLength:"1"`
 		Adapter     string `json:"adapter" doc:"Forge adapter name (combine, github)" minLength:"1"`
 		ExternalID  string `json:"external_id" doc:"External identifier (e.g. owner/repo#42)" minLength:"1"`
 		URL         string `json:"url,omitempty" doc:"Canonical web URL"`
@@ -744,7 +752,7 @@ type CreateGateCardInput struct {
 		Question          string               `json:"question,omitempty" doc:"Question text; defaults to one naming the item and its step"`
 		Options           []gateCardOptionBody `json:"options,omitempty" doc:"Options (at most 10); default a single Approve option with a free-text answer that rejects"`
 		AllowOther        *bool                `json:"allow_other,omitempty" doc:"Allow a free-text answer, applied as other_action with the text as comment"`
-		OtherAction       string               `json:"other_action,omitempty" doc:"What a free-text answer does: approve, reject or empty (ignored)"`
+		OtherAction       string               `json:"other_action,omitempty" doc:"What a free-text answer does: reject or empty (ignored). Notes never approve."`
 		For               []string             `json:"for,omitempty" doc:"Only these handles' answers count"`
 		AttachmentIDs     []string             `json:"attachment_ids,omitempty" doc:"Sharkfin attachments shown with the question, which the signed-in person must be able to read in Sharkfin (403 otherwise, also for API keys and client certificates); Flow uploads copies it owns. The first video of attachment_ids, then item_attachment_ids, plays inside the card"`
 		ItemAttachmentIDs []string             `json:"item_attachment_ids,omitempty" doc:"Attachments of this work item shown with the question, or latest_video for its newest video; at most 10 together with attachment_ids"`

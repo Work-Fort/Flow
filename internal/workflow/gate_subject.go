@@ -65,6 +65,9 @@ func (s *Service) resolveSubjectConfig(ctx context.Context, cfg *domain.GateSubj
 	if cfg.Kind == domain.GateKindPeerRevision {
 		return s.peerSubject(ctx, item)
 	}
+	if cfg.Kind == domain.GateKindWorkItemContent {
+		return s.contentSubject(ctx, item)
+	}
 	resolver := s.subjectResolvers[cfg.Kind]
 	if len(cfg.Params) == 0 {
 		if resolver != nil {
@@ -329,6 +332,10 @@ const (
 type Approver struct {
 	Kind      string
 	Principal string
+	// Verified reports that the caller's own sign-in or credential, or for an
+	// answer in chat Hive's directory, proves who they are. A key under another
+	// one's name does not.
+	Verified bool
 }
 
 // ApproverOf names the principal of a caller by its sign-in. A caller that is

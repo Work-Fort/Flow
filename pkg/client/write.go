@@ -103,6 +103,11 @@ type StepApprovalInput struct {
 	// AllowNonApproverClose lets callers without the approver role close items
 	// from the gate into a terminal step.
 	AllowNonApproverClose bool `json:"allow_non_approver_close,omitempty"`
+	// HumanOnly lets only a person who signed in themselves approve or reject.
+	HumanOnly bool `json:"human_only,omitempty"`
+	// AllowedApprovers, when not empty, are the only principals or usernames
+	// that may approve or reject.
+	AllowedApprovers []string `json:"allowed_approvers,omitempty"`
 }
 
 // StepInput is a step as template updates take it. The ID is chosen by the

@@ -217,7 +217,7 @@ func TestPRRework_RepublishUpdatesSamePR(t *testing.T) {
 	// The earlier approval does not count at the gate any more.
 	w := f.item(t)
 	tmpl, _ := f.store.GetTemplate(ctx, BuiltinDualForgeSDLCTemplateID)
-	if a, r, err := f.svc.approvalCounts(ctx, tmpl, w); err != nil || a != 0 || r != 0 {
+	if a, r, err := f.svc.approvalCounts(ctx, tmpl, w, nil); err != nil || a != 0 || r != 0 {
 		t.Fatalf("approvals after rework = %d/%d, %v", a, r, err)
 	}
 	opened := f.forge.opened

@@ -27,11 +27,19 @@ func openStore(t *testing.T) domain.Store {
 	return s
 }
 
+// reviewers is an identity provider by which every agent is a reviewer: a gate
+// with an approver role refuses everyone without one.
+type reviewers struct{ domain.IdentityProvider }
+
+func (reviewers) GetAgentRoles(context.Context, string) ([]domain.IdentityRole, error) {
+	return []domain.IdentityRole{{ID: "reviewer"}}, nil
+}
+
 // newSvc creates a workflow.Service backed by a fresh store.
 func newSvc(t *testing.T) (*workflow.Service, domain.Store) {
 	t.Helper()
 	store := openStore(t)
-	return workflow.New(store, nil, evaluators.New()), store
+	return workflow.New(store, reviewers{}, evaluators.New()), store
 }
 
 // tid generates a short prefixed test ID.
@@ -119,7 +127,7 @@ func seedTwoStep(t *testing.T) twoStepFixture {
 	}
 	instID := seedInstance(t, store, tmpl)
 	return twoStepFixture{
-		Store: store, Svc: workflow.New(store, nil, evaluators.New()),
+		Store: store, Svc: workflow.New(store, reviewers{}, evaluators.New()),
 		TemplateID: tplID, StepA: stepA, StepB: stepB,
 		TransAtoB: transAB, InstanceID: instID,
 	}
@@ -155,7 +163,7 @@ func seedGuarded(t *testing.T) guardedFixture {
 	}
 	instID := seedInstance(t, store, tmpl)
 	return guardedFixture{twoStepFixture{
-		Store: store, Svc: workflow.New(store, nil, evaluators.New()),
+		Store: store, Svc: workflow.New(store, reviewers{}, evaluators.New()),
 		TemplateID: tplID, StepA: stepA, StepB: stepB,
 		TransAtoB: transAB, InstanceID: instID,
 	}}
@@ -214,7 +222,7 @@ func seedGate(t *testing.T) gateFixture {
 	}
 	instID := seedInstance(t, store, tmpl)
 	return gateFixture{
-		Store: store, Svc: workflow.New(store, nil, evaluators.New()),
+		Store: store, Svc: workflow.New(store, reviewers{}, evaluators.New()),
 		TemplateID: tplID, StepA: stepA, GateStep: gateStep, StepC: stepC,
 		TransAtoGate: transAG, TransGateToC: transGC, TransGateToA: transGA,
 		InstanceID: instID,
@@ -260,7 +268,7 @@ func seedCycle(t *testing.T) cycleFixture {
 	}
 	instID := seedInstance(t, store, tmpl)
 	return cycleFixture{
-		Store: store, Svc: workflow.New(store, nil, evaluators.New()),
+		Store: store, Svc: workflow.New(store, reviewers{}, evaluators.New()),
 		TemplateID: tplID,
 		StepA:      stepA, StepB: stepB, StepC: stepC,
 		TransAtoB: transAB, TransBtoC: transBC, TransBtoA: transBA,
@@ -306,7 +314,7 @@ func seedMultiTrans(t *testing.T) multiTransFixture {
 	}
 	instID := seedInstance(t, store, tmpl)
 	return multiTransFixture{
-		Store: store, Svc: workflow.New(store, nil, evaluators.New()),
+		Store: store, Svc: workflow.New(store, reviewers{}, evaluators.New()),
 		TemplateID: tplID,
 		StepA:      stepA, StepB: stepB, StepC: stepC,
 		TransAtoB: transAB, TransAtoC: transAC,

@@ -4,6 +4,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -31,7 +32,7 @@ func TestGetStepAndTransition(t *testing.T) {
 		if (got.Approval == nil) != (want.Approval == nil) {
 			t.Fatalf("GetStep(%s) approval = %+v, want %+v", want.ID, got.Approval, want.Approval)
 		}
-		if want.Approval != nil && *got.Approval != *want.Approval {
+		if want.Approval != nil && !reflect.DeepEqual(got.Approval, want.Approval) {
 			t.Errorf("GetStep(%s) approval = %+v, want %+v", want.ID, got.Approval, want.Approval)
 		}
 		got.Approval, want.Approval = nil, nil

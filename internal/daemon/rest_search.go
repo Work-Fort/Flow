@@ -378,7 +378,7 @@ func actionCallerOf(ctx context.Context, svc *workflow.Service) workflow.ActionC
 	// An item assigned by username may be stored under the caller's
 	// directory principal; match it as the caller's too. ids[0] stays first.
 	ids = svc.CallerAliases(ctx, ids)
-	return workflow.ActionCaller{IDs: ids, AuthMethod: id.AuthMethod, Groups: id.Groups}
+	return workflow.ActionCaller{IDs: ids, AuthMethod: id.AuthMethod, Groups: id.Groups, Approver: approverOf(ctx, svc)}
 }
 
 // scope is the instances and templates a search covers.

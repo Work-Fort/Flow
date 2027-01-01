@@ -147,7 +147,7 @@ func (s *Service) unblockedSince(ctx context.Context, g *domain.BlockGraph, f *i
 	var last *domain.WorkItem
 	var at time.Time
 	for _, id := range g.Blockers[w.ID] {
-		done, b, err := f.doneID(ctx, id)
+		done, b, err := f.blockerDone(ctx, g, w.ID, id)
 		if err != nil || !done {
 			return nil, at, err
 		}

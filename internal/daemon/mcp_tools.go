@@ -510,6 +510,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				CallerIDs:         callerIDs(ctx),
 				CallerGroups:      callerGroups(ctx),
 				Caller:            approverOf(ctx, deps.Svc),
+				AuthMethod:        callerAuthMethod(ctx),
 				Actor:             actionActor(ctx, deps.Authz, false),
 				Authorize: func(ctx context.Context, capability string) error {
 					return deps.Authz.Authorize(ctx, capability, deps.Authz.ResolveWorkItemProject(ctx, id))
@@ -547,6 +548,8 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 					AgentID:    agentID,
 					CallerIDs:  callerIDs(ctx),
 					Comment:    comment,
+					AuthMethod: callerAuthMethod(ctx),
+					Approver:   approverOf(ctx, deps.Svc),
 				})
 				if err != nil {
 					return mcp.NewToolResultError(err.Error()), nil

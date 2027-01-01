@@ -131,6 +131,11 @@ func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTe
 			return err
 		}
 	}
+	if publishes(tmpl, transitionID) {
+		if err := s.requireApprovals(ctx, item.ID); err != nil {
+			return err
+		}
+	}
 	ran := false
 	for _, h := range tmpl.IntegrationHooks {
 		if h.TransitionID != transitionID || !isBlockingForgeHook(h) {

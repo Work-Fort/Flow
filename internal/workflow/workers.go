@@ -496,7 +496,8 @@ func (s *Service) storeTeardownWith(ctx context.Context, rec *domain.WorkerTeard
 // items wait for a VM slot the new one joins the queue, and so it does while it
 // has no agent provider to use. A start of an instance with a slot_share always
 // goes through the queue, whose passes count the slots one start at a time.
-// Nothing starts for an item that is assigned to a person (person.go), and a start
+// Nothing starts for an item that is assigned to a person (person.go) or depends on
+// one that is not approved (required_approval.go), and a start
 // during a hold or a pause in Hive waits for its end.
 //
 // The start is stored before it runs and the record is removed once its
@@ -536,6 +537,9 @@ func (s *Service) queueSpawn(inst *domain.WorkflowInstance, spec domain.WorkerSp
 			log.Warn("worker start: assignee not checked", "work_item", spec.WorkItemID, "err", err)
 		} else if person, ok := s.waitsForPerson(ctx, item); ok {
 			s.skipForPerson(ctx, inst, item, person)
+			return
+		}
+		if s.startNeedsApproval(ctx, inst, spec.WorkItemID) {
 			return
 		}
 		if held, ok := s.startHeld(ctx, spec.WorkItemID); ok {

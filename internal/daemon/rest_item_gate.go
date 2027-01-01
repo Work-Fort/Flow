@@ -37,7 +37,15 @@ func approverOf(ctx context.Context, svc *workflow.Service) workflow.Approver {
 		return workflow.Approver{}
 	}
 	person := id.AuthMethod == workflow.AuthMethodOIDC && !id.Agent
-	return svc.ApproverOf(ctx, id.Subject, id.CanonicalName(), person, id.External)
+	who := svc.ApproverOf(ctx, id.Subject, id.CanonicalName(), person, id.External)
+	_, notSignedIn := signedInPerson(ctx)
+	who.Verified = notSignedIn == nil || hasAgentCredential(id) && who.Kind == workflow.ApproverAgent
+	return who
+}
+
+// linkCaller is the authenticated caller, for the removal of links.
+func linkCaller(ctx context.Context, svc *workflow.Service) workflow.LinkCaller {
+	return workflow.LinkCaller{Name: callerID(ctx), AuthMethod: callerAuthMethod(ctx), Groups: callerGroups(ctx), Approver: approverOf(ctx, svc)}
 }
 
 // rejectRequest is approveRequest for a rejection.

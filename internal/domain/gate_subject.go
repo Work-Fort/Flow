@@ -25,6 +25,20 @@ var (
 	ErrGateSubjectMismatch = errors.New("approval is not for the saved subject")
 )
 
+// GateKindWorkItemContent is the subject kind of a gate that approves the work
+// item's own description and attachments as they are.
+const GateKindWorkItemContent = "work_item_content"
+
+const (
+	// AuditEventGateApprovalInvalidated: what was approved at a gate changed
+	// afterwards, so the approval ended and the item went back.
+	AuditEventGateApprovalInvalidated AuditEventType = "gate_approval_invalidated"
+	// AuditEventRequiredApprovalRemoved: someone who may decide at the blocking
+	// gate removed the link to an item whose approval was still required. It is
+	// not an approval.
+	AuditEventRequiredApprovalRemoved AuditEventType = "required_approval_removed"
+)
+
 // AuditEventGateSubjectFrozen: an item entered a gate and Flow saved what an
 // approval there is for.
 const AuditEventGateSubjectFrozen AuditEventType = "gate_subject_frozen"
@@ -33,8 +47,8 @@ const AuditEventGateSubjectFrozen AuditEventType = "gate_subject_frozen"
 // action, saved when an item enters the gate. String values may hold
 // {{item.id}}, {{item.instance_id}} and {{field.NAME}}. A config has either
 // Params, which a resolver of Kind turns into the action (and checks), or Ref
-// and Details, which are the action as they are. For GateKindPeerRevision it has
-// none of them.
+// and Details, which are the action as they are. For GateKindPeerRevision and
+// GateKindWorkItemContent it has none of them.
 type GateSubjectConfig struct {
 	// Kind is an open lowercase name of the action.
 	Kind    string              `json:"kind"`
@@ -64,9 +78,9 @@ func (c *GateSubjectConfig) Validate() error {
 	if !gateSubjectKind.MatchString(c.Kind) {
 		return fmt.Errorf("%w: approval subject: kind %q must be lowercase letters, digits, '.', '_' or '-'", ErrValidation, c.Kind)
 	}
-	if c.Kind == GateKindPeerRevision {
+	if c.Kind == GateKindPeerRevision || c.Kind == GateKindWorkItemContent {
 		if len(c.Params) > 0 || c.Ref != "" || len(c.Details) > 0 {
-			return fmt.Errorf("%w: approval subject: %s takes only the kind; Flow knows the revision", ErrValidation, c.Kind)
+			return fmt.Errorf("%w: approval subject: %s takes only the kind; Flow works out the rest", ErrValidation, c.Kind)
 		}
 		return nil
 	}
@@ -96,6 +110,9 @@ func ValidateGateSubjects(steps []Step) error {
 		if a := st.Approval; a != nil && st.Type != StepTypeGate && (a.RequireSignature || a.AllowNonApproverClose) {
 			return fmt.Errorf("%w: step %q: only a gate step can have require_signature or allow_non_approver_close", ErrValidation, st.Key)
 		}
+		if err := validatePinnedApproval(st); err != nil {
+			return err
+		}
 		if st.Approval == nil || st.Approval.Subject == nil {
 			continue
 		}
@@ -105,6 +122,34 @@ func ValidateGateSubjects(steps []Step) error {
 		if err := st.Approval.Subject.Validate(); err != nil {
 			return fmt.Errorf("step %q: %w", st.Key, err)
 		}
+	}
+	return nil
+}
+
+// validatePinnedApproval checks who a step lets approve. A gate that nobody, or
+// not enough people, could ever approve is refused, and so is one that opens
+// without any approval.
+func validatePinnedApproval(st Step) error {
+	a := st.Approval
+	if a == nil || !a.HumanOnly && len(a.AllowedApprovers) == 0 {
+		return nil
+	}
+	if st.Type != StepTypeGate {
+		return fmt.Errorf("%w: step %q: only a gate step can have human_only or allowed_approvers", ErrValidation, st.Key)
+	}
+	if a.RequiredApprovers < 1 {
+		return fmt.Errorf("%w: step %q: human_only and allowed_approvers need required_approvers of at least 1", ErrValidation, st.Key)
+	}
+	seen := map[string]bool{}
+	for _, name := range a.AllowedApprovers {
+		key := strings.ToLower(strings.TrimSpace(name))
+		if key == "" || seen[key] {
+			return fmt.Errorf("%w: step %q: allowed_approvers has an empty or repeated name %q", ErrValidation, st.Key, name)
+		}
+		seen[key] = true
+	}
+	if len(seen) > 0 && a.RequiredApprovers > len(seen) {
+		return fmt.Errorf("%w: step %q: required_approvers is %d, but allowed_approvers has only %d", ErrValidation, st.Key, a.RequiredApprovers, len(seen))
 	}
 	return nil
 }

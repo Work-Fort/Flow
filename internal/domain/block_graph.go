@@ -9,16 +9,25 @@ type BlockGraph struct {
 	Blockers map[string][]string
 	// Blocked maps an item to the items it blocks.
 	Blocked map[string][]string
+	// Required holds the {blocked, blocker} pairs whose link was marked as a
+	// required approval. Their blocker may be gone.
+	Required map[[2]string]bool
 }
 
 // NewBlockGraph builds the graph of links, ignoring those that are not
 // blocking links between items. A link stored in one direction only counts
 // like one stored both ways.
 func NewBlockGraph(links []ExternalLink) *BlockGraph {
-	g := &BlockGraph{Blockers: map[string][]string{}, Blocked: map[string][]string{}}
+	g := &BlockGraph{Blockers: map[string][]string{}, Blocked: map[string][]string{}, Required: map[[2]string]bool{}}
 	for i := range links {
 		blocker, blocked, ok := links[i].BlockedPair()
-		if !ok || blocker == "" || blocked == "" || blocker == blocked || slices.Contains(g.Blockers[blocked], blocker) {
+		if !ok || blocker == "" || blocked == "" || blocker == blocked {
+			continue
+		}
+		if links[i].RequiredApproval {
+			g.Required[[2]string{blocked, blocker}] = true
+		}
+		if slices.Contains(g.Blockers[blocked], blocker) {
 			continue
 		}
 		g.Blockers[blocked] = append(g.Blockers[blocked], blocker)
@@ -60,13 +69,21 @@ func (l *ExternalLink) BlockedPair() (blocker, blocked string, ok bool) {
 	switch l.ServiceType {
 	case LinkTypeBlocks:
 		return l.WorkItemID, l.ExternalID, true
-	case LinkTypeBlockedBy:
+	case LinkTypeBlockedBy, LinkTypeRequiredApproval:
 		return l.ExternalID, l.WorkItemID, true
 	}
 	return "", "", false
 }
 
+// Normalize turns a required_approval link between items into the blocked_by
+// link with RequiredApproval that Flow stores for it.
+func (l *ExternalLink) Normalize() {
+	if l.Adapter == RuleLinkAdapter && l.ServiceType == LinkTypeRequiredApproval {
+		l.ServiceType, l.RequiredApproval = LinkTypeBlockedBy, true
+	}
+}
+
 // Inverse returns the reverse of a link between items, without a URL.
 func (l *ExternalLink) Inverse() ExternalLink {
-	return ExternalLink{WorkItemID: l.ExternalID, ServiceType: InverseLinkType(l.ServiceType), Adapter: l.Adapter, ExternalID: l.WorkItemID}
+	return ExternalLink{RequiredApproval: l.RequiredApproval, WorkItemID: l.ExternalID, ServiceType: InverseLinkType(l.ServiceType), Adapter: l.Adapter, ExternalID: l.WorkItemID}
 }

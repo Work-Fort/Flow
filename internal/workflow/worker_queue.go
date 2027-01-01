@@ -732,6 +732,10 @@ func (s *Service) attemptQueuedSpawn(ctx context.Context, q *domain.QueuedSpawn,
 			return spawnDropped
 		}
 	}
+	if err := s.requireApprovals(ctx, item.ID); err != nil {
+		log.Info("queued worker start waits", "work_item", item.ID, "err", err)
+		return spawnDropped // still stored; tried again on the next pass
+	}
 
 	if q.RunID == "" { // stored by an older version
 		q.RunID = newWorkerRunID()

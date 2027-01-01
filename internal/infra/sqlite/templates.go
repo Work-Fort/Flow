@@ -76,11 +76,12 @@ func (s *Store) CreateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO steps (id, template_id, key, name, type, position,
-			approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json, approval_require_signature, approval_allow_non_approver_close)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json, approval_require_signature, approval_allow_non_approver_close, approval_human_only, approval_allowed_approvers_json)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			step.ID, step.TemplateID, step.Key, step.Name, string(step.Type), step.Position,
 			approvalMode, approvalRequired, approvalApproverRoleID, approvalRejectionStepID, approvalNoSelfApproval, timedWakeText(step.TimedWake), gateSubjectConfigText(step.Approval),
-			step.Approval != nil && step.Approval.RequireSignature, step.Approval != nil && step.Approval.AllowNonApproverClose)
+			step.Approval != nil && step.Approval.RequireSignature, step.Approval != nil && step.Approval.AllowNonApproverClose,
+			step.Approval != nil && step.Approval.HumanOnly, allowedApproversText(step.Approval))
 		if err != nil {
 			return fmt.Errorf("insert step %q: %w", step.Key, err)
 		}
@@ -141,7 +142,7 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 	// Steps
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, template_id, key, name, type, position,
-		approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json, approval_require_signature, approval_allow_non_approver_close
+		approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json, approval_require_signature, approval_allow_non_approver_close, approval_human_only, approval_allowed_approvers_json
 		FROM steps WHERE template_id = ? ORDER BY position`, id)
 	if err != nil {
 		return nil, fmt.Errorf("list steps: %w", err)
@@ -155,9 +156,10 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 		var approvalRejectionStepID sql.NullString
 		var approvalNoSelfApproval bool
 		var timedWake, subject string
-		var requireSignature, nonApproverClose bool
+		var requireSignature, nonApproverClose, humanOnly bool
+		var allowed string
 		if err := rows.Scan(&step.ID, &step.TemplateID, &step.Key, &step.Name, &step.Type, &step.Position,
-			&approvalMode, &approvalRequired, &approvalApproverRoleID, &approvalRejectionStepID, &approvalNoSelfApproval, &timedWake, &subject, &requireSignature, &nonApproverClose); err != nil {
+			&approvalMode, &approvalRequired, &approvalApproverRoleID, &approvalRejectionStepID, &approvalNoSelfApproval, &timedWake, &subject, &requireSignature, &nonApproverClose, &humanOnly, &allowed); err != nil {
 			return nil, fmt.Errorf("scan step: %w", err)
 		}
 		if step.TimedWake, err = timedWakeFromText(timedWake); err != nil {
@@ -171,9 +173,12 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 				RejectionStepID:   approvalRejectionStepID.String,
 				NoSelfApproval:    approvalNoSelfApproval,
 
-				RequireSignature: requireSignature, AllowNonApproverClose: nonApproverClose,
+				RequireSignature: requireSignature, AllowNonApproverClose: nonApproverClose, HumanOnly: humanOnly,
 			}
 			if step.Approval.Subject, err = gateSubjectConfigFromText(subject); err != nil {
+				return nil, fmt.Errorf("step %q: %w", step.ID, err)
+			}
+			if step.Approval.AllowedApprovers, err = allowedApproversFromText(allowed); err != nil {
 				return nil, fmt.Errorf("step %q: %w", step.ID, err)
 			}
 		}
@@ -252,13 +257,14 @@ func (s *Store) GetStep(ctx context.Context, id string) (*domain.Step, error) {
 	var approvalRequired sql.NullInt64
 	var noSelfApproval bool
 	var timedWake, subject string
-	var requireSignature, nonApproverClose bool
+	var requireSignature, nonApproverClose, humanOnly bool
+	var allowed string
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, template_id, key, name, type, position,
-		approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json, approval_require_signature, approval_allow_non_approver_close
+		approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json, approval_require_signature, approval_allow_non_approver_close, approval_human_only, approval_allowed_approvers_json
 		FROM steps WHERE id = ?`, id,
 	).Scan(&step.ID, &step.TemplateID, &step.Key, &step.Name, &step.Type, &step.Position,
-		&approvalMode, &approvalRequired, &approverRoleID, &rejectionStepID, &noSelfApproval, &timedWake, &subject, &requireSignature, &nonApproverClose)
+		&approvalMode, &approvalRequired, &approverRoleID, &rejectionStepID, &noSelfApproval, &timedWake, &subject, &requireSignature, &nonApproverClose, &humanOnly, &allowed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: step %q", domain.ErrNotFound, id)
 	}
@@ -276,9 +282,12 @@ func (s *Store) GetStep(ctx context.Context, id string) (*domain.Step, error) {
 			RejectionStepID:   rejectionStepID.String,
 			NoSelfApproval:    noSelfApproval,
 
-			RequireSignature: requireSignature, AllowNonApproverClose: nonApproverClose,
+			RequireSignature: requireSignature, AllowNonApproverClose: nonApproverClose, HumanOnly: humanOnly,
 		}
 		if step.Approval.Subject, err = gateSubjectConfigFromText(subject); err != nil {
+			return nil, fmt.Errorf("step %q: %w", step.ID, err)
+		}
+		if step.Approval.AllowedApprovers, err = allowedApproversFromText(allowed); err != nil {
 			return nil, fmt.Errorf("step %q: %w", step.ID, err)
 		}
 	}

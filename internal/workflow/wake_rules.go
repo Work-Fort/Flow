@@ -164,6 +164,8 @@ func readyPriority(p domain.Priority) int {
 type itemFinality struct {
 	s     *Service
 	final map[string]map[string]bool // template ID -> final steps
+	// approvals: see approved.
+	approvals map[string]bool
 }
 
 // done reports whether the item is at a final step. A missing item no longer
@@ -196,11 +198,12 @@ func (f *itemFinality) doneID(ctx context.Context, id string) (bool, *domain.Wor
 	return done, w, err
 }
 
-// openBlockers returns the IDs of the items blocking id that are not done.
+// openBlockers returns the IDs of the items blocking id that are not done, or not
+// approved where that is needed.
 func (s *Service) openBlockers(ctx context.Context, g *domain.BlockGraph, f *itemFinality, id string) ([]string, error) {
 	var open []string
 	for _, b := range g.Blockers[id] {
-		done, _, err := f.doneID(ctx, b)
+		done, _, err := f.blockerDone(ctx, g, id, b)
 		if err != nil {
 			return nil, err
 		}
