@@ -336,6 +336,7 @@ func TestCreateGateCard(t *testing.T) {
 		"no label":               {WorkItemID: w.ID, Options: []domain.GateCardOption{{Action: "approve"}}},
 		"same id":                {WorkItemID: w.ID, Options: []domain.GateCardOption{{ID: "A", Label: "a", Action: "approve"}, {ID: "A", Label: "b", Action: "reject"}}},
 		"bad other":              {WorkItemID: w.ID, OtherAction: "merge"},
+		"other approves":         {WorkItemID: w.ID, OtherAction: "approve"},
 		"unreadable attachment":  {WorkItemID: w.ID, AttachmentIDs: []string{"att_missing"}, Person: testPerson},
 		"empty attachment":       {WorkItemID: w.ID, AttachmentIDs: []string{" "}, Person: testPerson},
 	} {
@@ -472,7 +473,9 @@ func TestAnswerGateCard_FreeTextRejectsWithNotes(t *testing.T) {
 
 // A card that names nobody asks the authorizer, with the handle as sent; a card
 // that names the responder does not.
-func TestAnswerGateCard_NeedsGrantUnlessNamed(t *testing.T) {
+// TestAnswerGateCard_NeedsGrant checks that answering takes the grant that
+// approving in Flow does, also for someone whom the card names.
+func TestAnswerGateCard_NeedsGrant(t *testing.T) {
 	ctx := context.Background()
 	f := newGateCardFixture(t)
 	var asked []string
@@ -521,8 +524,11 @@ func TestAnswerGateCard_NeedsGrantUnlessNamed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out := answer(named, 4, "guest", []string{"A"}, ""); out != GateCardOutcomeApproved || len(asked) != 3 {
+	if out := answer(named, 4, "guest", []string{"A"}, ""); out != GateCardOutcomeDenied || len(asked) != 4 {
 		t.Fatalf("named = %s, asked %v", out, asked)
+	}
+	if f.stepOf(t, w2.ID) != "stp_review" || len(f.approvals(t, w2.ID)) != 0 {
+		t.Fatal("naming someone on a card gave them the right to approve")
 	}
 }
 
@@ -600,6 +606,7 @@ func TestRules_GateCardAction(t *testing.T) {
 func TestValidateRules_GateCard(t *testing.T) {
 	for name, g := range map[string]*domain.RuleGateCard{
 		"bad other":         {OtherAction: "merge"},
+		"other approves":    {OtherAction: "approve"},
 		"no label":          {Options: []domain.RuleGateCardOption{{Action: "approve"}}},
 		"bad action":        {Options: []domain.RuleGateCardOption{{Label: "x", Action: "merge"}}},
 		"reject transition": {Options: []domain.RuleGateCardOption{{Label: "x", Action: "reject", Transition: "rework"}}},

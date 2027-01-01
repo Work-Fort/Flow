@@ -1705,6 +1705,29 @@ IDs that don't exist are skipped and listed. An item keeps its key when the key 
 at the steps it prints: with `"auto_start": "unblocked"`, an item whose blockers are all done may start at the next
 daemon start.
 
+#### Required approvals
+
+Some dependencies need an approval, not just a finished blocker:
+
+- the blocker's template has a gate that says who approves: `human_only`, `allowed_approvers`, `approver_role_id` or
+  `required_approvers` above 1. Every `blocked_by` link to such an item is a required approval;
+- the link was made as one. Flow saves it as `blocked_by` with `required_approval: true`. The blocker's template needs a
+  gate (422 otherwise):
+
+```sh
+flow items link <item> --adapter flow --type required_approval --external-id <blocker>
+```
+
+Such a blocker counts only when it ended through its gate's approval, by enough approvers the gate still accepts, and is
+still what they approved. Closed without publishing, rejected, missing or edited since, it still blocks. Until it counts,
+the waiting item gets no worker (auto-start, restart, resume and queued starts), takes no transition forward, and
+publishes and merges nothing. It can still be sent back or closed. Flow audits a withheld worker as
+`worker_skipped_for_approval`.
+
+Removing the link of an open required approval, from either item, takes someone who may decide at the blocker's gate
+(403 otherwise). It takes a person who signed in themselves if the gate needs several approvers, or if no such gate or
+blocker is left. Flow audits it as `required_approval_removed`; the blocker is not approved by it.
+
 ## MCP tools
 
 | Tool | Description |
@@ -1766,6 +1789,9 @@ flow items gate-card <item-id> --for kaz \
 flow items gate-cards <item-id>   # the item's cards, newest first
 ```
 
+Notes never approve: a free-text answer rejects or does nothing (`other_action: approve` is refused), and an approval
+with notes rejects if `other_action` is `reject`, else changes nothing.
+
 REST: `POST /v1/items/{id}/gate-card` and `GET /v1/items/{id}/gate-cards`; the
 `gate_card` rule action posts one automatically (say on `item.entered_step`).
 Without options the card has a single Approve option and a free-text answer
@@ -1799,11 +1825,12 @@ Sharkfin delivers the answer (`a2ui.responded`) to `POST /v1/webhooks/sharkfin`
 (needs [`webhook:receive:sharkfin`](#webhook-permissions)). Flow applies it as the responder's approval or rejection:
 the gate's guards, approver role and self-approval checks apply to the
 responder, so a card does not let an agent past a gate whose transitions keep it
-out. While a policy is active, a card without `for` counts only answers from people and
+out. While a policy is active, a card counts only answers from people and
 agents whose handle holds `work_item:write` on the item's project; others are refused with
-reason `no_grant`. The handle is compared exactly as Sharkfin sends it (without `@`), and with a
+reason `no_grant`. `for` only narrows who may answer; it grants nothing. The handle is compared exactly as Sharkfin sends it (without `@`), and with a
 person's subject from Hive's directory. Groups of their sign-in token are unknown there: only groups of
-the policy count. So name the people in `for`, or in the policy. Answers from handles outside the card's `for`, answers to superseded or
+the policy count. So name the people in the policy. A gate with an `approver_role_id` therefore refuses a person's
+answer: they decide in Flow. Answers from handles outside the card's `for`, answers to superseded or
 resolved cards, and answers after the item left the step change nothing; refused
 answers are audited as `gate_card_denied`, applied ones as `gate_card_resolved`.
 Flow registers its Sharkfin webhook once: it reuses an active one with the same
@@ -1857,8 +1884,41 @@ send that `digest` as `subject_digest` (`flow approve <item> --subject-digest`,
 MCP `approve_work_item`); a missing or different one is refused with 409. Every
 entry into the gate saves a new subject, and earlier approvals do not count for
 it. Approvals keep the digest and who approved (`approver_kind`,
-`approver_principal`). Gate cards are refused at such a gate, because a card
-cannot carry the digest. Rejecting needs no digest.
+`approver_principal`). Rejecting needs no digest.
+
+A gate card there shows the subject and its digest, and its answer approves only
+that subject. If the item has another one by then, the answer changes nothing.
+Gates of kind `ceremony` and gates with `require_signature` take no cards.
+
+`"subject": {"kind": "work_item_content"}` approves the item's description and
+attachments as they are. It takes no other setting. An edit at the gate saves the
+new content as the subject, and earlier approvals stop counting. An edit after the
+approval sends the item back to the gate's rejection step (to the gate itself if it
+has none), audited as `gate_approval_invalidated`; items that need its approval wait
+again. Other subjects stay as saved while the item waits at the gate; an edit after the
+approval of the fields they are made from sends the item back in the same way.
+
+#### Who may approve
+
+Two settings in a gate step's `approval` say who decides there. They need
+`required_approvers` of at least 1:
+
+```json
+{"mode": "any", "required_approvers": 2, "human_only": true, "allowed_approvers": ["ann", "bea"], "rejection_step_id": "..."}
+```
+
+- `human_only`: only people who signed in themselves. API keys, service tokens, client certificates and agents are
+  refused (403), whatever they are granted: `policy:operate`, `super_admin` and the bootstrap key don't help. From a gate
+  card, the answer must come from a person in Hive's directory.
+- `allowed_approvers`: only these principals or usernames, ignoring case. A name that Flow can't verify, or that two
+  principals share, is refused.
+
+`required_approvers` counts different people or agents: the same one twice, or by ID and by name, is one. Only decisions
+of the current visit to the gate count. Without Hive, only people whose sign-in token has the group named in
+`approver_role_id` pass a gate with that setting; Flow can't check the role of anyone else. A merged PR doesn't close an item at a gate with one of these settings or with several approvers.
+
+Weakening such a gate in its template takes a person who signed in themselves (403 otherwise): for example dropping a
+setting, adding an approver, needing fewer, or adding a way around the gate.
 
 The web UI shows the subject on the item page and in the action drawer, and sends
 its digest with the approval. If the subject changed since it was shown, the UI

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/log"
 	"github.com/google/uuid"
@@ -194,6 +195,8 @@ type TransitionRequest struct {
 	// Caller is the authenticated caller as a principal, recorded with the
 	// transition. Internal callers leave it empty.
 	Caller Approver
+	// AuthMethod is as in ApproveRequest.
+	AuthMethod string
 	// Actor is the authenticated caller for the merge policy and for other
 	// services. Without it nothing that needs a person is done.
 	Actor *ActionActor
@@ -324,6 +327,8 @@ func newID(prefix string) string {
 //     checks have not passed (see TransitionRequest.OverrideChecks)
 //   - domain.ErrGateRequiresApproval if the item is at a gate and the transition
 //     is not marked close_without_publishing (see authorizeClose for those)
+//   - ErrApprovalRequired if the transition takes the item on although an item it
+//     depends on is not approved
 func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*domain.WorkItem, error) {
 	report, err := CleanReport(req.Report)
 	if err != nil {
@@ -389,6 +394,12 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		}
 	}
 
+	if goesForward(tmpl, tr) {
+		if err := s.requireApprovals(ctx, w.ID); err != nil {
+			return nil, err
+		}
+	}
+
 	reworkHead := ""
 	switch {
 	case reworksOpenPR(tmpl, tr.ID):
@@ -413,17 +424,9 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	// Build guard context. Populate approval counts so that guards using
 	// approval.count work correctly. The original handler left Approval
 	// zero-valued, meaning guards on approval.count always saw 0.
-	approvals, err := s.stepApprovals(ctx, tmpl, w)
+	approvedCount, rejectionCount, err := s.approvalCounts(ctx, tmpl, w, nil)
 	if err != nil {
 		return nil, err
-	}
-	approvedCount, rejectionCount := 0, 0
-	for _, a := range approvals {
-		if a.Decision == domain.ApprovalDecisionApproved {
-			approvedCount++
-		} else {
-			rejectionCount++
-		}
 	}
 
 	role, err := s.guardRole(ctx, req, tr.Guard)
@@ -485,6 +488,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 		}
 	}
 	moveCtx := withGateDecision(ctx, gateDecision{actor: actor, transitionID: tr.ID})
+	movedAt := domain.NormalizeTimestamp(time.Now()) // before anyone can decide at the new step
 	if err := s.moveItem(moveCtx, tmpl, inst, w, tr.ToStepID); err != nil {
 		if reworksPR {
 			if derr := s.store.DeletePRRework(context.WithoutCancel(ctx), w.ID); derr != nil {
@@ -513,6 +517,7 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 
 		PrincipalKind: req.Caller.Kind,
 		Principal:     req.Caller.Principal,
+		Timestamp:     movedAt,
 	}
 	if err := s.store.RecordTransition(ctx, h); err != nil {
 		return nil, err
@@ -556,6 +561,10 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 	if err != nil {
 		return nil, err
 	}
+	// Also an edit that Flow has not seen yet ends what was shown.
+	if subject, _, err = s.refreshContent(ctx, tmpl, inst, currentStep, w, subject, approver); err != nil {
+		return nil, err
+	}
 	if err := checkSubjectDigest(subject, req.SubjectDigest); err != nil {
 		return nil, err
 	}
@@ -579,6 +588,9 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 		// the item to before changing anything.
 		next := *w
 		if next.Fields, err = domain.MergeFields(w.Fields, req.FieldsPatch); err != nil {
+			return nil, err
+		}
+		if err := s.checkPatchKeepsSubject(ctx, currentStep, subject, w, &next); err != nil {
 			return nil, err
 		}
 		for _, stepID := range append([]string{currentStep.ID}, approvalTargets(tmpl, currentStep)...) {
@@ -678,14 +690,7 @@ func (s *Service) advanceApproved(ctx context.Context, g gateAdvance) error {
 		if err != nil {
 			return err
 		}
-		approvedCount, rejectionCount := 0, 0
-		for _, ap := range approvals {
-			if ap.Decision == domain.ApprovalDecisionApproved {
-				approvedCount++
-			} else {
-				rejectionCount++
-			}
-		}
+		approvedCount, rejectionCount := tallyDecisions(approvals)
 
 		shouldAdvance := false
 		switch currentStep.Approval.Mode {
@@ -704,6 +709,13 @@ func (s *Service) advanceApproved(ctx context.Context, g gateAdvance) error {
 				return recordedBut("approval recorded but auto-advance blocked", err)
 			}
 			shouldAdvance = cur.ID == subject.ID
+			if shouldAdvance && subject.Kind == domain.GateKindWorkItemContent {
+				changed, err := s.subjectChanged(ctx, currentStep, subject, w)
+				if err != nil {
+					return recordedBut("approval recorded but auto-advance blocked", err)
+				}
+				shouldAdvance = !changed
+			}
 		}
 		if shouldAdvance && subject != nil && subject.Kind == domain.GateKindCeremony {
 			// Approvals never stand in for the ceremony.
@@ -768,7 +780,13 @@ func (s *Service) advanceApproved(ctx context.Context, g gateAdvance) error {
 				}
 			}
 
+			var movedAt time.Time
 			if chosen != nil {
+				if goesForward(tmpl, chosen) || publishes(tmpl, chosen.ID) {
+					if err := s.requireApprovals(ctx, w.ID); err != nil {
+						return recordedBut("approval recorded but auto-advance blocked", err)
+					}
+				}
 				if err := refuseIceboxStart(tmpl, w, chosen.ToStepID); err != nil {
 					return recordedBut("approval recorded but auto-advance blocked", err)
 				}
@@ -797,6 +815,7 @@ func (s *Service) advanceApproved(ctx context.Context, g gateAdvance) error {
 					return recordedBut("approval recorded but auto-advance blocked", err)
 				}
 				moveCtx := withGateDecision(ctx, gateDecision{actor: approver, decision: domain.GateCardApprove, transitionID: chosen.ID, subjectID: g.subjectID})
+				movedAt = domain.NormalizeTimestamp(time.Now())
 				err := s.moveItem(moveCtx, tmpl, inst, w, chosen.ToStepID)
 				switch {
 				case errors.Is(err, domain.ErrStaleWrite):
@@ -822,6 +841,7 @@ func (s *Service) advanceApproved(ctx context.Context, g gateAdvance) error {
 
 					PrincipalKind: req.Approver.Kind,
 					Principal:     req.Approver.Principal,
+					Timestamp:     movedAt,
 				}
 				if err := s.store.RecordTransition(ctx, h); err != nil {
 					return err
@@ -852,20 +872,18 @@ func IsRecordedButBlocked(err error) bool {
 	return errors.As(err, &e)
 }
 
-// approvalCounts counts the approvals and rejections of an item at its
-// current step.
-func (s *Service) approvalCounts(ctx context.Context, tmpl *domain.WorkflowTemplate, w *domain.WorkItem) (approved, rejected int, err error) {
+// approvalCounts counts the different approvers and rejecters of an item at its
+// current step, with the decision next (nil for none) as if it was recorded.
+func (s *Service) approvalCounts(ctx context.Context, tmpl *domain.WorkflowTemplate, w *domain.WorkItem, next *domain.Approval) (approved, rejected int, err error) {
 	approvals, err := s.stepApprovals(ctx, tmpl, w)
 	if err != nil {
 		return 0, 0, err
 	}
-	for _, a := range approvals {
-		if a.Decision == domain.ApprovalDecisionApproved {
-			approved++
-		} else {
-			rejected++
-		}
+	if next != nil {
+		next.Timestamp = time.Now()
+		approvals = append(slices.Clone(approvals), next)
 	}
+	approved, rejected = tallyDecisions(approvals)
 	return approved, rejected, nil
 }
 
@@ -893,7 +911,7 @@ func approvalCandidates(tmpl *domain.WorkflowTemplate, step *domain.Step) []*dom
 // threshold, it refuses when every candidate's guard fails and one of them
 // looks at the actor (guards on approval counts alone keep their old
 // behaviour: the approval is recorded and the item stays).
-func (s *Service) checkApprover(ctx context.Context, tmpl *domain.WorkflowTemplate, step *domain.Step, w *domain.WorkItem, actor domain.GuardActor, transitionID string) (*domain.Transition, error) {
+func (s *Service) checkApprover(ctx context.Context, tmpl *domain.WorkflowTemplate, step *domain.Step, w *domain.WorkItem, actor domain.GuardActor, who Approver, transitionID string) (*domain.Transition, error) {
 	candidates := approvalCandidates(tmpl, step)
 	var explicit *domain.Transition
 	if transitionID != "" {
@@ -904,11 +922,11 @@ func (s *Service) checkApprover(ctx context.Context, tmpl *domain.WorkflowTempla
 			return nil, fmt.Errorf("%w: %s is not an approval transition of step %s", domain.ErrInvalidTransition, transitionID, step.Key)
 		}
 	}
-	approved, rejected, err := s.approvalCounts(ctx, tmpl, w)
+	approved, rejected, err := s.approvalCounts(ctx, tmpl, w, &domain.Approval{AgentID: actor.AgentID, Decision: domain.ApprovalDecisionApproved,
+		ApproverKind: who.Kind, ApproverPrincipal: who.Principal})
 	if err != nil {
 		return nil, err
 	}
-	approved++ // this approval
 	gctx := domain.GuardContext{
 		Item:     s.guardItem(ctx, w, itemFields(w)),
 		Actor:    actor,
@@ -958,6 +976,15 @@ func refuseSelfApproval(w *domain.WorkItem, ids ...string) error {
 		}
 	}
 	return nil
+}
+
+// refuseOwnApproval is refuseSelfApproval for everything the directory calls the
+// approver.
+func (s *Service) refuseOwnApproval(ctx context.Context, w *domain.WorkItem, who Approver, names ...string) error {
+	if who.Principal != "" {
+		names = append(names, who.Principal)
+	}
+	return refuseSelfApproval(w, s.CallerAliases(ctx, names)...)
 }
 
 // RefusesSelfApproval reports whether a gate of tmpl refuses the approval of an
@@ -1087,6 +1114,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 		if rejTr != nil {
 			moveCtx = withGateDecision(ctx, gateDecision{actor: rejecter, decision: domain.GateCardReject, transitionID: rejTr.ID})
 		}
+		movedAt := domain.NormalizeTimestamp(time.Now())
 		if err := s.moveItem(moveCtx, tmpl, inst, w, currentStep.Approval.RejectionStepID); errors.Is(err, domain.ErrMaxWIP) {
 			return nil, recordedBut("rejection recorded but routing blocked", err)
 		} else if err != nil {
@@ -1105,6 +1133,7 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 
 				PrincipalKind: req.Approver.Kind,
 				Principal:     req.Approver.Principal,
+				Timestamp:     movedAt,
 			}
 			if err := s.store.RecordTransition(ctx, h); err != nil {
 				return nil, err
@@ -1198,6 +1227,18 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 				return nil, false, err
 			}
 		}
+		if tr != nil {
+			// A merge is no approval: not at a gate that needs certain people,
+			// and not of the items this one depends on.
+			at := findStep(tmpl, w.CurrentStepID)
+			if pinsIdentity(at) || pinnedGate(at) && at.Approval.RequiredApprovers > 1 {
+				log.Warn("github pr merged, but the item waits for its approvers", "work_item", w.ID, "step", at.Key)
+				tr = nil
+			} else if err := s.requireApprovals(ctx, w.ID); err != nil {
+				log.Warn("github pr merged, but the item stays", "work_item", w.ID, "err", err)
+				tr = nil
+			}
+		}
 		if tr != nil && waitsForCeremony(tmpl, w.CurrentStepID) {
 			log.Warn("github pr merged, but the item waits for a hardware-key ceremony", "work_item", w.ID)
 			tr = nil
@@ -1211,6 +1252,7 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 		if tr != nil {
 			fromStep := w.CurrentStepID
 			stopWorker := fromStep != tr.FromStepID
+			movedAt := domain.NormalizeTimestamp(time.Now())
 			if err := s.moveItem(withGateDecision(ctx, gateDecision{actor: triggeredBy, transitionID: tr.ID}), tmpl, inst, w, tr.ToStepID); err != nil {
 				return nil, false, err
 			}
@@ -1226,6 +1268,7 @@ func (s *Service) HandleGitHubPRState(ctx context.Context, workItemID string, pr
 				TransitionID: tr.ID,
 				TriggeredBy:  actor,
 				Reason:       fmt.Sprintf("GitHub PR #%d merged", pr.Number),
+				Timestamp:    movedAt,
 			}
 			merger := s.flowMerger(ctx, w.ID, pr)
 			h.PrincipalKind, h.Principal = merger.Kind, merger.Principal

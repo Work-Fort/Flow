@@ -267,6 +267,9 @@ type ApproveCommitRequest struct {
 	// CallerIDs are the names of the authenticated caller, canonical name first.
 	CallerIDs []string
 	Comment   string
+	// AuthMethod and Approver are as in ApproveRequest.
+	AuthMethod string
+	Approver   Approver
 }
 
 // ApproveCommit makes req.Commit the commit Flow may merge for an item whose
@@ -305,9 +308,15 @@ func (s *Service) ApproveCommit(ctx context.Context, req ApproveCommitRequest) (
 			return nil, fmt.Errorf("%w: the gate %s takes only signed approvals. Send the item back for rework and approve the new commit there", domain.ErrSignatureRequired, firstNonEmpty(gate.Name, gate.Key))
 		}
 		if gate.Approval != nil && gate.Approval.NoSelfApproval {
-			if err := refuseSelfApproval(w, append([]string{req.AgentID}, req.CallerIDs...)...); err != nil {
+			if err := s.refuseOwnApproval(ctx, w, req.Approver, append([]string{req.AgentID}, req.CallerIDs...)...); err != nil {
 				return nil, err
 			}
+		}
+		if err := s.checkGateIdentity(ctx, &gate, req.AuthMethod, req.Approver, req.CallerIDs[0]); err != nil {
+			return nil, err
+		}
+		if gate.Approval != nil && gate.Approval.RequiredApprovers > 1 {
+			return nil, fmt.Errorf("%w: the gate %s takes %d approvers. Send the item back for rework and approve the new commit there", domain.ErrInvalidState, firstNonEmpty(gate.Name, gate.Key), gate.Approval.RequiredApprovers)
 		}
 	}
 	if !atOpenPRStep(tmpl, w.CurrentStepID) {

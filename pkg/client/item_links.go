@@ -9,7 +9,7 @@ import (
 
 // ItemLinkInput identifies a link of a work item. A link between work items
 // has Adapter "flow", the other item's ID as ExternalID, and ServiceType
-// "blocks", "blocked_by" or "related".
+// "blocks", "blocked_by", "required_approval" or "related".
 type ItemLinkInput struct {
 	Adapter     string `json:"adapter"`
 	ServiceType string `json:"service_type"`
@@ -22,6 +22,9 @@ type ItemLinkInput struct {
 type ItemLink struct {
 	ID         string `json:"id"`
 	WorkItemID string `json:"work_item_id"`
+	// RequiredApproval: the blocked item waits for the approval of the
+	// blocking one, not only for its end.
+	RequiredApproval bool `json:"required_approval,omitempty"`
 	ItemLinkInput
 }
 

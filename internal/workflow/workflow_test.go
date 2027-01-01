@@ -200,7 +200,7 @@ func TestTransition_GuardWithActorRole(t *testing.T) {
 		},
 	}
 	instID := seedInstance(t, store, tmpl)
-	svc := workflow.New(store, nil, evaluators.New())
+	svc := workflow.New(store, reviewers{}, evaluators.New())
 
 	// Matching role — should advance.
 	item1 := createItem(t, store, instID, stepA)
@@ -254,7 +254,7 @@ func TestTransition_GuardWithFields(t *testing.T) {
 		},
 	}
 	instID := seedInstance(t, store, tmpl)
-	svc := workflow.New(store, nil, evaluators.New())
+	svc := workflow.New(store, reviewers{}, evaluators.New())
 
 	// Item with tests_passing=true — should advance.
 	item1 := createItem(t, store, instID, stepA)
@@ -316,7 +316,7 @@ func TestTransition_GuardWithApprovalCount(t *testing.T) {
 		},
 	}
 	instID := seedInstance(t, store, tmpl)
-	svc := workflow.New(store, nil, evaluators.New())
+	svc := workflow.New(store, reviewers{}, evaluators.New())
 
 	// No approvals — guard must deny.
 	item1 := createItem(t, store, instID, stepA)
@@ -809,7 +809,7 @@ func TestReject_WithoutRejectionStep_RecordsAndStays(t *testing.T) {
 		},
 	}
 	instID := seedInstance(t, store, tmpl)
-	svc := workflow.New(store, nil, evaluators.New())
+	svc := workflow.New(store, reviewers{}, evaluators.New())
 
 	item := createItem(t, store, instID, gateStep)
 
@@ -1129,10 +1129,8 @@ func TestIntegrationHooks_MultipleHooksOnDifferentTransitions(t *testing.T) {
 	}
 }
 
-// TestApprove_SameAgentTwice documents current behavior: the engine counts
-// each ApproveItem call toward the threshold independently, so the same agent
-// approving twice counts as two approvals. This is a known design decision
-// that may need revisiting (deduplication by AgentID has not been implemented).
+// TestApprove_SameAgentTwice checks that one agent approving twice is one approver:
+// both approvals are recorded, and the gate still waits for somebody else.
 func TestApprove_SameAgentTwice(t *testing.T) {
 	f := seedGate(t) // required=2
 	ctx := context.Background()
@@ -1146,18 +1144,14 @@ func TestApprove_SameAgentTwice(t *testing.T) {
 		t.Fatalf("first approval: %v", err)
 	}
 
-	// Second approval from the same agent — current behavior: counts again and auto-advances.
-	// NOTE: same agent counting twice is a known design decision — if deduplication
-	// is added in the future this test will need updating.
 	updated, err := f.Svc.ApproveItem(ctx, workflow.ApproveRequest{
 		WorkItemID: item.ID, AgentID: "agent-alice",
 	})
 	if err != nil {
 		t.Fatalf("second approval (same agent): %v", err)
 	}
-	// Current behavior: threshold met (2 records regardless of agent), item advances.
-	if updated.CurrentStepID != f.StepC {
-		t.Errorf("same-agent double approval: CurrentStepID=%q, want StepC (%q)", updated.CurrentStepID, f.StepC)
+	if updated.CurrentStepID != f.GateStep {
+		t.Errorf("same-agent double approval: CurrentStepID=%q, want the gate (%q)", updated.CurrentStepID, f.GateStep)
 	}
 
 	approvals, err := f.Store.ListApprovals(ctx, item.ID, f.GateStep)
@@ -1295,7 +1289,7 @@ func TestApprove_MultipleForwardTransitions_GuardEvaluated(t *testing.T) {
 		},
 	}
 	instID := seedInstance(t, store, tmpl)
-	svc := workflow.New(store, nil, evaluators.New())
+	svc := workflow.New(store, reviewers{}, evaluators.New())
 
 	// Item with priority=normal — must route to stepNorm, not stepHigh.
 	item := createItem(t, store, instID, gateStep)

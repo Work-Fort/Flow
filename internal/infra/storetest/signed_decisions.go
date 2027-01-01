@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -104,6 +105,27 @@ func runSignedGateSettings(t *testing.T, open func(t *testing.T) domain.Store) {
 		}
 		e.must(e.store.UpdateTemplate(e.ctx, tmpl))
 		check(set[0], set[1])
+	}
+
+	// Who a gate lets decide is saved with the step, and cleared with it.
+	for _, want := range []domain.ApprovalConfig{
+		{HumanOnly: true}, {AllowedApprovers: []string{"Kaz", "user-2"}}, {HumanOnly: true, AllowedApprovers: []string{"kaz"}}, {},
+	} {
+		tmpl, err := e.store.GetTemplate(e.ctx, "tpl_g")
+		e.must(err)
+		for i := range tmpl.Steps {
+			if tmpl.Steps[i].ID == "stp_gate" {
+				tmpl.Steps[i].Approval.HumanOnly, tmpl.Steps[i].Approval.AllowedApprovers = want.HumanOnly, want.AllowedApprovers
+			}
+		}
+		e.must(e.store.UpdateTemplate(e.ctx, tmpl))
+		tmpl, err = e.store.GetTemplate(e.ctx, "tpl_g")
+		e.must(err)
+		for _, st := range tmpl.Steps {
+			if st.ID == "stp_gate" && (st.Approval.HumanOnly != want.HumanOnly || !slices.Equal(st.Approval.AllowedApprovers, want.AllowedApprovers)) {
+				t.Fatalf("approval = %+v, want %+v", st.Approval, want)
+			}
+		}
 	}
 }
 

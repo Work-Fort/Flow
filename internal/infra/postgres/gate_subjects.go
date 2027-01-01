@@ -94,3 +94,24 @@ func latestGateSubject(ctx context.Context, q interface {
 func (s *Store) LatestGateSubject(ctx context.Context, workItemID, stepID string) (*domain.GateSubject, error) {
 	return latestGateSubject(ctx, s.db, workItemID, stepID)
 }
+
+// allowedApproversText encodes a gate's allowed approvers for the
+// approval_allowed_approvers_json column.
+func allowedApproversText(a *domain.ApprovalConfig) string {
+	if a == nil || len(a.AllowedApprovers) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(a.AllowedApprovers)
+	return string(b)
+}
+
+func allowedApproversFromText(s string) ([]string, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(s), &names); err != nil {
+		return nil, fmt.Errorf("decode allowed approvers: %w", err)
+	}
+	return names, nil
+}

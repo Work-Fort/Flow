@@ -123,7 +123,7 @@ func TestAttachments(t *testing.T) {
 	if _, err := f.svc.GetAttachment(ctx, "wi_other", a.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("attachment of another item: %v", err)
 	}
-	if err := f.svc.DeleteAttachment(ctx, w.ID, a.ID); err != nil {
+	if err := f.svc.DeleteAttachment(ctx, w.ID, a.ID, "dev"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Open(ctx, obj.Key); !errors.Is(err, media.ErrNotFound) {

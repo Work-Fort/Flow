@@ -14,7 +14,7 @@ import (
 
 const gateCardColumns = `id, work_item_id, instance_id, step_id, channel, question_message_id, question_seq, question,
 	options_json, allow_other, other_action, allowed_responders_json, status,
-	resolved_reply_message_id, resolved_by, resolved_at, created_at`
+	resolved_reply_message_id, resolved_by, resolved_at, created_at, subject_id, subject_digest`
 
 // CreateGateCard stores c.
 func (s *Store) CreateGateCard(ctx context.Context, c *domain.GateCard) error {
@@ -33,9 +33,9 @@ func (s *Store) CreateGateCard(ctx context.Context, c *domain.GateCard) error {
 		return fmt.Errorf("encode gate card responders: %w", err)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO gate_cards (`+gateCardColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULL, NULL, NULL, $14)`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULL, NULL, NULL, $14, $15, $16)`,
 		c.ID, c.WorkItemID, c.InstanceID, c.StepID, c.Channel, c.QuestionMessageID, c.QuestionSeq, c.Question,
-		string(opts), c.AllowOther, c.OtherAction, string(responders), c.Status, c.CreatedAt)
+		string(opts), c.AllowOther, c.OtherAction, string(responders), c.Status, c.CreatedAt, c.SubjectID, c.SubjectDigest)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: gate card for message %d", domain.ErrAlreadyExists, c.QuestionMessageID)
@@ -68,7 +68,7 @@ func scanGateCard(row interface{ Scan(...any) error }) (*domain.GateCard, error)
 		at               sql.NullTime
 	)
 	if err := row.Scan(&c.ID, &c.WorkItemID, &c.InstanceID, &c.StepID, &c.Channel, &c.QuestionMessageID, &c.QuestionSeq, &c.Question,
-		&opts, &c.AllowOther, &c.OtherAction, &responders, &c.Status, &reply, &by, &at, &c.CreatedAt); err != nil {
+		&opts, &c.AllowOther, &c.OtherAction, &responders, &c.Status, &reply, &by, &at, &c.CreatedAt, &c.SubjectID, &c.SubjectDigest); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(opts), &c.Options); err != nil {

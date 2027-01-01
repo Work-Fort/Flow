@@ -11,8 +11,8 @@ import (
 	"github.com/Work-Fort/Flow/tests/e2e/harness"
 )
 
-// A card without "for" counts only answers from people who may approve in
-// Flow; one that names a person counts theirs.
+// A card counts only answers from people who may approve in Flow. Its "for"
+// narrows that further and grants nothing.
 func TestTesterGuards_GateCardGrant(t *testing.T) {
 	env := harness.NewEnv(t, harness.WithEnvDaemonEnv("FLOW_BOOTSTRAP_ADMIN=boss"))
 	defer env.Cleanup(t)
@@ -73,8 +73,12 @@ func TestTesterGuards_GateCardGrant(t *testing.T) {
 	}
 
 	named := submitToReview(t, boss, instID, nil)
-	expect(t, boss, http.StatusCreated, "POST", "/v1/items/"+named+"/gate-card", map[string]any{"for": []string{"t-guest"}}, &card)
+	expect(t, boss, http.StatusCreated, "POST", "/v1/items/"+named+"/gate-card", map[string]any{"for": []string{"t-guest", "kaz"}}, &card)
 	answer(t, sf, card.QuestionMessageID, 904, "t-guest", []string{"A"}, "")
+	if step := itemStep(t, boss, named); step != "stp_review" || len(itemApprovals(t, boss, named)) != 0 {
+		t.Fatalf("a named responder without a grant acted: step %s", step)
+	}
+	answer(t, sf, card.QuestionMessageID, 905, "kaz", []string{"A"}, "")
 	if step := itemStep(t, boss, named); step != "stp_published" {
 		t.Fatalf("named responder: item at %s, want stp_published", step)
 	}

@@ -89,6 +89,18 @@ type ApprovalConfig struct {
 	// AllowNonApproverClose lets callers without ApproverRoleID take a
 	// close_without_publishing transition from the gate to a terminal step.
 	AllowNonApproverClose bool `json:"allow_non_approver_close,omitempty"`
+	// HumanOnly takes decisions only from verified people. No capability, admin
+	// rights included, stands in for that.
+	HumanOnly bool `json:"human_only,omitempty" yaml:"human_only,omitempty"`
+	// AllowedApprovers, when not empty, are the only principals or usernames
+	// whose decisions count, ignoring case.
+	AllowedApprovers []string `json:"allowed_approvers,omitempty" yaml:"allowed_approvers,omitempty"`
+}
+
+// Pinned reports whether the gate says who has to approve: an item that waits
+// for one at such a gate waits for its approval, not only for its end.
+func (a *ApprovalConfig) Pinned() bool {
+	return a != nil && (a.HumanOnly || len(a.AllowedApprovers) > 0 || a.ApproverRoleID != "" || a.RequiredApprovers > 1)
 }
 
 type Transition struct {
@@ -260,6 +272,9 @@ type ExternalLink struct {
 	Adapter     string `json:"adapter"`
 	ExternalID  string `json:"external_id"`
 	URL         string `json:"url,omitempty"`
+	// RequiredApproval marks a blocking link that only the approval of the
+	// blocking item satisfies, not its end or its removal.
+	RequiredApproval bool `json:"required_approval,omitempty"`
 }
 
 type TransitionHistory struct {
@@ -385,6 +400,9 @@ const (
 	// AuditEventWorkerSkippedForPerson records that an item got no worker
 	// because a person is assigned to it. It is recorded once, not per check.
 	AuditEventWorkerSkippedForPerson AuditEventType = "worker_skipped_for_person"
+	// AuditEventWorkerSkippedForApproval records that an item got no worker
+	// because an item it depends on is not approved.
+	AuditEventWorkerSkippedForApproval AuditEventType = "worker_skipped_for_approval"
 	// AuditEventWorkerSpawnQueued records a worker start that waits for a
 	// free VM slot. It is recorded once, not per attempt.
 	AuditEventWorkerSpawnQueued    AuditEventType = "worker_spawn_queued"

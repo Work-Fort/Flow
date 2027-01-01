@@ -138,14 +138,14 @@ func (s *Store) GetWorkItem(ctx context.Context, id string) (*domain.WorkItem, e
 
 	// External links
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, work_item_id, service_type, adapter, external_id, url FROM external_links WHERE work_item_id = ?`, id)
+		`SELECT id, work_item_id, service_type, adapter, external_id, url, required_approval FROM external_links WHERE work_item_id = ?`, id)
 	if err != nil {
 		return nil, fmt.Errorf("list external_links: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var link domain.ExternalLink
-		if err := rows.Scan(&link.ID, &link.WorkItemID, &link.ServiceType, &link.Adapter, &link.ExternalID, &link.URL); err != nil {
+		if err := rows.Scan(&link.ID, &link.WorkItemID, &link.ServiceType, &link.Adapter, &link.ExternalID, &link.URL, &link.RequiredApproval); err != nil {
 			return nil, fmt.Errorf("scan external_link: %w", err)
 		}
 		w.ExternalLinks = append(w.ExternalLinks, link)
@@ -299,10 +299,11 @@ func upsertExternalLink(ctx context.Context, db queryer, link *domain.ExternalLi
 		link.ID = "ext_" + strings.ReplaceAll(uuid.New().String(), "-", "")[:12]
 	}
 	_, err := db.ExecContext(ctx, `
-		INSERT INTO external_links (id, work_item_id, service_type, adapter, external_id, url)
-		VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT (work_item_id, adapter, service_type, external_id) DO UPDATE SET url = excluded.url`,
-		link.ID, link.WorkItemID, link.ServiceType, link.Adapter, link.ExternalID, link.URL)
+		INSERT INTO external_links (id, work_item_id, service_type, adapter, external_id, url, required_approval)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (work_item_id, adapter, service_type, external_id) DO UPDATE SET url = excluded.url,
+			required_approval = external_links.required_approval OR excluded.required_approval`,
+		link.ID, link.WorkItemID, link.ServiceType, link.Adapter, link.ExternalID, link.URL, link.RequiredApproval)
 	if err != nil {
 		return fmt.Errorf("upsert external_link: %w", err)
 	}
@@ -311,7 +312,7 @@ func upsertExternalLink(ctx context.Context, db queryer, link *domain.ExternalLi
 
 func (s *Store) ListExternalLinks(ctx context.Context, workItemID string) ([]domain.ExternalLink, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, work_item_id, service_type, adapter, external_id, url
+		`SELECT id, work_item_id, service_type, adapter, external_id, url, required_approval
 		FROM external_links WHERE work_item_id = ? ORDER BY id`, workItemID)
 	if err != nil {
 		return nil, fmt.Errorf("list external_links: %w", err)
@@ -338,7 +339,7 @@ func (s *Store) FindWorkItemByExternalLink(ctx context.Context, adapter, service
 
 func (s *Store) ListExternalLinksByAdapter(ctx context.Context, adapter, serviceType string) ([]domain.ExternalLink, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, work_item_id, service_type, adapter, external_id, url
+		`SELECT id, work_item_id, service_type, adapter, external_id, url, required_approval
 		FROM external_links WHERE adapter = ? AND service_type = ? ORDER BY id`,
 		adapter, serviceType)
 	if err != nil {
@@ -352,7 +353,7 @@ func scanExternalLinks(rows *sql.Rows) ([]domain.ExternalLink, error) {
 	var links []domain.ExternalLink
 	for rows.Next() {
 		var link domain.ExternalLink
-		if err := rows.Scan(&link.ID, &link.WorkItemID, &link.ServiceType, &link.Adapter, &link.ExternalID, &link.URL); err != nil {
+		if err := rows.Scan(&link.ID, &link.WorkItemID, &link.ServiceType, &link.Adapter, &link.ExternalID, &link.URL, &link.RequiredApproval); err != nil {
 			return nil, fmt.Errorf("scan external_link: %w", err)
 		}
 		links = append(links, link)

@@ -51,6 +51,9 @@ type ApprovalFile struct {
 	// RequireSignature and AllowNonApproverClose: see domain.ApprovalConfig.
 	RequireSignature      bool `json:"require_signature,omitempty"`
 	AllowNonApproverClose bool `json:"allow_non_approver_close,omitempty"`
+	// HumanOnly and AllowedApprovers: see domain.ApprovalConfig.
+	HumanOnly        bool     `json:"human_only,omitempty"`
+	AllowedApprovers []string `json:"allowed_approvers,omitempty"`
 }
 
 type TransitionFile struct {
@@ -161,6 +164,7 @@ func ImportTemplateFromFile(ctx context.Context, store domain.Store, evaluators 
 				Subject:           sf.Approval.Subject,
 
 				RequireSignature: sf.Approval.RequireSignature, AllowNonApproverClose: sf.Approval.AllowNonApproverClose,
+				HumanOnly: sf.Approval.HumanOnly, AllowedApprovers: sf.Approval.AllowedApprovers,
 			}
 		}
 		steps = append(steps, step)

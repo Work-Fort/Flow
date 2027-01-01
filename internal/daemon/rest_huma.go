@@ -129,6 +129,7 @@ func templateToResponse(t *domain.WorkflowTemplate) templateDetailResponse {
 				Subject:           s.Approval.Subject,
 
 				RequireSignature: s.Approval.RequireSignature, AllowNonApproverClose: s.Approval.AllowNonApproverClose,
+				HumanOnly: s.Approval.HumanOnly, AllowedApprovers: s.Approval.AllowedApprovers,
 			}
 		}
 		sr.TimedWake = s.TimedWake
@@ -400,6 +401,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := authz.GuardProtected(ctx, domain.ConfigKindTemplate, existing.Key, existing.Protected, input.Body.Protected); err != nil {
 			return nil, mapDomainErr(err)
 		}
+		old := *existing // the slices are replaced below, never changed
 		existing.SetProtected = input.Body.Protected
 		if input.Body.UIConfig != nil {
 			existing.UIConfig = uiCfg
@@ -442,6 +444,7 @@ func registerTemplateRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 						Subject:           s.Approval.Subject,
 
 						RequireSignature: s.Approval.RequireSignature, AllowNonApproverClose: s.Approval.AllowNonApproverClose,
+						HumanOnly: s.Approval.HumanOnly, AllowedApprovers: s.Approval.AllowedApprovers,
 					}
 				}
 				existing.Steps[i] = step
@@ -494,6 +497,9 @@ func registerTemplateRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 				return nil, mapAgentProviderErr(err)
 			}
 		}
+		if err := svc.CheckTemplateChange(ctx, &old, existing, callerAuthMethod(ctx), approverOf(ctx, svc)); err != nil {
+			return nil, mapDomainErr(err)
+		}
 		if err := store.UpdateTemplate(ctx, existing); err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -527,6 +533,9 @@ func registerTemplateRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			return nil, mapDomainErr(err)
 		}
 		if err := authz.GuardProtected(ctx, domain.ConfigKindTemplate, existing.Key, existing.Protected, nil); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		if err := svc.CheckTemplateChange(ctx, existing, nil, callerAuthMethod(ctx), approverOf(ctx, svc)); err != nil {
 			return nil, mapDomainErr(err)
 		}
 		if err := store.DeleteTemplate(ctx, input.ID); err != nil {
@@ -1220,7 +1229,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		for i, l := range links {
 			resp[i] = externalLinkResponse{
 				ID: l.ID, WorkItemID: l.WorkItemID, ServiceType: l.ServiceType,
-				Adapter: l.Adapter, ExternalID: l.ExternalID, URL: l.URL,
+				Adapter: l.Adapter, ExternalID: l.ExternalID, URL: l.URL, RequiredApproval: l.RequiredApproval,
 			}
 		}
 		return &ExternalLinkListOutput{Body: resp}, nil
@@ -1266,7 +1275,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		return &ExternalLinkOutput{Body: externalLinkResponse{
 			ID: link.ID, WorkItemID: link.WorkItemID, ServiceType: link.ServiceType,
-			Adapter: link.Adapter, ExternalID: link.ExternalID, URL: link.URL,
+			Adapter: link.Adapter, ExternalID: link.ExternalID, URL: link.URL, RequiredApproval: link.RequiredApproval,
 		}}, nil
 	})
 
@@ -1300,9 +1309,19 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 				return nil, err
 			}
 		}
+		blocker, blocked, blocking := link.BlockedPair()
+		caller := linkCaller(ctx, svc)
+		var waived []string
+		if blocking {
+			var err error
+			if waived, err = svc.AuthorizeUnlink(ctx, blocked, []string{blocker}, caller); err != nil {
+				return nil, mapDomainErr(err)
+			}
+		}
 		if err := store.DeleteExternalLink(ctx, link); err != nil {
 			return nil, mapDomainErr(err)
 		}
+		svc.AuditUnlinked(ctx, blocked, waived, caller)
 		return nil, nil
 	})
 }
@@ -1426,6 +1445,7 @@ func registerTransitionRoutes(api huma.API, svc *workflow.Service, authz *AuthzS
 			CallerIDs:         callerIDs(ctx),
 			CallerGroups:      callerGroups(ctx),
 			Caller:            approverOf(ctx, svc),
+			AuthMethod:        callerAuthMethod(ctx),
 			Actor:             actionActor(ctx, authz, true),
 			Authorize: func(ctx context.Context, capability string) error {
 				return authz.Authorize(ctx, capability, authz.ResolveWorkItemProject(ctx, input.ID))
@@ -1574,6 +1594,8 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 				AgentID:    namedActor(ctx, input.Body.AgentID),
 				CallerIDs:  callerIDs(ctx),
 				Comment:    input.Body.Comment,
+				AuthMethod: callerAuthMethod(ctx),
+				Approver:   approverOf(ctx, svc),
 			})
 			if err != nil {
 				return nil, mapDomainErr(err)

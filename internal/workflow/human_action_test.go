@@ -231,7 +231,7 @@ func TestApproveItem_ApproverRoleByCallerKind(t *testing.T) {
 		{"agent with group", true, ApproveRequest{AgentID: "bot", AuthMethod: "mtls", Groups: []string{"reviewers"}}, nil, 0},
 		{"agent with Hive role", true, ApproveRequest{AgentID: "agent-r", AuthMethod: "mtls"}, nil, 1},
 		{"agent without role", true, ApproveRequest{AgentID: "agent-x", AuthMethod: "key", Groups: []string{"other"}}, domain.ErrPermissionDenied, 1},
-		{"agent without Hive", false, ApproveRequest{AgentID: "agent-x", AuthMethod: "key"}, nil, 0},
+		{"agent without Hive", false, ApproveRequest{AgentID: "agent-x", AuthMethod: "key"}, domain.ErrPermissionDenied, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := openHumanStore(t)

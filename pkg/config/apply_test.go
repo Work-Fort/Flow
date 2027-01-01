@@ -186,7 +186,8 @@ func (f *fakeFlow) UpdateTemplate(ctx context.Context, ref string, in client.Tem
 			if a := s.Approval; a != nil {
 				st.Approval = &client.StepApproval{Mode: a.Mode, RequiredApprovers: a.RequiredApprovers,
 					ApproverRoleID: a.ApproverRoleID, RejectionStepID: a.RejectionStepID, NoSelfApproval: a.NoSelfApproval,
-					RequireSignature: a.RequireSignature, AllowNonApproverClose: a.AllowNonApproverClose}
+					RequireSignature: a.RequireSignature, AllowNonApproverClose: a.AllowNonApproverClose,
+					HumanOnly: a.HumanOnly, AllowedApprovers: a.AllowedApprovers}
 			}
 			st.TimedWake = s.TimedWake
 			t.Steps = append(t.Steps, st)

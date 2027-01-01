@@ -24,7 +24,8 @@ func RunGateCards(t *testing.T, open func(t *testing.T) domain.Store) {
 	}
 	c1 := &domain.GateCard{ID: "gc_1", WorkItemID: "wi_1", InstanceID: "ins_1", StepID: "stp_gate", Channel: "review",
 		QuestionMessageID: 101, QuestionSeq: 7, Question: "Ship it?", Options: opts, AllowOther: true,
-		OtherAction: domain.GateCardReject, AllowedResponders: []string{"kaz"}, CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+		OtherAction: domain.GateCardReject, AllowedResponders: []string{"kaz"},
+		SubjectID: "gsb_1", SubjectDigest: "sha256:abc", CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
 	must(t, s.CreateGateCard(ctx, c1))
 	if err := s.CreateGateCard(ctx, &domain.GateCard{ID: "gc_dup", WorkItemID: "wi_1", InstanceID: "ins_1", StepID: "stp_gate",
 		Channel: "review", QuestionMessageID: 101, Options: opts}); !errors.Is(err, domain.ErrAlreadyExists) {
@@ -36,6 +37,7 @@ func RunGateCards(t *testing.T, open func(t *testing.T) domain.Store) {
 	}
 	if got.ID != "gc_1" || got.Status != domain.GateCardOpen || got.QuestionSeq != 7 || got.Question != "Ship it?" || !got.AllowOther ||
 		got.OtherAction != domain.GateCardReject || !reflect.DeepEqual(got.Options, opts) || !reflect.DeepEqual(got.AllowedResponders, []string{"kaz"}) ||
+		got.SubjectID != "gsb_1" || got.SubjectDigest != "sha256:abc" ||
 		got.ResolvedAt != nil || got.ResolvedBy != "" || got.ResolvedReplyMessageID != 0 || !got.CreatedAt.Equal(c1.CreatedAt) {
 		t.Fatalf("card = %+v", got)
 	}
@@ -57,7 +59,8 @@ func RunGateCards(t *testing.T, open func(t *testing.T) domain.Store) {
 	if err != nil || len(list) != 3 || list[0].ID != "gc_3" || list[1].ID != "gc_2" || list[2].ID != "gc_1" {
 		t.Fatalf("list = %v, %v", list, err)
 	}
-	if list[2].Status != domain.GateCardSuperseded || list[1].Status != domain.GateCardOpen || list[1].AllowedResponders != nil {
+	if list[2].Status != domain.GateCardSuperseded || list[1].Status != domain.GateCardOpen || list[1].AllowedResponders != nil ||
+		list[2].SubjectDigest != "sha256:abc" || list[1].SubjectID != "" || list[1].SubjectDigest != "" {
 		t.Fatalf("statuses = %+v %+v", list[2], list[1])
 	}
 	if err := s.ResolveGateCard(ctx, "gc_1", 500, "kaz", time.Now()); !errors.Is(err, domain.ErrInvalidState) {

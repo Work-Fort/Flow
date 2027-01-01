@@ -3,6 +3,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -18,7 +19,7 @@ const AuthMethodOIDC = "oidc"
 //     groups. Hive is not asked: its agent roles do not know humans.
 //   - anyone else holds it when it is one of their groups, or else when Hive
 //     lists it among agentID's roles. Without Hive (no identity provider)
-//     the check is skipped, as before groups were considered.
+//     nobody can be shown to hold it, so they don't.
 func (s *Service) checkApproverRole(ctx context.Context, authMethod string, groups []string, agentID, roleID string) error {
 	if slices.Contains(groups, roleID) {
 		return nil
@@ -27,7 +28,7 @@ func (s *Service) checkApproverRole(ctx context.Context, authMethod string, grou
 		return domain.ErrPermissionDenied
 	}
 	if s.identity == nil {
-		return nil
+		return fmt.Errorf("%w: the approver role cannot be checked without Hive", domain.ErrPermissionDenied)
 	}
 	return s.checkActorHasRole(ctx, agentID, roleID)
 }
@@ -41,6 +42,8 @@ type ActionCaller struct {
 	AuthMethod string
 	// Groups are the caller's identity groups.
 	Groups []string
+	// Approver is the caller as a principal.
+	Approver Approver
 }
 
 // Is reports whether id is one of the caller's names (case-insensitively).
@@ -101,8 +104,8 @@ func (c *ActionChecker) IsAssigned(w *domain.WorkItem) bool {
 }
 
 // TargetsCaller reports whether step is a gate that explicitly targets the
-// caller: its approver role is one the caller holds, or w is assigned to the
-// caller. A gate with no approver role and no assignee (such as the
+// caller: its approver role is one the caller holds, it names the caller as an
+// approver, or w is assigned to the caller. A gate with no approver role and no assignee (such as the
 // dual-forge-sdlc publish gate) targets nobody.
 func (c *ActionChecker) TargetsCaller(ctx context.Context, step *domain.Step, w *domain.WorkItem) bool {
 	if step == nil || step.Type != domain.StepTypeGate {
@@ -111,7 +114,17 @@ func (c *ActionChecker) TargetsCaller(ctx context.Context, step *domain.Step, w 
 	if c.IsAssigned(w) {
 		return true
 	}
-	return step.Approval != nil && c.HoldsRole(ctx, step.Approval.ApproverRoleID)
+	return step.Approval != nil && (c.HoldsRole(ctx, step.Approval.ApproverRoleID) ||
+		len(step.Approval.AllowedApprovers) > 0 && c.mayDecide(ctx, step))
+}
+
+// mayDecide reports whether the gate lets the caller decide (checkGateIdentity).
+func (c *ActionChecker) mayDecide(ctx context.Context, step *domain.Step) bool {
+	name := ""
+	if len(c.caller.IDs) > 0 {
+		name = c.caller.IDs[0]
+	}
+	return c.s.checkGateIdentity(ctx, step, c.caller.AuthMethod, c.caller.Approver, name) == nil
 }
 
 // AwaitsApproval reports whether w, an item of tmpl, waits for the caller's
@@ -127,7 +140,7 @@ func (c *ActionChecker) AwaitsApproval(ctx context.Context, tmpl *domain.Workflo
 			step = &tmpl.Steps[i]
 		}
 	}
-	if !c.TargetsCaller(ctx, step, w) {
+	if !c.TargetsCaller(ctx, step, w) || !c.mayDecide(ctx, step) {
 		return false, nil
 	}
 	if step.Approval != nil && step.Approval.NoSelfApproval && refuseSelfApproval(w, c.caller.IDs...) != nil {
@@ -138,7 +151,7 @@ func (c *ActionChecker) AwaitsApproval(ctx context.Context, tmpl *domain.Workflo
 		return false, err
 	}
 	for _, a := range approvals {
-		if c.caller.is(a.AgentID) {
+		if c.caller.is(a.AgentID) || a.ApproverPrincipal != "" && a.ApproverPrincipal == c.caller.Approver.Principal {
 			return false, nil
 		}
 	}
@@ -146,7 +159,7 @@ func (c *ActionChecker) AwaitsApproval(ctx context.Context, tmpl *domain.Workflo
 	if len(c.caller.IDs) > 0 {
 		actor.AgentID = c.caller.IDs[0]
 	}
-	if _, err := c.s.checkApprover(ctx, tmpl, step, w, actor, ""); err != nil {
+	if _, err := c.s.checkApprover(ctx, tmpl, step, w, actor, c.caller.Approver, ""); err != nil {
 		return false, nil //nolint:nilerr // a denied approver has nothing to do
 	}
 	return true, nil

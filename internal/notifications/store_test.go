@@ -208,9 +208,16 @@ func TestCreateAtTerminalOrUntargetedStepNotifiesNobody(t *testing.T) {
 	}
 }
 
+// reviewers is a directory in which everyone has the gate's approver role.
+type reviewers struct{ domain.IdentityProvider }
+
+func (reviewers) GetAgentRoles(context.Context, string) ([]domain.IdentityRole, error) {
+	return []domain.IdentityRole{{ID: "reviewers"}}, nil
+}
+
 func TestGateLifecycleThroughWorkflow(t *testing.T) {
 	e := newEnv(t)
-	svc := workflow.New(e.store, nil, evaluators.New())
+	svc := workflow.New(e.store, reviewers{}, evaluators.New())
 	e.create(&domain.WorkItem{ID: "wi_g", InstanceID: "ins_rev", Title: "Review me", CurrentStepID: "stp_work", AssignedAgentID: "dev"})
 	devN := e.published()[0]
 

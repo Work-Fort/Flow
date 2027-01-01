@@ -51,12 +51,16 @@ type GateCard struct {
 	Question          string
 	Options           []GateCardOption
 	// AllowOther allows a free-text answer, applied as OtherAction with
-	// the text as the comment.
+	// the text as the comment: it rejects or does nothing, never approves.
 	AllowOther  bool
 	OtherAction string
 	// AllowedResponders, when not empty, are the only handles whose answers
 	// count.
 	AllowedResponders []string
+	// SubjectID and SubjectDigest name the GateSubject the card was posted for,
+	// if the gate has one: its answer approves that and nothing newer.
+	SubjectID     string
+	SubjectDigest string
 	// Status is GateCardOpen until the card is answered (resolved) or a
 	// newer card for the same item and step replaces it (superseded).
 	Status                 string

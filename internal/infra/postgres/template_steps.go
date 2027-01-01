@@ -80,9 +80,9 @@ func replaceStepsAndTransitions(ctx context.Context, tx *sql.Tx, t *domain.Workf
 		var mode, roleID, rejection sql.NullString
 		var required sql.NullInt64
 		noSelf := false
-		signed, openClose := false, false
+		signed, openClose, humanOnly := false, false, false
 		if a := step.Approval; a != nil {
-			signed, openClose = a.RequireSignature, a.AllowNonApproverClose
+			signed, openClose, humanOnly = a.RequireSignature, a.AllowNonApproverClose, a.HumanOnly
 			mode = sql.NullString{String: string(a.Mode), Valid: true}
 			required = sql.NullInt64{Int64: int64(a.RequiredApprovers), Valid: true}
 			roleID = sql.NullString{String: a.ApproverRoleID, Valid: true}
@@ -95,15 +95,15 @@ func replaceStepsAndTransitions(ctx context.Context, tx *sql.Tx, t *domain.Workf
 			_, err = tx.ExecContext(ctx,
 				`UPDATE steps SET key = $1, name = $2, type = $3, position = $4, approval_mode = $5, approval_required = $6,
 				approval_approver_role_id = $7, approval_rejection_step_id = $8, approval_no_self_approval = $9, timed_wake_json = $10, approval_subject_json = $11,
-				approval_require_signature = $12, approval_allow_non_approver_close = $13
-				WHERE id = $14 AND template_id = $15`,
-				step.Key, step.Name, string(step.Type), step.Position, mode, required, roleID, rejection, noSelf, timedWakeText(step.TimedWake), gateSubjectConfigText(step.Approval), signed, openClose, step.ID, t.ID)
+				approval_require_signature = $12, approval_allow_non_approver_close = $13, approval_human_only = $14, approval_allowed_approvers_json = $15
+				WHERE id = $16 AND template_id = $17`,
+				step.Key, step.Name, string(step.Type), step.Position, mode, required, roleID, rejection, noSelf, timedWakeText(step.TimedWake), gateSubjectConfigText(step.Approval), signed, openClose, humanOnly, allowedApproversText(step.Approval), step.ID, t.ID)
 		} else {
 			_, err = tx.ExecContext(ctx,
 				`INSERT INTO steps (id, template_id, key, name, type, position,
-				approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json, approval_require_signature, approval_allow_non_approver_close)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-				step.ID, t.ID, step.Key, step.Name, string(step.Type), step.Position, mode, required, roleID, rejection, noSelf, timedWakeText(step.TimedWake), gateSubjectConfigText(step.Approval), signed, openClose)
+				approval_mode, approval_required, approval_approver_role_id, approval_rejection_step_id, approval_no_self_approval, timed_wake_json, approval_subject_json, approval_require_signature, approval_allow_non_approver_close, approval_human_only, approval_allowed_approvers_json)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+				step.ID, t.ID, step.Key, step.Name, string(step.Type), step.Position, mode, required, roleID, rejection, noSelf, timedWakeText(step.TimedWake), gateSubjectConfigText(step.Approval), signed, openClose, humanOnly, allowedApproversText(step.Approval))
 		}
 		if err != nil {
 			if isUniqueViolation(err) {

@@ -103,7 +103,10 @@ model) having to look.
   **blocked** item and `work_item:read` on the blocker, whichever item the
   command names. A link that would close a cycle is refused (422, naming the
   items). An item whose last open blocker is unlinked is ready again, without
-  an `item.unblocked` event. A deleted blocker no longer blocks.
+  an `item.unblocked` event. A deleted blocker no longer blocks, unless its
+  approval was [required](../README.md#required-approvals): such a link
+  (`--type required_approval`, or any blocker whose gate says who approves)
+  ends only with the approval, and only someone who may give it can unlink it.
 - **`item.unblocked`** fires in the unblocked item's instance with the event
   fields `blocker`, `blocker_title`, `step`, `actor` and `status` (`is now
   unblocked`, or `is unblocked and waits for review` at `local_review` or a
@@ -330,7 +333,7 @@ The value is worked out after `when` passed, so filters see it as empty.
 | `restart_worker` | restarts the source item's worker (see [wake triggers](#wake-triggers)) |
 | `memory_review` | `{}`: starts a [memory review](../README.md#memory-reviews) in the rule's own instance, as `memory_review` in its `runtime` config says |
 | `wake` | wakes the agent `agent_id` (a template, such as `{{item.fields.notify_agent_id}}`) with the fixed text `prompt`; see [Wake an agent](#wake-an-agent) |
-| `gate_card` | posts a [gate card](../README.md#gate-cards) for the source item, which must be at a gate step: templated `question`, `channel` (default: the instance's notify channel), `options` (`label`, `action` `approve`/`reject`, approval `transition` key or ID; default a single Approve), `allow_other` and `other_action` (what a free-text answer does), `for` (only these handles' answers count), and `item_attachment_ids` (attachments of the source item; a value may render to several IDs separated by commas or spaces; `latest_video` is its newest video). `attachment_ids` and an option's `attachment_id` name Sharkfin attachments, which [a rule can't copy](#sharkfin-attachments). The first video plays inside the card. An attachment that is missing, of another item or above Sharkfin's upload limit, or `latest_video` on an item without a video, fails the action: no card is posted and the run posts its failure notice |
+| `gate_card` | posts a [gate card](../README.md#gate-cards) for the source item, which must be at a gate step: templated `question`, `channel` (default: the instance's notify channel), `options` (`label`, `action` `approve`/`reject`, approval `transition` key or ID; default a single Approve), `allow_other` and `other_action` (what a free-text answer does: `reject`, or empty to ignore it; notes never approve), `for` (only these handles' answers count), and `item_attachment_ids` (attachments of the source item; a value may render to several IDs separated by commas or spaces; `latest_video` is its newest video). `attachment_ids` and an option's `attachment_id` name Sharkfin attachments, which [a rule can't copy](#sharkfin-attachments). The first video plays inside the card. An attachment that is missing, of another item or above Sharkfin's upload limit, or `latest_video` on an item without a video, fails the action: no card is posted and the run posts its failure notice |
 
 Starting workers stays a property of steps (`restart_worker` only replaces the worker of an item already in a worker step); there are no HTTP actions.
 

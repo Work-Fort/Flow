@@ -144,6 +144,7 @@ func (s *Service) AddAttachment(ctx context.Context, req AddAttachmentRequest) (
 		_ = s.media.Store.Delete(context.WithoutCancel(ctx), a.StorageKey)
 		return nil, err
 	}
+	s.contentEdited(ctx, nil, a.WorkItemID, a.CreatedBy)
 	return a, nil
 }
 
@@ -284,7 +285,8 @@ func (s *Service) GetAttachment(ctx context.Context, workItemID, attachmentID st
 // DeleteAttachment deletes an attachment of a work item and its bytes. It
 // refuses with domain.ErrAttachmentInUse when a saved gate subject names the
 // attachment by its digest: what was approved, or waits for approval, stays.
-func (s *Service) DeleteAttachment(ctx context.Context, workItemID, attachmentID string) error {
+// actor is who deletes it.
+func (s *Service) DeleteAttachment(ctx context.Context, workItemID, attachmentID, actor string) error {
 	a, err := s.GetAttachment(ctx, workItemID, attachmentID)
 	if err != nil {
 		return err
@@ -292,6 +294,7 @@ func (s *Service) DeleteAttachment(ctx context.Context, workItemID, attachmentID
 	if err := s.store.DeleteWorkItemAttachment(ctx, a.ID); err != nil {
 		return err
 	}
+	s.contentEdited(ctx, nil, workItemID, actor)
 	if s.media != nil {
 		if err := s.media.Store.Delete(context.WithoutCancel(ctx), a.StorageKey); err != nil {
 			log.Warn("attachment bytes not deleted", "attachment", a.ID, "key", a.StorageKey, "err", err)

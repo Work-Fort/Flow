@@ -77,6 +77,7 @@ type CreateGateCardRequest struct {
 // at that step, and stores the card. Errors:
 //   - domain.ErrNotFound if the item does not exist
 //   - domain.ErrNotAtGateStep if the item is not at a gate step
+//   - domain.ErrGateSubjectRefused if nothing is saved that could be approved
 //   - domain.ErrValidation for bad options or attachments, or when no channel
 //     resolves
 //   - those of checkChatAttachment for a chat attachment that req.Person may
@@ -86,6 +87,8 @@ type CreateGateCardRequest struct {
 func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest) (*domain.GateCard, error) {
 	ctx, cancel := context.WithTimeout(ctx, GateCardBudget)
 	defer cancel()
+	// A card is for the visit to the gate that it was asked for in.
+	askedAt := domain.NormalizeTimestamp(time.Now())
 	w, err := s.store.GetWorkItem(ctx, req.WorkItemID)
 	if err != nil {
 		return nil, err
@@ -97,11 +100,19 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	if step == nil || step.Type != domain.StepTypeGate {
 		return nil, domain.ErrNotAtGateStep
 	}
-	if stepSubject(step) != nil {
-		return nil, fmt.Errorf("%w: this gate approves one exact action, which a chat card cannot show or name. Approve it in Flow", domain.ErrInvalidState)
+	if cfg := stepSubject(step); cfg != nil && cfg.Kind == domain.GateKindCeremony {
+		return nil, fmt.Errorf("%w: this gate waits for a hardware-key ceremony, which a chat card cannot show. Approve it in Flow", domain.ErrInvalidState)
 	}
 	if requiresSignature(step) {
 		return nil, fmt.Errorf("%w: this gate takes only signed approvals and rejections, which a chat card cannot give", domain.ErrInvalidState)
+	}
+	// An answer approves only what the card shows.
+	subject, err := s.currentSubject(ctx, step, w)
+	if err != nil {
+		return nil, err
+	}
+	if subject, _, err = s.refreshContent(ctx, tmpl, inst, step, w, subject, req.Actor); err != nil {
+		return nil, err
 	}
 	asker, ok := s.chat.(domain.ChatQuestions)
 	if s.chat == nil || !ok {
@@ -110,7 +121,10 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 
 	card := &domain.GateCard{
 		ID: newID("gc"), WorkItemID: w.ID, InstanceID: inst.ID, StepID: step.ID,
-		OtherAction: strings.TrimSpace(req.OtherAction), Status: domain.GateCardOpen,
+		OtherAction: strings.TrimSpace(req.OtherAction), Status: domain.GateCardOpen, CreatedAt: askedAt,
+	}
+	if subject != nil {
+		card.SubjectID, card.SubjectDigest = subject.ID, subject.Digest
 	}
 	if req.AllowOther != nil {
 		card.AllowOther = *req.AllowOther
@@ -127,9 +141,9 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 		return nil, err
 	}
 	switch card.OtherAction {
-	case "", domain.GateCardApprove, domain.GateCardReject:
+	case "", domain.GateCardReject:
 	default:
-		return nil, fmt.Errorf("%w: other_action must be approve, reject or empty, not %q", domain.ErrValidation, card.OtherAction)
+		return nil, fmt.Errorf("%w: other_action must be reject or empty, not %q: notes never approve", domain.ErrValidation, card.OtherAction)
 	}
 	for _, h := range req.For {
 		if h = normalizeHandle(h); h != "" && !slices.Contains(card.AllowedResponders, h) {
@@ -148,6 +162,13 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	card.Question = strings.TrimSpace(req.Question)
 	if card.Question == "" {
 		card.Question = fmt.Sprintf("Approve %s at %s?", itemLabel(w), cmpOr(step.Name, step.Key))
+	}
+	if subject != nil {
+		text := subjectText(subject)
+		if room := maxGateCardQuestion - len(text); room > 0 {
+			card.Question = truncate(card.Question, room)
+		}
+		card.Question += text
 	}
 	if len(card.Question) > maxGateCardQuestion {
 		return nil, fmt.Errorf("%w: question is longer than %d characters", domain.ErrValidation, maxGateCardQuestion)
@@ -229,7 +250,6 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	if err != nil {
 		return nil, err
 	}
-	card.CreatedAt = domain.NormalizeTimestamp(time.Now())
 	if err := s.store.CreateGateCard(ctx, card); err != nil {
 		return nil, err
 	}
@@ -263,16 +283,16 @@ func normalizeHandle(h string) string {
 // so that one handle never passes for another.
 func exactHandle(h string) string { return strings.TrimPrefix(h, "@") }
 
-// gateCardNoGrant is the audited reason for refusing a responder whom the card
-// does not name and who may not approve or reject the instance's items.
+// gateCardNoGrant is the audited reason for refusing a responder who may not
+// approve or reject the instance's items.
 const gateCardNoGrant = "no_grant"
 
 // GateCardAuthorizer returns an error unless the principal with a chat handle
 // may approve and reject items of an instance.
 type GateCardAuthorizer func(ctx context.Context, handle, instanceID string) error
 
-// WithGateCardAuthorizer sets the check for answers to cards that name no
-// responders; nil allows everyone. Set it before serving. Returns s for
+// WithGateCardAuthorizer sets the check for answers to cards; nil allows
+// everyone the gate itself does. Set it before serving. Returns s for
 // chaining.
 func (s *Service) WithGateCardAuthorizer(f GateCardAuthorizer) *Service {
 	s.gateCardAuthz = f
@@ -555,6 +575,14 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 		logger.Info("gate card answer ignored: work item left the step", "step", w.CurrentStepID)
 		return GateCardOutcomeStale, nil
 	}
+	history, err := s.store.GetTransitionHistory(ctx, w.ID)
+	if err != nil {
+		return "", err
+	}
+	if card.CreatedAt.Before(visitStart(history, card.StepID)) {
+		logger.Info("gate card answer ignored: work item came to the step again since")
+		return GateCardOutcomeStale, nil
+	}
 	inst, _ := s.store.GetInstance(ctx, card.InstanceID)
 	deny := func(reason string, detail error) (string, error) {
 		payload := map[string]any{"work_item_id": card.WorkItemID, "gate_card_id": card.ID, "step_id": card.StepID,
@@ -573,26 +601,45 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 	if len(card.AllowedResponders) > 0 && !slices.Contains(card.AllowedResponders, responder) {
 		return deny("responder may not answer this card", nil)
 	}
-	// A card for nobody in particular can be answered by anyone who sees it
-	// in chat, so the responder needs the grant that approving in Flow does.
-	if len(card.AllowedResponders) == 0 && s.gateCardAuthz != nil {
+	// Who a card asks only narrows who may answer. The responder needs the
+	// grant that approving in Flow does either way.
+	if s.gateCardAuthz != nil {
 		if err := s.gateCardAuthz(ctx, exactHandle(ans.Responder), card.InstanceID); err != nil {
 			return deny(gateCardNoGrant, err)
 		}
 	}
 
+	outsider, _ := ctx.Value(externalResponderKey{}).(bool)
+	var who cardResponder
+	if outsider {
+		who.approver.Kind = ApproverExternal
+	} else if who = s.resolveResponder(ctx, exactHandle(ans.Responder), ans.ResponderType); who.refused != "" {
+		return deny(who.refused, nil)
+	}
+
 	var action, transitionID, optionID string
 	comment := strings.TrimSpace(ans.OtherText)
 	switch {
-	case len(ans.SelectedIDs) > 0:
+	case len(ans.SelectedIDs) > 1:
+		return deny("more than one option chosen", nil)
+	case len(ans.SelectedIDs) == 1:
 		o := card.Option(ans.SelectedIDs[0])
 		if o == nil {
 			logger.Info("gate card answer ignored: unknown option", "selected", ans.SelectedIDs)
 			return GateCardOutcomeIgnored, nil
 		}
 		action, transitionID, optionID = o.Action, o.TransitionID, o.ID
+		if action == domain.GateCardApprove && comment != "" {
+			// Notes ask for changes, so the answer is no plain approval.
+			if card.OtherAction != domain.GateCardReject {
+				return deny("approved with notes", nil)
+			}
+			action, transitionID = domain.GateCardReject, ""
+		}
 	case comment != "" && card.AllowOther && card.OtherAction != "":
-		action = card.OtherAction
+		if action = card.OtherAction; action != domain.GateCardReject {
+			return deny("notes never approve", nil)
+		}
 	default:
 		logger.Info("gate card answer ignored: nothing usable chosen")
 		return GateCardOutcomeIgnored, nil
@@ -604,10 +651,11 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 	switch action {
 	case domain.GateCardApprove:
 		_, err = s.ApproveItem(ctx, ApproveRequest{WorkItemID: w.ID, AgentID: responder, CallerID: responder,
-			Comment: comment, TransitionID: transitionID})
+			Comment: comment, TransitionID: transitionID, SubjectDigest: card.SubjectDigest, AuthMethod: who.authMethod, Approver: who.approver})
 	case domain.GateCardReject:
 		outcome = GateCardOutcomeRejected
-		_, err = s.RejectItem(ctx, RejectRequest{WorkItemID: w.ID, AgentID: responder, CallerID: responder, Comment: comment})
+		_, err = s.RejectItem(ctx, RejectRequest{WorkItemID: w.ID, AgentID: responder, CallerID: responder, Comment: comment,
+			AuthMethod: who.authMethod, Approver: who.approver})
 	default:
 		return deny("unknown action "+action, nil)
 	}
@@ -660,6 +708,9 @@ type gateDecision struct {
 	// subjectID is the gate subject the decision is for, if any: the item
 	// moves only while it is still the current one.
 	subjectID string
+	// overMaxWIP lets the item move although the instance has enough in
+	// progress: nobody chose this move, and it must not fail for that.
+	overMaxWIP bool
 }
 
 type gateDecisionKey struct{}

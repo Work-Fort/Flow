@@ -18,15 +18,18 @@ func (s *Service) checkApproval(ctx context.Context, tmpl *domain.WorkflowTempla
 
 	// Enforce no self-approval on gates requiring independent review (such as access-request).
 	if step.Approval != nil && step.Approval.NoSelfApproval {
-		if err := refuseSelfApproval(w, req.AgentID, req.CallerID); err != nil {
+		if err := s.refuseOwnApproval(ctx, w, req.Approver, req.AgentID, req.CallerID); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.checkGateIdentity(ctx, step, req.AuthMethod, req.Approver, approver); err != nil {
+		return nil, err
 	}
 	if err := s.checkGateRole(ctx, step, req.AuthMethod, req.Groups, approver); err != nil {
 		return nil, err
 	}
 	// Guards see the approver as actor.
-	return s.checkApprover(ctx, tmpl, step, w, domain.GuardActor{AgentID: approver, Groups: req.Groups}, req.TransitionID)
+	return s.checkApprover(ctx, tmpl, step, w, domain.GuardActor{AgentID: approver, Groups: req.Groups}, req.Approver, req.TransitionID)
 }
 
 // checkRejection refuses a rejection of w at its gate step that req's rejecter
@@ -34,6 +37,9 @@ func (s *Service) checkApproval(ctx context.Context, tmpl *domain.WorkflowTempla
 // gate's rejection step, if it has one. RejectItem and GateDecisions share it.
 func (s *Service) checkRejection(ctx context.Context, tmpl *domain.WorkflowTemplate, step *domain.Step, w *domain.WorkItem, req RejectRequest) (*domain.Transition, error) {
 	rejecter := firstNonEmpty(req.CallerID, req.AgentID)
+	if err := s.checkGateIdentity(ctx, step, req.AuthMethod, req.Approver, rejecter); err != nil {
+		return nil, err
+	}
 	if err := s.checkGateRole(ctx, step, req.AuthMethod, req.Groups, rejecter); err != nil {
 		return nil, err
 	}
@@ -54,14 +60,15 @@ func (s *Service) checkRejection(ctx context.Context, tmpl *domain.WorkflowTempl
 		}
 	}
 	if rejTr != nil && rejTr.Guard != "" {
-		approved, rejected, err := s.approvalCounts(ctx, tmpl, w)
+		approved, rejected, err := s.approvalCounts(ctx, tmpl, w, &domain.Approval{AgentID: rejecter, Decision: domain.ApprovalDecisionRejected,
+			ApproverKind: req.Approver.Kind, ApproverPrincipal: req.Approver.Principal})
 		if err != nil {
 			return nil, err
 		}
 		if err := s.evaluators.EvaluateGuard(rejTr.Guard, domain.GuardContext{
 			Item:     s.guardItem(ctx, w, itemFields(w)),
 			Actor:    domain.GuardActor{AgentID: rejecter, Groups: req.Groups},
-			Approval: domain.GuardApproval{Count: approved, Rejections: rejected + 1},
+			Approval: domain.GuardApproval{Count: approved, Rejections: rejected},
 		}); err != nil {
 			return nil, err
 		}

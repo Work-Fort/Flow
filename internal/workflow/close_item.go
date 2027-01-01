@@ -44,6 +44,12 @@ func (s *Service) authorizeClose(ctx context.Context, tmpl *domain.WorkflowTempl
 				return err
 			}
 		}
+		// Moving on to a step that work goes on from takes who the gate names.
+		if st.ID == item.CurrentStepID && !ends {
+			if err := s.checkGateIdentity(ctx, &st, req.AuthMethod, req.Caller, caller); err != nil {
+				return err
+			}
+		}
 	}
 	// During a rework the pull request is still open wherever the item is, so
 	// every close is held to the same rule as closing at the PR step.

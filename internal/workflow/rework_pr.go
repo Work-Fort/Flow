@@ -135,21 +135,22 @@ func (s *Service) prRework(ctx context.Context, itemID string) (*domain.PRRework
 	return r, err
 }
 
-// stepApprovals lists the approvals that count at item's current step. An
-// approval given before the item was last sent back for rework with its pull
-// request open was for another commit and does not count.
+// stepApprovals lists the approvals that count at item's current step: those of
+// its current visit (see countingDecisions). An approval given before the item
+// was last sent back for rework with its pull request open was for another commit
+// and does not count.
 func (s *Service) stepApprovals(ctx context.Context, tmpl *domain.WorkflowTemplate, w *domain.WorkItem) ([]*domain.Approval, error) {
 	approvals, err := s.store.ListApprovals(ctx, w.ID, w.CurrentStepID)
 	if err != nil || len(approvals) == 0 {
 		return approvals, err
 	}
-	approvals, err = s.subjectApprovals(ctx, findStep(tmpl, w.CurrentStepID), w, approvals)
-	if err != nil || len(approvals) == 0 || !hasReworkHistory(tmpl) {
-		return approvals, err
-	}
 	history, err := s.store.GetTransitionHistory(ctx, w.ID)
 	if err != nil {
 		return nil, err
+	}
+	approvals, err = s.countingDecisions(ctx, findStep(tmpl, w.CurrentStepID), w, approvals, visitStart(history, w.CurrentStepID))
+	if err != nil || len(approvals) == 0 || !hasReworkHistory(tmpl) {
+		return approvals, err
 	}
 	var cutoff *domain.TransitionHistory
 	for i := len(history) - 1; i >= 0; i-- {

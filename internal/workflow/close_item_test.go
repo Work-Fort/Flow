@@ -369,10 +369,11 @@ func TestClose_MarkedTransitionNeverChosen(t *testing.T) {
 	if tr := findCloseTransition(tmpl, "c_gate", ""); tr != nil {
 		t.Errorf("merge would close by %s", tr.ID)
 	}
-	if w, err := f.svc.ApproveItem(ctx, ApproveRequest{WorkItemID: "wi_a", AgentID: "lead"}); err != nil || w.CurrentStepID != "c_gate" {
+	svc := New(f.store, fakeRoles{roles: map[string]string{"lead": "approver"}}, evaluators.New())
+	if w, err := svc.ApproveItem(ctx, ApproveRequest{WorkItemID: "wi_a", AgentID: "lead"}); err != nil || w.CurrentStepID != "c_gate" {
 		t.Errorf("approve: %+v, %v; want to stay at the gate", w, err)
 	}
-	if _, err := f.svc.RejectItem(ctx, RejectRequest{WorkItemID: "wi_r", AgentID: "lead"}); err != nil {
+	if _, err := svc.RejectItem(ctx, RejectRequest{WorkItemID: "wi_r", AgentID: "lead"}); err != nil {
 		t.Fatal(err)
 	}
 	if hist, err := f.store.GetTransitionHistory(ctx, "wi_r"); err != nil || len(hist) != 0 {
@@ -380,7 +381,6 @@ func TestClose_MarkedTransitionNeverChosen(t *testing.T) {
 	}
 
 	// A gate that publishes nothing still needs its own role.
-	svc := New(f.store, fakeRoles{roles: map[string]string{"lead": "approver"}}, evaluators.New())
 	req := leadClose()
 	req.WorkItemID, req.TransitionID, req.CallerIDs = "wi_c", "c_close", []string{"other"}
 	if _, err := svc.TransitionItem(ctx, req); !errors.Is(err, domain.ErrPermissionDenied) {

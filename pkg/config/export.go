@@ -329,6 +329,7 @@ func exportTemplate(t *client.Template, unresolved func(field, id string, reason
 				Mode: a.Mode, RequiredApprovers: a.RequiredApprovers,
 				ApproverRoleID: a.ApproverRoleID, NoSelfApproval: a.NoSelfApproval, Subject: a.Subject,
 				RequireSignature: a.RequireSignature, AllowNonApproverClose: a.AllowNonApproverClose,
+				HumanOnly: a.HumanOnly, AllowedApprovers: a.AllowedApprovers,
 			}
 			if a.RejectionStepID != "" {
 				st.Approval.RejectionStep = resolve(stepKeys, "step", rejectionStepField(s.Key), a.RejectionStepID)

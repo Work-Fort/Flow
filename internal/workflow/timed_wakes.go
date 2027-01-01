@@ -290,9 +290,22 @@ func (s *Service) PatchWorkItem(ctx context.Context, id string, patch *domain.Wo
 			return nil, err
 		}
 	}
+	if patch.Description != nil && before == nil {
+		var err error
+		if before, err = s.store.GetWorkItem(ctx, id); err != nil {
+			return nil, err
+		}
+	}
 	updated, err := s.store.PatchWorkItem(ctx, id, patch)
 	if err != nil {
 		return nil, err
+	}
+	if patch.Description != nil || patch.Fields != nil || patch.FieldsPatch != nil {
+		if s.contentEdited(ctx, before, id, editorFrom(ctx)) {
+			if updated, err = s.store.GetWorkItem(ctx, id); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if timed {
 		s.syncItemSchedules(ctx, tmpl, updated, false)

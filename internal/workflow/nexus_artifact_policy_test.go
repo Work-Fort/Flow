@@ -398,7 +398,7 @@ func TestNexusArtifacts_StorageLifecycle(t *testing.T) {
 	_ = rc.Close()
 	stored("expired in Nexus", len(content))
 
-	if err := f.svc.DeleteAttachment(ctx, f.item.ID, atts[0].ID); err != nil {
+	if err := f.svc.DeleteAttachment(ctx, f.item.ID, atts[0].ID, "dev"); err != nil {
 		t.Fatal(err)
 	}
 	stored("copy deleted", 0)

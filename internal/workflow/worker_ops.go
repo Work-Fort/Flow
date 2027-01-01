@@ -767,6 +767,9 @@ func (s *Service) RestartItemWorker(ctx context.Context, workItemID, actor strin
 	if person, ok := s.waitsForPerson(ctx, item); ok {
 		return nil, fmt.Errorf("%s is assigned to %s; assign an agent or clear the assignee first: %w", item.ID, person, domain.ErrInvalidState)
 	}
+	if err := s.requireApprovals(ctx, item.ID); err != nil {
+		return nil, err
+	}
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventWorkerRestarted, WorkflowID: inst.ID, AgentID: actor,
 		Payload: mustMarshalJSON(map[string]any{"work_item_id": item.ID, "actor": actor})})
 	log.Info("worker restart requested", "work_item", item.ID, "actor", actor)

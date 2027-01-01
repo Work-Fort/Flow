@@ -354,7 +354,7 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 		if err := requireAuthz(ctx, authz, policy.CapWorkItemTransition, authz.ResolveWorkItemProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
-		if err := svc.DeleteAttachment(ctx, input.ID, input.AttachmentID); err != nil {
+		if err := svc.DeleteAttachment(ctx, input.ID, input.AttachmentID, resolveActorFromContext(ctx, "")); err != nil {
 			return nil, mapDomainErr(err)
 		}
 		return nil, nil

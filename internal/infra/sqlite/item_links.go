@@ -45,6 +45,7 @@ func (s *Store) LinkWorkItems(ctx context.Context, link *domain.ExternalLink) er
 	if link.WorkItemID == link.ExternalID {
 		return fmt.Errorf("%w: an item can't be linked to itself", domain.ErrValidation)
 	}
+	link.Normalize()
 	return s.itemLinkTx(ctx, func(tx *sql.Tx) error { return linkWorkItems(ctx, tx, link) })
 }
 
@@ -72,6 +73,16 @@ func linkWorkItems(ctx context.Context, tx *sql.Tx, link *domain.ExternalLink) e
 			return fmt.Errorf("%w: %s can't block %s, the links would form a cycle: %s", domain.ErrValidation,
 				blocker, blocked, strings.Join(append(path, blocked), " blocks "))
 		}
+		gates, pinned, err := itemGates(ctx, tx, blocker)
+		if err != nil {
+			return err
+		}
+		if link.RequiredApproval && gates == 0 {
+			return fmt.Errorf("%w: %s can't be a required approval: its workflow has no gate that approves it", domain.ErrValidation, blocker)
+		}
+		// Kept with the link, so that the requirement outlives the gate's
+		// settings and the blocking item itself.
+		link.RequiredApproval = link.RequiredApproval || pinned > 0
 	}
 	if err := upsertExternalLink(ctx, tx, link); err != nil {
 		return err
@@ -80,12 +91,28 @@ func linkWorkItems(ctx context.Context, tx *sql.Tx, link *domain.ExternalLink) e
 	return upsertExternalLink(ctx, tx, &inverse)
 }
 
+// itemGates counts the gates of an item's template, and those that say who has to
+// approve (domain.ApprovalConfig.Pinned).
+func itemGates(ctx context.Context, tx *sql.Tx, itemID string) (gates, pinned int, err error) {
+	err = tx.QueryRowContext(ctx, q(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN s.approval_human_only OR s.approval_allowed_approvers_json <> ''
+		OR COALESCE(s.approval_approver_role_id, '') <> '' OR COALESCE(s.approval_required, 0) > 1 THEN 1 ELSE 0 END), 0)
+		FROM work_items w JOIN workflow_instances i ON i.id = w.instance_id JOIN steps s ON s.template_id = i.template_id
+		WHERE w.id = ? AND s.type = ? AND s.approval_mode IS NOT NULL`), itemID, string(domain.StepTypeGate)).Scan(&gates, &pinned)
+	if err != nil {
+		return 0, 0, fmt.Errorf("read the gates of the blocking item: %w", err)
+	}
+	return gates, pinned, nil
+}
+
 // DeleteExternalLink removes a link; one between items in both directions.
 func (s *Store) DeleteExternalLink(ctx context.Context, link *domain.ExternalLink) error {
 	return s.itemLinkTx(ctx, func(tx *sql.Tx) error { return deleteExternalLink(ctx, tx, link) })
 }
 
 func deleteExternalLink(ctx context.Context, tx *sql.Tx, link *domain.ExternalLink) error {
+	l := *link
+	l.Normalize()
+	link = &l
 	links := []domain.ExternalLink{*link}
 	if link.Adapter == domain.RuleLinkAdapter {
 		links = append(links, link.Inverse())
@@ -146,15 +173,16 @@ func changeDependencies(ctx context.Context, tx *sql.Tx, itemID string, add, rem
 	return nil
 }
 
-// GetBlockGraph reads the blocking links between existing items.
+// GetBlockGraph reads the blocking links between existing items, and those of
+// required approvals also when the other item is gone.
 func (s *Store) GetBlockGraph(ctx context.Context) (*domain.BlockGraph, error) {
 	return blockGraph(ctx, s.db)
 }
 
 func blockGraph(ctx context.Context, db queryer) (*domain.BlockGraph, error) {
-	rows, err := db.QueryContext(ctx, q(`SELECT id, work_item_id, service_type, adapter, external_id, url
+	rows, err := db.QueryContext(ctx, q(`SELECT id, work_item_id, service_type, adapter, external_id, url, required_approval
 		FROM external_links l WHERE adapter = ? AND service_type IN (?, ?)
-		AND EXISTS (SELECT 1 FROM work_items w WHERE w.id = l.external_id) ORDER BY id`),
+		AND (l.required_approval OR EXISTS (SELECT 1 FROM work_items w WHERE w.id = l.external_id)) ORDER BY id`),
 		domain.RuleLinkAdapter, domain.LinkTypeBlocks, domain.LinkTypeBlockedBy)
 	if err != nil {
 		return nil, fmt.Errorf("list blocking links: %w", err)

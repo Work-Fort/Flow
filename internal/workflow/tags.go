@@ -22,7 +22,7 @@ func (s *Service) EditWorkItem(ctx context.Context, id string, patch *domain.Wor
 	if err != nil {
 		return nil, err
 	}
-	updated, err := s.PatchWorkItem(ctx, id, patch)
+	updated, err := s.PatchWorkItem(withEditor(ctx, actor), id, patch)
 	if err != nil {
 		return nil, err
 	}
