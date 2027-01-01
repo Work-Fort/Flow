@@ -103,7 +103,10 @@ model) having to look.
   **blocked** item and `work_item:read` on the blocker, whichever item the
   command names. A link that would close a cycle is refused (422, naming the
   items). An item whose last open blocker is unlinked is ready again, without
-  an `item.unblocked` event. A deleted blocker no longer blocks.
+  an `item.unblocked` event. A deleted blocker no longer blocks, unless its
+  approval was [required](../README.md#required-approvals): such a link
+  (`--type required_approval`, or any blocker whose gate says who approves)
+  ends only with the approval, and only someone who may give it can unlink it.
 - **`item.unblocked`** fires in the unblocked item's instance with the event
   fields `blocker`, `blocker_title`, `step`, `actor` and `status` (`is now
   unblocked`, or `is unblocked and waits for review` at `local_review` or a

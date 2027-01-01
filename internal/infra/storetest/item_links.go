@@ -95,6 +95,37 @@ func RunItemLinks(t *testing.T, open func(t *testing.T) domain.Store) {
 	must(t, s.DeleteExternalLink(ctx, pr))
 	check("forge link removed", "wi_d")
 
+	// A required approval is a blocked_by link that keeps its mark, in both
+	// directions, whatever plain link is saved over it later. The blocking item
+	// needs a gate that can approve it.
+	if err := s.LinkWorkItems(ctx, link("wi_d", domain.LinkTypeRequiredApproval, "wi_c")); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("required approval of an item without a gate: %v", err)
+	}
+	must(t, s.CreateTemplate(ctx, &domain.WorkflowTemplate{ID: "tpl_lg", Name: "gated", Version: 1,
+		Steps: []domain.Step{{ID: "stp_lg", TemplateID: "tpl_lg", Key: "k", Name: "G", Type: domain.StepTypeGate,
+			Approval: &domain.ApprovalConfig{Mode: domain.ApprovalModeAny, RequiredApprovers: 1}}}}))
+	must(t, s.CreateInstance(ctx, &domain.WorkflowInstance{ID: "ins_lg", TemplateID: "tpl_lg", TemplateVersion: 1, TeamID: "t", Name: "lg"}))
+	must(t, s.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi_g", InstanceID: "ins_lg", Title: "g", CurrentStepID: "stp_lg", Priority: domain.PriorityNormal}))
+	must(t, s.LinkWorkItems(ctx, link("wi_d", domain.LinkTypeRequiredApproval, "wi_g")))
+	must(t, s.LinkWorkItems(ctx, link("wi_g", domain.LinkTypeBlocks, "wi_d")))
+	check("required", "wi_d", "blocked_by wi_g")
+	check("required", "wi_g", "blocks wi_d")
+	for _, id := range []string{"wi_g", "wi_d"} {
+		links, err := s.ListExternalLinks(ctx, id)
+		must(t, err)
+		if len(links) != 1 || !links[0].RequiredApproval {
+			t.Fatalf("links of %s = %+v, want one required approval", id, links)
+		}
+	}
+	g, err = s.GetBlockGraph(ctx)
+	must(t, err)
+	if len(g.Required) != 1 || !g.Required[[2]string{"wi_d", "wi_g"}] {
+		t.Fatalf("required approvals = %v", g.Required)
+	}
+	must(t, s.DeleteExternalLink(ctx, link("wi_d", domain.LinkTypeBlockedBy, "wi_g")))
+	check("required link removed", "wi_d")
+	check("required link removed", "wi_g")
+
 	// Of two concurrent links that close a cycle together, one is refused.
 	errs := make(chan error, 2)
 	for _, l := range []*domain.ExternalLink{link("wi_d", domain.LinkTypeBlocks, "wi_b"), link("wi_b", domain.LinkTypeBlocks, "wi_d")} {

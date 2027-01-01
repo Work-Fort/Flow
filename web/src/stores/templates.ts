@@ -7,6 +7,10 @@ export interface StepApproval {
   approver_role_id: string;
   rejection_step_id?: string;
   no_self_approval?: boolean;
+  /** Only a person who signed in themselves may decide. */
+  human_only?: boolean;
+  /** When set, the only principals or usernames that may decide. */
+  allowed_approvers?: string[];
   /** Set when approvals are for one exact action (see stores/item-gate.ts). */
   subject?: { kind: string };
 }
