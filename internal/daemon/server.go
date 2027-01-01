@@ -210,7 +210,8 @@ type ServerConfig struct {
 	// the local runtime (cfg.Workers), creating missing containers from the
 	// wake specs that AgentWakeSpecs returns. It is used when AgentWaker is
 	// nil. With either waker, AgentWakeSpecs also tells which agents a channel
-	// message may start.
+	// message may start: those with a wake spec and, if it is a
+	// domain.AgentVMSource, those with a VM.
 	LocalAgentWake bool
 	AgentWakeSpecs domain.AgentWakeSpecSource
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -71,3 +72,51 @@ func TestWakeSpecClient(t *testing.T) {
 		t.Errorf("empty ID: %v", err)
 	}
 }
+
+func TestWakeSpecClient_HasAgentVM(t *testing.T) {
+	answers := map[string]struct {
+		code int
+		body string
+		want bool
+		err  error // errAny: any error
+	}{
+		"today":   {200, `{"ID":"today","Name":"lead","NexusVMID":"vm-1","roles":[]}`, true, nil},
+		"wire":    {200, `{"id":"wire","name":"lead","nexus_vm_id":"vm-1"}`, true, nil},
+		"empty":   {200, `{"ID":"empty","NexusVMID":""}`, false, nil},
+		"blank":   {200, `{"ID":"blank","NexusVMID":"  "}`, false, nil},
+		"without": {200, `{"ID":"without"}`, false, nil},
+		"unknown": {404, `{"error":"agent not found"}`, false, nil},
+		"broken":  {500, `{"error":"broken"}`, false, errAny},
+		"down":    {503, `{"error":"down"}`, false, domain.ErrRuntimeUnavailable},
+		"nope":    {403, `{"error":"forbidden"}`, false, domain.ErrPermissionDenied},
+		"bad":     {200, `{"NexusVMID":7}`, false, errAny},
+		"cut":     {200, `{"NexusVMID":"vm-1"`, false, errAny},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a, ok := answers[strings.TrimPrefix(r.URL.Path, "/v1/agents/")]
+		if !ok || r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(a.code)
+		_, _ = io.WriteString(w, a.body)
+	}))
+	c, err := NewWakeSpecClient(svcclient.Config{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, tc := range answers {
+		got, err := c.HasAgentVM(t.Context(), id)
+		if got != tc.want || (err != nil) != (tc.err != nil) || (tc.err != errAny && !errors.Is(err, tc.err)) {
+			t.Errorf("%s: %v, %v", id, got, err)
+		}
+	}
+	if _, err := c.HasAgentVM(t.Context(), ""); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("empty ID: %v", err)
+	}
+	srv.Close()
+	if got, err := c.HasAgentVM(t.Context(), "today"); got || err == nil {
+		t.Errorf("Hive unreachable: %v, %v", got, err)
+	}
+}
+
+var errAny = errors.New("any error")

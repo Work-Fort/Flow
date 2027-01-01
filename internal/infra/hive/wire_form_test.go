@@ -16,7 +16,7 @@ import (
 // Hive's answers as it writes them today and as Proto's wire package does.
 var hiveForms = map[string]map[string]string{
 	"today": {
-		"/v1/agents/a1": `{"ID":"a1","Name":"dev","TeamID":"t1","LeaseExpiresAt":"0001-01-01T00:00:00Z","CreatedAt":"2026-12-01T00:00:00+01:00",
+		"/v1/agents/a1": `{"ID":"a1","Name":"dev","TeamID":"t1","NexusVMID":"vm1","LeaseExpiresAt":"0001-01-01T00:00:00Z","CreatedAt":"2026-12-01T00:00:00+01:00",
 			"UpdatedAt":"2026-12-01T00:00:00Z","Switch":{"enabled":false,"step":"off"},"roles":[{"AgentID":"a1","RoleID":"r1","Priority":0}]}`,
 		"/v1/agents": `[{"ID":"a1","Name":"dev","TeamID":"t1","Model":"m","Runtime":"rt","AssignedRole":"r1","CurrentProject":"p",
 			"CurrentWorkflowID":"w","LeaseExpiresAt":"2026-12-23T10:00:00Z"},{"ID":"a2","Name":"free","TeamID":"t1","LeaseExpiresAt":"0001-01-01T00:00:00Z"}]`,
@@ -34,7 +34,7 @@ var hiveForms = map[string]map[string]string{
 		"/v1/profiles/resolve-candidates": `{"agent_id":"a1","canonical_model":"m","strategy":"","candidates":[{"id":"c","tier":"overflow","credential_source":"","allot":{"provider":"p","account":"a","group":""},"profile":{"runtime":"rt","model":"m"}}]}`,
 	},
 	"wire": {
-		"/v1/agents/a1": `{"id":"a1","name":"dev","team_id":"t1","created_at":"2026-11-30T23:00:00Z","switch":{"step":"off"},"roles":[{"agent_id":"a1","role_id":"r1"}]}`,
+		"/v1/agents/a1": `{"id":"a1","name":"dev","team_id":"t1","nexus_vm_id":"vm1","created_at":"2026-11-30T23:00:00Z","switch":{"step":"off"},"roles":[{"agent_id":"a1","role_id":"r1"}]}`,
 		"/v1/agents": `{"agents":[{"id":"a1","name":"dev","team_id":"t1","model":"m","runtime":"rt","assigned_role":"r1","current_project":"p",
 			"current_workflow_id":"w","lease_expires_at":"2026-12-23T10:00:00Z"},{"id":"a2","name":"free","team_id":"t1"}]}`,
 		"/v1/agents/claim":        `{"id":"a1","name":"dev","lease_expires_at":"2026-12-23T10:00:00Z"}`,
@@ -104,6 +104,11 @@ func TestHive_BothForms(t *testing.T) {
 			set.Candidates[0].Raw = nil // kept as sent, so it differs
 		}
 		add(set, err)
+		hasVM, err := spec.HasAgentVM(ctx, "a1")
+		add(hasVM, err)
+		if !hasVM {
+			t.Errorf("%s: no VM", form)
+		}
 	}
 	for i, today := range results["today"] {
 		if !reflect.DeepEqual(today, results["wire"][i]) {
