@@ -59,6 +59,8 @@ func (f *fakeSharkfin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/v1/auth/register":
 		w.WriteHeader(http.StatusOK)
+	case r.URL.Path == "/api/v1/media/config":
+		_, _ = w.Write([]byte(`{"enabled":true,"max_upload_bytes":1048576,"max_attachments":10}`))
 	case strings.HasSuffix(r.URL.Path, "/ask"):
 		_, _ = w.Write([]byte(`{"id":500,"seq":7}`))
 	case strings.HasSuffix(r.URL.Path, "/a2ui-resolve"):
