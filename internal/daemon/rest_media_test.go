@@ -37,12 +37,25 @@ type fakeSharkfin struct {
 	checkDown  bool
 	checks     []string // "<issuer> <subject>"
 	downloaded int
+	// refuse answers the paths that end in a key with an error.
+	refuse map[string]sharkfinRefusal
+}
+
+type sharkfinRefusal struct {
+	status int
+	body   string
 }
 
 func (f *fakeSharkfin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	body, _ := io.ReadAll(r.Body)
+	for suffix, no := range f.refuse {
+		if strings.HasSuffix(r.URL.Path, suffix) {
+			http.Error(w, no.body, no.status)
+			return
+		}
+	}
 	switch {
 	case r.URL.Path == "/api/v1/auth/register":
 		w.WriteHeader(http.StatusOK)
@@ -410,5 +423,55 @@ func TestMediaAPI_CommentsAndGateResolution(t *testing.T) {
 	cards, _ := e.store.ListGateCardsByWorkItem(context.Background(), "wi_m")
 	if len(cards) != 1 || cards[0].Status != domain.GateCardResolved {
 		t.Fatalf("cards = %+v", cards)
+	}
+}
+
+// When Sharkfin refuses a gate card or its file, the caller learns where and
+// why, without credentials, and no card is kept.
+func TestGateCardAPI_SharkfinRefuses(t *testing.T) {
+	e := newMediaEnv(t)
+	resp, b := e.do(t, http.MethodPost, "/v1/items/wi_m/attachments?filename=shot.png", "image/png", strings.NewReader("png"), nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload: %d %s", resp.StatusCode, b)
+	}
+	var att attachmentResponse
+	_ = json.Unmarshal(b, &att)
+
+	forbidden := sharkfinRefusal{http.StatusForbidden, `{"error":"forbidden by policy for sfk_abcdef123456"}`}
+	for _, tt := range []struct {
+		name, path string
+		refusal    sharkfinRefusal
+		want       int
+		detail     []string
+	}{
+		{"upload 403", "/attachments", forbidden, http.StatusBadGateway, []string{"sharkfin upload to flow: HTTP 403: forbidden by policy"}},
+		{"ask 403", "/ask", forbidden, http.StatusBadGateway, []string{"sharkfin ask in flow: HTTP 403: forbidden by policy"}},
+		{"upload 401", "/attachments", sharkfinRefusal{http.StatusUnauthorized, "no"}, http.StatusBadGateway, []string{"HTTP 401: no"}},
+		{"ask 503", "/ask", sharkfinRefusal{http.StatusServiceUnavailable, "down"}, http.StatusBadGateway, []string{"HTTP 503: down"}},
+		{"upload 413", "/attachments", sharkfinRefusal{http.StatusRequestEntityTooLarge, "too large"}, http.StatusBadRequest, []string{"sharkfin upload to flow", "HTTP 413: too large"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e.sf.mu.Lock()
+			e.sf.refuse = map[string]sharkfinRefusal{tt.path: tt.refusal}
+			e.sf.mu.Unlock()
+			in, _ := json.Marshal(map[string]any{"item_attachment_ids": []string{att.ID}})
+			resp, b := e.do(t, http.MethodPost, "/v1/items/wi_m/gate-card", "application/json", bytes.NewReader(in), nil)
+			if resp.StatusCode != tt.want {
+				t.Fatalf("status %d, want %d: %s", resp.StatusCode, tt.want, b)
+			}
+			var problem struct{ Detail string }
+			_ = json.Unmarshal(b, &problem)
+			for _, want := range tt.detail {
+				if !strings.Contains(problem.Detail, want) {
+					t.Errorf("detail %q lacks %q", problem.Detail, want)
+				}
+			}
+			if strings.Contains(string(b), "sfk_abcdef123456") {
+				t.Errorf("the answer has the key: %s", b)
+			}
+			if cards, err := e.store.ListGateCardsByWorkItem(context.Background(), "wi_m"); err != nil || len(cards) != 0 {
+				t.Errorf("cards = %v, %v, want none", cards, err)
+			}
+		})
 	}
 }

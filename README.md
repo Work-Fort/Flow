@@ -1824,6 +1824,9 @@ flow items attach <item-id> ./cut.mp4
 flow items gate-card <item-id> --for kaz --item-attachment latest_video
 ```
 
+If Sharkfin refuses Flow itself, say because its identity may not post in the channel, or fails, the call answers `502`
+with the channel and Sharkfin's reason; no card is posted then.
+
 Sharkfin delivers the answer (`a2ui.responded`) to `POST /v1/webhooks/sharkfin`
 (needs [`webhook:receive:sharkfin`](#webhook-permissions)). Flow applies it as the responder's approval or rejection:
 the gate's guards, approver role and self-approval checks apply to the

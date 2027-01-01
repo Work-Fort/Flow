@@ -4,6 +4,7 @@ package sharkfin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -58,5 +59,49 @@ func TestAttachments(t *testing.T) {
 	}
 	if _, ok := sent["attachment_ids"]; ok {
 		t.Fatalf("attachment_ids sent without attachments: %v", sent)
+	}
+}
+
+// A refused upload or question is a ChatError with Sharkfin's own text, without
+// credentials, and the domain error of its status.
+func TestRefusalsAreChatErrors(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		status int
+		want   error // nil if the status has no domain error
+	}{
+		{http.StatusBadRequest, domain.ErrValidation},
+		{http.StatusUnauthorized, nil},
+		{http.StatusForbidden, nil},
+		{http.StatusNotFound, domain.ErrNotFound},
+		{http.StatusConflict, domain.ErrInvalidState},
+		{http.StatusRequestEntityTooLarge, domain.ErrValidation},
+		{http.StatusUnprocessableEntity, domain.ErrValidation},
+		{http.StatusInternalServerError, nil},
+	} {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"error":"refused sfk_abcdef123456","host":"internal"}`))
+			}))
+			defer srv.Close()
+			a := NewWithConfig(Config{BaseURL: srv.URL})
+			_, uploadErr := a.UploadAttachment(ctx, "flow", "r.txt", "text/plain", strings.NewReader("hi"), 2)
+			_, _, askErr := a.AskQuestion(ctx, domain.ChatQuestion{Channel: "flow", Question: "Ship?"})
+			for prefix, err := range map[string]error{"sharkfin upload to flow: ": uploadErr, "sharkfin ask in flow: ": askErr} {
+				var ce *domain.ChatError
+				if !errors.As(err, &ce) || ce.Status != tt.status || ce.Text != "refused [REDACTED:sharkfin_key]" {
+					t.Fatalf("err = %v, want a ChatError with the scrubbed text", err)
+				}
+				if !strings.HasPrefix(err.Error(), prefix) {
+					t.Errorf("err = %q, want it to start with %q", err, prefix)
+				}
+				for _, known := range []error{domain.ErrValidation, domain.ErrNotFound, domain.ErrInvalidState, domain.ErrPermissionDenied} {
+					if got := errors.Is(err, known); got != (known == tt.want) {
+						t.Errorf("errors.Is(%q, %q) = %v", err, known, got)
+					}
+				}
+			}
+		})
 	}
 }

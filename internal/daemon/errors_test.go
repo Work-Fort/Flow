@@ -40,6 +40,11 @@ func TestMapDomainErr(t *testing.T) {
 		{"ErrHookFailed wrapping forge 403", fmt.Errorf("%w: github merge_pr: %w", domain.ErrHookFailed, domain.ErrPermissionDenied), http.StatusBadGateway, false},
 		{"ErrHookFailed wrapping ErrChecksNotPassed", fmt.Errorf("%w: github merge_pr: %w", domain.ErrHookFailed, domain.ErrChecksNotPassed), http.StatusConflict, false},
 		{"ErrHandInRefused", domain.ErrHandInRefused, http.StatusUnprocessableEntity, false},
+		{"ChatError 401", fmt.Errorf("sharkfin ask in flow: %w", &domain.ChatError{Status: 401, Text: "bad key"}), http.StatusBadGateway, false},
+		{"ChatError 403", fmt.Errorf("sharkfin ask in flow: %w", &domain.ChatError{Status: 403, Text: "forbidden by policy"}), http.StatusBadGateway, false},
+		{"ChatError 500", &domain.ChatError{Status: 500, Text: "boom"}, http.StatusBadGateway, false},
+		{"ChatError with ErrValidation", fmt.Errorf("%w: %w", domain.ErrValidation, &domain.ChatError{Status: 413, Text: "too large"}), http.StatusBadRequest, false},
+		{"ChatError with ErrNotFound", fmt.Errorf("%w: %w", domain.ErrNotFound, &domain.ChatError{Status: 404, Text: "no channel"}), http.StatusNotFound, false},
 		{"unknown", errOther, http.StatusInternalServerError, false},
 	}
 

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	sharkfinv1 "github.com/Work-Fort/Proto/gen/go/workfort/sharkfin/v1"
@@ -83,11 +82,7 @@ func (a *Adapter) UploadAttachment(ctx context.Context, channel, filename, conte
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		err := fmt.Errorf("sharkfin upload to %s: HTTP %d: %s", channel, resp.StatusCode, strings.TrimSpace(string(body)))
-		if resp.StatusCode == http.StatusRequestEntityTooLarge {
-			return "", fmt.Errorf("%w: %w", domain.ErrValidation, err)
-		}
-		return "", err
+		return "", fmt.Errorf("sharkfin upload to %s: %w", channel, responseError(resp.StatusCode, body))
 	}
 	var out sharkfinv1.UploadAttachmentResponse
 	if err := wire.Unmarshal(body, &out); err != nil || out.GetAttachment().GetId() == "" {

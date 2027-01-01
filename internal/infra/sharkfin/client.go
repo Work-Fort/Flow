@@ -102,18 +102,24 @@ func (c *restClient) send(ctx context.Context, method, path string, body proto.M
 		return nil, 0, fmt.Errorf("read sharkfin response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		var err error = &domain.ChatError{Status: resp.StatusCode, Text: errorText(respBody)}
-		switch resp.StatusCode {
-		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-			return nil, 0, fmt.Errorf("%w: %w", domain.ErrValidation, err)
-		case http.StatusNotFound:
-			return nil, 0, fmt.Errorf("%w: %w", domain.ErrNotFound, err)
-		case http.StatusConflict:
-			return nil, 0, fmt.Errorf("%w: %w", domain.ErrInvalidState, err)
-		}
-		return nil, 0, err
+		return nil, 0, responseError(resp.StatusCode, respBody)
 	}
 	return respBody, resp.StatusCode, nil
+}
+
+// responseError is the error for an error response: a *domain.ChatError, with
+// the domain error of its status if there is one.
+func responseError(status int, body []byte) error {
+	err := &domain.ChatError{Status: status, Text: errorText(body)}
+	switch status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return fmt.Errorf("%w: %w", domain.ErrValidation, err)
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: %w", domain.ErrNotFound, err)
+	case http.StatusConflict:
+		return fmt.Errorf("%w: %w", domain.ErrInvalidState, err)
+	}
+	return err
 }
 
 // errorText returns the text of an error response, without credentials. Of a
