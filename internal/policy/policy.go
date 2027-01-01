@@ -211,9 +211,9 @@ const (
 )
 
 // Capabilities for the runtime settings (/v1/settings/runtime). Neither includes
-// the other, and nothing else includes them but "*" in a rule for all projects.
-// Without an active policy nobody has them, and a bootstrap admin has them only
-// from the policy.
+// the other. Only a rule for all projects gives them: by name, with "*", or by
+// making an admin (see Rule.gives). Without an active policy nobody has them, and
+// a bootstrap admin has them only from the policy.
 const (
 	CapSettingsRead = "settings:read"
 	// CapSettingsWrite allows changing the settings, together with CapSettingsRead.
@@ -254,7 +254,7 @@ func delegates(capability string) bool {
 }
 
 // mustBeNamed reports whether only a rule that names capability gives it:
-// neither "*" nor being a bootstrap admin does.
+// neither "*", policy:operate, policy:super_admin nor being a bootstrap admin does.
 func mustBeNamed(capability string) bool {
 	return capability == CapProvisioningDelegate || capability == CapAgentControlDelegate || capability == CapCeremonyDeliver ||
 		capability == CapWorkerLeaseRead || capability == CapPeerIntake || delegates(capability)
@@ -293,7 +293,8 @@ func TargetRef(project string) (ref ProjectRef, ok bool) {
 const (
 	CapPolicyRead = "policy:read"
 	// CapPolicyOperate makes an admin: any policy change that
-	// ValidateDelegatedChange allows, and all other administration.
+	// ValidateDelegatedChange allows, and, in a rule for all projects, every other
+	// capability but CapPolicySuperAdmin and those that must be named.
 	CapPolicyOperate = "policy:operate"
 	// CapPolicySuperAdmin includes CapPolicyOperate. All that it adds is changing
 	// who is a super admin.
@@ -789,7 +790,12 @@ func (r Rule) matchInstance(target InstanceRef) bool {
 // includes every capability in a rule for all projects. In any other rule
 // ("self" too) it never includes a privileged one: that has to be named.
 // work_item:write always includes work_item:create, but work_item:transition
-// only in a rule without instances. See mustBeNamed and delegates for what "*" never gives.
+// only in a rule without instances.
+//
+// In a rule for all projects, policy:super_admin includes the same as "*", and
+// policy:operate all of that but policy:super_admin. Both do so for capabilities
+// that are added later, too. See mustBeNamed and delegates for what none of them
+// ever gives.
 func (r Rule) gives(want string) bool {
 	if delegates(want) && !r.exactTarget(want) {
 		return false
@@ -803,6 +809,9 @@ func (r Rule) gives(want string) bool {
 	}
 	for _, c := range r.Capabilities {
 		if c == want || c == "*" && !mustBeNamed(want) && (r.everyProject() || !sharedByCapability[want].privileged) {
+			return true
+		}
+		if r.everyProject() && !mustBeNamed(want) && (c == CapPolicySuperAdmin || c == CapPolicyOperate && want != CapPolicySuperAdmin) {
 			return true
 		}
 		switch want {

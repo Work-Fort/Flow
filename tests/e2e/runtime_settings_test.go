@@ -27,7 +27,8 @@ func TestRuntimeSettings_SeedChangeRestart(t *testing.T) {
 	env := harness.NewEnv(t, harness.WithEnvPolicyFile(writePolicy(t, `{"flow": [
 		{"project": "*", "principals": ["settings-admin"], "capabilities": ["settings:read", "settings:write"]},
 		{"project": "*", "principals": ["settings-reader"], "capabilities": ["settings:read"]},
-		{"project": "*", "principals": ["policy-admin"], "capabilities": ["policy:super_admin", "policy:operate"]}]}`)),
+		{"project": "*", "principals": ["policy-admin"], "capabilities": ["policy:operate"]},
+		{"project": "*", "principals": ["root"], "capabilities": ["policy:super_admin"]}]}`)),
 		harness.WithEnvExtraArgs("--advertise-notification-path", "--wake-controller=false"))
 	t.Cleanup(func() { env.Cleanup(t) })
 	const path = "/v1/settings/runtime"
@@ -62,11 +63,11 @@ func TestRuntimeSettings_SeedChangeRestart(t *testing.T) {
 		t.Fatalf("seed = %+v", s)
 	}
 	off := map[string]any{"expected_revision": "1", "advertise_notification_path": false}
-	for _, name := range []string{"settings-reader", "policy-admin"} {
-		patch(client(name), off, http.StatusForbidden)
-	}
-	if code, _, _ := client("policy-admin").GetJSON(path, nil); code != http.StatusForbidden {
-		t.Errorf("a policy admin reads the settings: %d", code)
+	patch(client("settings-reader"), off, http.StatusForbidden)
+	for _, name := range []string{"policy-admin", "root"} {
+		if code, body, err := client(name).GetJSON(path, nil); err != nil || code != http.StatusOK {
+			t.Errorf("%s reads the settings: %d %s %v", name, code, body, err)
+		}
 	}
 	if s := patch(admin, off, http.StatusOK); s.Saved != "2" || s.Applied != "2" || s.UpdatedBy != "settings-admin" || advertised() {
 		t.Fatalf("switched off: %+v", s)
@@ -86,5 +87,40 @@ func TestRuntimeSettings_SeedChangeRestart(t *testing.T) {
 	}
 	if s := patch(admin, map[string]any{"expected_revision": "3", "auto_switch": "AUTO_SWITCH_MODE_OFF"}, http.StatusOK); s.Applied != "4" || s.Error != "" {
 		t.Fatalf("off again: %+v", s)
+	}
+}
+
+// policy:operate alone is enough for the runtime settings, which no rule names,
+// but not for deciding who is a super admin.
+func TestRuntimeSettings_PolicyOperate(t *testing.T) {
+	env := harness.NewEnv(t, harness.WithEnvPolicyFile(writePolicy(t, `{"flow": [
+		{"id": "r-ops", "project": "*", "principals": ["ops"], "capabilities": ["policy:operate"]},
+		{"id": "r-root", "project": "*", "principals": ["root"], "capabilities": ["policy:super_admin"]}]}`)))
+	t.Cleanup(func() { env.Cleanup(t) })
+	ops := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("ops", "ops", "ops", "user"))
+	const path = "/v1/settings/runtime"
+
+	var s struct {
+		Saved    string `json:"saved_revision"`
+		Settings struct {
+			WorkerTimeout *uint32 `json:"worker_timeout_seconds"`
+		} `json:"settings"`
+	}
+	if code, body, err := ops.GetJSON(path, &s); err != nil || code != http.StatusOK {
+		t.Fatalf("get: %d %s %v", code, body, err)
+	}
+	if code, body, err := ops.PatchJSON(path, map[string]any{"expected_revision": s.Saved, "worker_timeout_seconds": 0}, &s); err != nil || code != http.StatusOK {
+		t.Fatalf("patch: %d %s %v", code, body, err)
+	}
+	if s.Settings.WorkerTimeout == nil || *s.Settings.WorkerTimeout != 0 {
+		t.Errorf("after the change: %+v", s)
+	}
+
+	superRule := map[string]any{"project": "*", "principals": []string{"ops"}, "capabilities": []string{"policy:super_admin"}}
+	if code, body, _ := ops.PostJSON("/v1/policy/rules", superRule, nil); code != http.StatusForbidden {
+		t.Errorf("grant super admin: %d %s", code, body)
+	}
+	if code, body, _ := ops.DeleteJSON("/v1/policy/rules/r-root"); code != http.StatusForbidden {
+		t.Errorf("revoke super admin: %d %s", code, body)
 	}
 }

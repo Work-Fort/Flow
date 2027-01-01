@@ -53,17 +53,9 @@ type settingsVectors struct {
 		ID    string
 		Steps []settingsStep
 	}
-	Access []struct {
-		ID, Method, Caller string
-		Rules              []policy.Rule
-		Status             int
-	}
-	OriginAccess []struct {
-		ID, Method, Caller string
-		Rules              []policy.Rule
-		Status             int
-	} `json:"origin_access"`
-	URLs []struct {
+	Access       []settingsAccess
+	OriginAccess []settingsAccess `json:"origin_access"`
+	URLs         []struct {
 		ID, Value string
 		Stored    *string
 	}
@@ -86,6 +78,12 @@ type settingsVectors struct {
 		}
 		Status int
 	}
+}
+
+type settingsAccess struct {
+	ID, Method, Caller string
+	Rules              []policy.Rule
+	Status             int
 }
 
 type settingsStep struct {
@@ -955,8 +953,30 @@ func TestRuntimeSettings_ContractModes(t *testing.T) {
 	}
 }
 
+// adminMayToo are the statuses of access cases that Proto v0.191.0 still lists with
+// the earlier rule, under which policy:operate and policy:super_admin did not
+// include the settings rights. Remove a case here once Proto's vectors say the same.
+var adminMayToo = map[string]int{
+	"policy_operate_get":       http.StatusOK,
+	"policy_operate_patch":     http.StatusOK,
+	"policy_super_admin_get":   http.StatusOK,
+	"policy_super_admin_patch": http.StatusOK,
+}
+
 func TestRuntimeSettings_ContractAccess(t *testing.T) {
-	for _, a := range loadSettingsVectors(t).Access {
+	vectors := loadSettingsVectors(t).Access
+	for id := range adminMayToo {
+		if !slices.ContainsFunc(vectors, func(a settingsAccess) bool { return a.ID == id }) {
+			t.Errorf("%s: Proto's vectors don't have this case any more: remove it from adminMayToo", id)
+		}
+	}
+	for _, a := range vectors {
+		if now, ok := adminMayToo[a.ID]; ok {
+			if now == a.Status {
+				t.Errorf("%s: Proto's vectors have the current rule: remove it from adminMayToo", a.ID)
+			}
+			a.Status = now
+		}
 		e := newSettingsEnv(t)
 		if err := e.start(nil); err != nil {
 			t.Fatal(err)
@@ -993,6 +1013,29 @@ func TestRuntimeSettings_ContractAccess(t *testing.T) {
 	registerRuntimeSettingsRoutes(mux, e.settings, NewAuthzService(e.store, nil))
 	if w := settingsRequest(mux, "alice", http.MethodGet, ""); w.Code != http.StatusForbidden {
 		t.Errorf("without a policy: %d", w.Code)
+	}
+}
+
+// An admin has the settings rights without a rule that names them.
+func TestRuntimeSettings_PolicyOperateIsEnough(t *testing.T) {
+	e := newSettingsEnv(t)
+	if err := e.start(nil); err != nil {
+		t.Fatal(err)
+	}
+	authz := NewAuthzService(e.store, mustPolicy(t, `{"flow": [{"project": "*", "principals": ["ops"], "capabilities": ["policy:operate"]}]}`))
+	mux := http.NewServeMux()
+	registerRuntimeSettingsRoutes(mux, e.settings, authz)
+	if w := settingsRequest(mux, "ops", http.MethodGet, ""); w.Code != http.StatusOK {
+		t.Errorf("get: %d %s", w.Code, w.Body)
+	}
+	if w := settingsRequest(mux, "ops", http.MethodPatch, `{"expected_revision":"1","worker_timeout_seconds":0}`); w.Code != http.StatusOK {
+		t.Errorf("patch: %d %s", w.Code, w.Body)
+	}
+	if got, err := e.settings.snapshot(context.Background()); err != nil || got.GetSavedRevision() != 2 || got.GetSettings().GetWorkerTimeoutSeconds() != 0 {
+		t.Errorf("saved: %v %v", got, err)
+	}
+	if w := settingsRequest(mux, "other", http.MethodGet, ""); w.Code != http.StatusForbidden {
+		t.Errorf("without a rule: %d", w.Code)
 	}
 }
 

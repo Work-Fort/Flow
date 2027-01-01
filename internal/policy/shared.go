@@ -97,7 +97,7 @@ var sharedCapabilities = []sharedCapability{
 	{CapSettingsWrite, "Settings", "Change runtime settings", "Change the settings of Flow while it runs, such as whether it starts sleeping agents. Needs the permission to read them too.", true, false, false},
 
 	{CapPolicyRead, "Permissions", "Read permissions", "See the permission policy and its earlier revisions, and test what it allows.", true, false, false},
-	{CapPolicyOperate, "Permissions", "Onboard people and agents", "Make any change to the permission policy, except to grant or revoke super admin rights.", true, false, false},
+	{CapPolicyOperate, "Permissions", "Onboard people and agents", "Make any change to the permission policy, except to grant or revoke super admin rights. For all projects, it also gives every other permission, except those that are never given by a rule for everything.", true, false, false},
 	{CapPolicySuperAdmin, "Permissions", "Administer permissions", "Grant or revoke super admin rights. Also gives everything that an admin can do.", true, false, false},
 }
 
