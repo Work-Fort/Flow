@@ -84,3 +84,27 @@ export function formatShortDateTime(iso: string | null | undefined, opts: Format
   if (hourCycle) fmt.hourCycle = hourCycle;
   return new Intl.DateTimeFormat(opts.locale, fmt).format(d);
 }
+
+/**
+ * Formats when somebody was last seen, to follow "Last seen": "20 minutes ago"
+ * within the hour, the day as a word and the time today and yesterday, and
+ * the short date and time before that.
+ */
+export function formatLastSeen(d: Date, opts: FormatOptions & { now?: Date } = {}): string {
+  const now = opts.now ?? new Date();
+  const minutes = Math.floor((now.getTime() - d.getTime()) / 60_000);
+  const words = new Intl.RelativeTimeFormat(opts.locale, { numeric: 'auto' });
+  // Clocks differ a little, so a moment ahead is now too.
+  if (minutes < 1 && minutes > -5) return 'just now';
+  if (minutes >= 1 && minutes < 60) return words.format(-minutes, 'minute');
+  const day = (x: Date) => {
+    const parts = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'numeric', day: 'numeric', timeZone: opts.timeZone }).formatToParts(x);
+    const of = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+    return Date.UTC(of('year'), of('month') - 1, of('day'));
+  };
+  const days = (day(now) - day(d)) / 86_400_000;
+  if (days !== 0 && days !== 1) return formatShortDateTime(d.toISOString(), opts);
+  const hourCycle = opts.hourCycle ?? hourCyclePreference();
+  const time = new Intl.DateTimeFormat(opts.locale, { hour: 'numeric', minute: '2-digit', timeZone: opts.timeZone, ...(hourCycle && { hourCycle }) });
+  return `${words.format(-days, 'day')} at ${time.format(d)}`;
+}
