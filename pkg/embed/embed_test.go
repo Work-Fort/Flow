@@ -6,6 +6,9 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -46,7 +49,7 @@ func newFort(name, dsn string) *fort { return &fort{name: name, dsn: dsn} }
 
 func (f *fort) config() embed.Config {
 	return embed.Config{
-		FortID: "fort-" + f.name, Version: "v-" + f.name, DSN: f.dsn, Logger: slog.New(slog.DiscardHandler),
+		FortID: "fort-" + f.name, Version: "v-" + f.name, DatabaseDSN: f.dsn, Logger: slog.New(slog.DiscardHandler),
 		RequireAuth: true, RequirePolicy: true,
 		PolicyContent: fmt.Sprintf(`{
 			// Each fort knows only its own people.
@@ -440,7 +443,8 @@ func TestReloadPolicy(t *testing.T) {
 func TestStartFails(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*embed.Config){
-		"no DSN":            func(c *embed.Config) { c.DSN = " " },
+		"no DSN":            func(c *embed.Config) { c.DatabaseDSN = " " },
+		"two databases":     func(c *embed.Config) { c.DSN = "other.db" },
 		"bad policy":        func(c *embed.Config) { c.PolicyContent = `{"flow": 1}` },
 		"two policies":      func(c *embed.Config) { c.PolicyFile = "policy.hujson" },
 		"no policy file":    func(c *embed.Config) { c.PolicyContent, c.PolicyFile = "", "/nonexistent/policy.hujson" },
@@ -564,5 +568,118 @@ func TestLoopsEndWithContext(t *testing.T) {
 	defer stop()
 	if err := m.Close(closing); err != nil {
 		t.Error(err)
+	}
+}
+
+// verified is the state of a TLS connection with a verified client certificate.
+func verified(commonName string, dnsNames ...string) *tls.ConnectionState {
+	cert := &x509.Certificate{Subject: pkix.Name{CommonName: commonName}, DNSNames: dnsNames, NotAfter: time.Now().Add(time.Hour)}
+	return &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}, VerifiedChains: [][]*x509.Certificate{{cert}}}
+}
+
+// TestEmbedCancelAndRestart starts modules on one database, one after the other, and
+// stops them by Close alone or by ending the context first.
+func TestEmbedCancelAndRestart(t *testing.T) {
+	t.Parallel()
+	const suffix = ".agents.example.com"
+	dir := t.TempDir()
+	f := newFort("solo", filepath.Join(dir, "flow.db"))
+	f.admin = f.key(t, "admin-solo")
+	var made records
+	for i, run := range []struct {
+		change func(*embed.ModuleConfig)
+		mtls   bool
+		cancel bool
+	}{
+		{change: func(*embed.ModuleConfig) {}},
+		{change: func(c *embed.ModuleConfig) { c.MTLSSANSuffix = suffix }, mtls: true, cancel: true},
+		{change: func(c *embed.ModuleConfig) { c.EnableMTLS, c.DSN = true, c.DatabaseDSN }, mtls: true},
+		{change: func(c *embed.ModuleConfig) { c.DSN, c.DatabaseDSN = c.DatabaseDSN, "" }, cancel: true},
+	} {
+		cfg := f.config()
+		cfg.DataDir = filepath.Join(dir, "data")
+		run.change(&cfg)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m, err := embed.Start(ctx, cfg)
+		if err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+		defer m.Close(context.Background())
+		f.m = m
+		if m.Name() != "flow" || m.Prefix() != "/flow" {
+			t.Errorf("name %q, prefix %q", m.Name(), m.Prefix())
+		}
+		made = f.fill(t) // by the first one
+		for _, p := range made.paths() {
+			want(t, m.Handler(), http.StatusOK, "GET", p, f.admin, nil)
+		}
+		if _, err := os.Stat(filepath.Join(cfg.DataDir, "media", ".media-signing.key")); err != nil {
+			t.Error(err)
+		}
+
+		if h := m.MTLSHandler(); !run.mtls {
+			if h != nil {
+				t.Errorf("start %d: there is an mTLS handler", i)
+			}
+		} else {
+			checkMTLS(t, h, made, f.admin, suffix, cfg.MTLSSANSuffix != "")
+		}
+
+		if run.cancel {
+			cancel()
+		}
+		closing, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		if err := m.Close(closing); err != nil {
+			t.Errorf("close %d: %v", i, err)
+		}
+		if _, err := os.Stat(f.dsn + "-wal"); err == nil {
+			t.Errorf("close %d: the database is still open", i)
+		}
+	}
+}
+
+// checkMTLS checks that h knows callers by their verified certificates only: by the
+// DNS name with suffix if bySAN, else by the common name.
+func checkMTLS(t *testing.T, h http.Handler, made records, key, suffix string, bySAN bool) {
+	t.Helper()
+	certificate := func(name string) *tls.ConnectionState {
+		if bySAN {
+			return verified("", name+suffix)
+		}
+		return verified(name)
+	}
+	unverified := certificate("admin-solo")
+	unverified.VerifiedChains = nil
+	nameless := verified("", "admin-solo.example.org")
+	if bySAN {
+		nameless = verified("admin-solo", "admin-solo.example.org")
+	}
+	project := "/v1/projects/" + made.project
+	for _, tc := range []struct {
+		name, path, key string
+		state           *tls.ConnectionState
+		want            int
+	}{
+		{"no TLS", project, "", nil, http.StatusUnauthorized},
+		{"no certificate", project, "", &tls.ConnectionState{}, http.StatusUnauthorized},
+		{"a key", project, key, &tls.ConnectionState{}, http.StatusUnauthorized},
+		{"unverified", project, "", unverified, http.StatusUnauthorized},
+		{"no name", project, "", nameless, http.StatusUnauthorized},
+		{"admin", project, "", certificate("admin-solo"), http.StatusOK},
+		{"stranger", project, "", certificate("stranger-solo"), http.StatusForbidden},
+		{"public path", "/healthz", "", nil, http.StatusOK},
+	} {
+		r := httptest.NewRequest("GET", tc.path, nil)
+		r.TLS = tc.state
+		if tc.key != "" {
+			r.Header.Set("Authorization", "Bearer "+tc.key)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("mTLS, %s: %d, want %d: %s", tc.name, w.Code, tc.want, w.Body)
+		}
 	}
 }

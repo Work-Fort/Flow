@@ -2,10 +2,12 @@
 package embed
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,7 +23,10 @@ const (
 	defaultExternalPrefix = "tester:"
 )
 
-// Config configures a Module. Only DSN is required. Flow reads nothing else: no
+// ModuleConfig is another name for Config.
+type ModuleConfig = Config
+
+// Config configures a Module. Only DatabaseDSN is required. Flow reads nothing else: no
 // flags, environment variables or config files.
 //
 // The intervals of the background loops have defaults for 0; a negative one turns
@@ -32,9 +37,17 @@ type Config struct {
 	FortID string
 	// Version is shown in /ui/health and the metrics. Default: "dev".
 	Version string
-	// DSN is a postgres:// URL or the path of a SQLite file. On Postgres, every
-	// module needs a database or a schema (search_path) of its own.
+	// DatabaseDSN is a postgres:// URL or the path of a SQLite file. On Postgres,
+	// every module needs a database or a schema (search_path) of its own.
+	DatabaseDSN string
+	// DSN is another name for DatabaseDSN. Set one of them, or both to the same.
 	DSN string
+	// DataDir, when set, is where BotKeysDir ("bot-keys") and MediaDir ("media") are
+	// by default.
+	DataDir string
+	// PublicURL is the default of WebhookBaseURL. It includes the prefix that the
+	// handler is mounted below, if any.
+	PublicURL string
 	// Logger gets the events of the module's life: start, stop, and what went wrong
 	// then. Default: slog.Default(). Flow's other messages go to the default logger
 	// of github.com/charmbracelet/log, which the whole process shares. The module
@@ -73,6 +86,13 @@ type Config struct {
 	// policy. Otherwise everything is allowed then.
 	RequirePolicy bool
 
+	// EnableMTLS turns on Module.MTLSHandler, and so does MTLSSANSuffix. With a
+	// suffix such as ".agents.example.com", a client certificate needs a DNS name that
+	// ends in it, and the label before it is the caller's name. Without one the common
+	// name is.
+	EnableMTLS    bool
+	MTLSSANSuffix string
+
 	// PylonURL is asked, once at the start, for Hive and Sharkfin if their URLs
 	// aren't set. Ceremonies need it.
 	PylonURL    string
@@ -85,7 +105,8 @@ type Config struct {
 	// can be handled in the process. It must end a request with its context. It
 	// isn't used for OIDC issuers, GitHub, Nexus and outgoing webhooks.
 	HTTPTransport http.RoundTripper
-	// BotKeysDir is where the keys of bots are kept. Without it bots get none.
+	// BotKeysDir is where the keys of bots are kept. Without it and DataDir bots get
+	// none.
 	BotKeysDir string
 	// WebhookBaseURL is the address of the handler for the other services.
 	WebhookBaseURL string
@@ -97,7 +118,8 @@ type Config struct {
 	// GitHubToken is for the GitHub API.
 	GitHubToken string
 
-	// MediaDir keeps the attachments of work items. Without it there are none.
+	// MediaDir keeps the attachments of work items. Without it and DataDir there are
+	// none.
 	MediaDir string
 	// MediaSigningSecret signs the URLs of attachments. Without it a secret is
 	// created in MediaDir at the first start.
@@ -180,9 +202,22 @@ type Nexus struct {
 
 // withDefaults returns c, checked and with its defaults.
 func (c Config) withDefaults() (Config, error) {
-	if c.DSN = strings.TrimSpace(c.DSN); c.DSN == "" {
-		return c, errors.New("DSN is required")
+	c.DatabaseDSN, c.DSN = strings.TrimSpace(c.DatabaseDSN), strings.TrimSpace(c.DSN)
+	switch {
+	case c.DatabaseDSN == "" && c.DSN == "":
+		return c, errors.New("DatabaseDSN is required")
+	case c.DatabaseDSN == "":
+		c.DatabaseDSN = c.DSN
+	case c.DSN != "" && c.DSN != c.DatabaseDSN:
+		return c, errors.New("DatabaseDSN and DSN are both set, and differ")
 	}
+	if c.DataDir != "" {
+		c.BotKeysDir = cmp.Or(c.BotKeysDir, filepath.Join(c.DataDir, "bot-keys"))
+		c.MediaDir = cmp.Or(c.MediaDir, filepath.Join(c.DataDir, "media"))
+	}
+	c.WebhookBaseURL = cmp.Or(c.WebhookBaseURL, c.PublicURL)
+	c.MTLSSANSuffix = strings.TrimSpace(c.MTLSSANSuffix)
+	c.EnableMTLS = c.EnableMTLS || c.MTLSSANSuffix != ""
 	if c.PolicyFile != "" && c.PolicyContent != "" {
 		return c, errors.New("PolicyFile and PolicyContent are both set")
 	}
@@ -195,7 +230,7 @@ func (c Config) withDefaults() (Config, error) {
 		}
 	}
 	if c.MediaSigningSecret != "" && c.MediaDir == "" {
-		return c, errors.New("MediaSigningSecret needs a MediaDir")
+		return c, errors.New("MediaSigningSecret needs a MediaDir or DataDir")
 	}
 	if c.LeaseTTL < 0 {
 		return c, errors.New("LeaseTTL must not be negative")

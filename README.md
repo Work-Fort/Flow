@@ -3672,13 +3672,13 @@ process.
 
 ```go
 m, err := embed.Start(ctx, embed.Config{
-	FortID: "fort-1", DSN: dsn, RequireAuth: true, RequirePolicy: true,
+	FortID: "fort-1", DatabaseDSN: dsn, RequireAuth: true, RequirePolicy: true,
 	OIDCIssuer: issuer, OIDCAudience: "flow", PolicyFile: "policy.hujson",
 })
 if err != nil {
 	return err
 }
-srv := &http.Server{Addr: addr, Handler: m.Handler()}
+srv := &http.Server{Addr: addr, Handler: http.StripPrefix(m.Prefix(), m.Handler())} // below /flow
 srv.RegisterOnShutdown(m.CloseStreams) // else Shutdown waits for open event streams
 // ...
 err = errors.Join(srv.Shutdown(ctx), m.Close(ctx))
@@ -3686,6 +3686,10 @@ err = errors.Join(srv.Shutdown(ctx), m.Close(ctx))
 
 - Several modules can run in one process. Each needs a database of its own or, on Postgres, a schema
   (`?search_path=<schema>` in the DSN).
+- `DataDir` is the parent of the default directories for bot keys (`bot-keys`) and attachments (`media`). `PublicURL` is
+  the address other services reach the handler at, including its prefix.
+- `EnableMTLS` or `MTLSSANSuffix` turns on `MTLSHandler()`, for callers that sign in with a client certificate. Serve it
+  only on a TLS listener that verifies those (`tls.RequireAndVerifyClientCert`). Otherwise it is nil.
 - `MetricsHandler()` serves the module's own Prometheus metrics, without sign-in. `ReloadPolicy` does what `SIGHUP` does
   for the daemon.
 - `HTTPTransport` takes the requests to Pylon, Hive, Sharkfin and Combine, so that they can be answered in the process.

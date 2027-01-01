@@ -6,7 +6,7 @@
 // handles no signals and never ends the process. Several modules can run at once,
 // each on a database or schema of its own.
 //
-//	m, err := embed.Start(ctx, embed.Config{DSN: dsn, FortID: id, RequireAuth: true, RequirePolicy: true})
+//	m, err := embed.Start(ctx, embed.Config{DatabaseDSN: dsn, FortID: id, RequireAuth: true, RequirePolicy: true})
 //	if err != nil {
 //		return err
 //	}
@@ -58,6 +58,7 @@ const startCleanupTimeout = 10 * time.Second
 type Module struct {
 	log     *slog.Logger
 	handler *flowdaemon.Handler
+	mtls    http.Handler // nil unless enabled
 	metrics *metrics.Metrics
 	policy  *policy.Manager
 
@@ -156,13 +157,16 @@ func (m *Module) start(ctx context.Context, cfg Config) error {
 	if m.handler, err = flowdaemon.NewHandler(sc); err != nil {
 		return err
 	}
+	if cfg.EnableMTLS {
+		m.mtls = m.handler.MTLSHandler(cfg.MTLSSANSuffix)
+	}
 	m.startLoops(ctx, cfg, sc)
 	return nil
 }
 
 // openStore opens the database and the audit sink. sink says whether there is one.
 func (m *Module) openStore(cfg Config) (_ domain.Store, sink bool, err error) {
-	store, err := infra.Open(cfg.DSN)
+	store, err := infra.Open(cfg.DatabaseDSN)
 	if err != nil {
 		return nil, false, fmt.Errorf("open database: %w", err)
 	}
@@ -401,10 +405,22 @@ func (m *Module) startLoops(ctx context.Context, cfg Config, sc flowdaemon.Serve
 	}
 }
 
+// Name returns "flow", the service's name.
+func (m *Module) Name() string { return "flow" }
+
+// Prefix returns "/flow", the path to mount the handlers below.
+func (m *Module) Prefix() string { return "/flow" }
+
 // Handler returns everything that Flow serves, as the daemon does on its main
 // listener. It expects Flow's paths (/v1/, /mcp, /ui/, /media/, /healthz, ...) at
 // the root, so a program that mounts it below a prefix must strip that.
 func (m *Module) Handler() http.Handler { return m.handler }
+
+// MTLSHandler returns what Handler does, for callers that sign in with a client
+// certificate instead of a token. It is nil unless the configuration enables it. It
+// takes only certificates that the TLS listener verified, so that needs the CA of the
+// clients and tls.RequireAndVerifyClientCert.
+func (m *Module) MTLSHandler() http.Handler { return m.mtls }
 
 // MetricsHandler returns the Prometheus metrics of this module, without
 // authentication.

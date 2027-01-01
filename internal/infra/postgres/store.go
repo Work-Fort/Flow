@@ -72,7 +72,8 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("migrations fs: %w", err)
 	}
-	p, err := goose.NewProvider(goose.DialectPostgres, db, fsys, goose.WithLogger(gooseLogger{}), goose.WithVerbose(true))
+	p, err := goose.NewProvider(goose.DialectPostgres, db, fsys, goose.WithLogger(gooseLogger{}), goose.WithVerbose(true),
+		goose.WithDisableGlobalRegistry(true)) // that has the migrations of other modules in the process
 	if err != nil {
 		return fmt.Errorf("goose provider: %w", err)
 	}

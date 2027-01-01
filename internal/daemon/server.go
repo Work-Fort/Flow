@@ -794,6 +794,14 @@ func (h *Handler) CloseStreams() {
 	}
 }
 
+// MTLSHandler serves the same as h, but knows its callers only by their verified
+// client certificates. Their names are the DNS names that end in sanSuffix, or
+// without it the common names.
+func (h *Handler) MTLSHandler(sanSuffix string) http.Handler {
+	mw := flowauth.NewMiddleware(flowauth.MiddlewareOptions{MTLSOnly: true, MTLSSANSuffix: sanSuffix})
+	return withRequestMeta(publicPathSkip(mw(h.authz.denyWithoutPolicy(h.mux)), h.mux))
+}
+
 // NewHandler builds the handler for callers with a bearer token, and starts the
 // loops of cfg.BackgroundCtx. It ignores what cfg says about listeners.
 func NewHandler(cfg ServerConfig) (*Handler, error) {
@@ -855,13 +863,9 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("init mtls listener: %w", err)
 	}
-	mtlsMW := flowauth.NewMiddleware(flowauth.MiddlewareOptions{
-		MTLSOnly:      true,
-		MTLSSANSuffix: cfg.MTLSConfig.SANSuffix,
-	})
 	mtlsSrv := &http.Server{
 		Addr:         cfg.MTLSConfig.Addr,
-		Handler:      withRequestMeta(publicPathSkip(mtlsMW(h.authz.denyWithoutPolicy(h.mux)), h.mux)),
+		Handler:      h.MTLSHandler(cfg.MTLSConfig.SANSuffix),
 		TLSConfig:    reloader.TLSConfig(),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,
