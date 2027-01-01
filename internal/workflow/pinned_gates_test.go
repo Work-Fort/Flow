@@ -344,6 +344,19 @@ func TestNotesResubmitBindsNewDigest(t *testing.T) {
 			f.must(err)
 			return a
 		}
+		// shownClean checks that the last card posted is c and shows only its question.
+		shownClean := func(c *domain.GateCard) {
+			t.Helper()
+			shown := f.chat.questions[len(f.chat.questions)-1].Question
+			if !strings.HasPrefix(c.Question, "Approve ") || !strings.HasSuffix(shown, c.Question) {
+				t.Fatalf("shown %q, want the question %q", shown, c.Question)
+			}
+			for _, raw := range []string{domain.GateKindWorkItemContent, "sha256:", "digest", c.SubjectDigest, "Description:", "Attachment:"} {
+				if strings.Contains(shown, raw) {
+					t.Fatalf("the card shows %q: %q", raw, shown)
+				}
+			}
+		}
 		kaz := personCaller("kaz")
 		f.design("wi_1")
 		f.add("wi_next", "ins_build", "b_triage")
@@ -354,10 +367,10 @@ func TestNotesResubmitBindsNewDigest(t *testing.T) {
 		}
 		notes := true
 		c1 := f.card("wi_1", CreateGateCardRequest{})
-		shown := f.chat.questions[len(f.chat.questions)-1].Question
-		if c1.SubjectID == "" || c1.SubjectDigest != f.digest("wi_1", "d_gate") || !strings.Contains(shown, c1.SubjectDigest) {
-			t.Fatalf("card = %+v, shown %q", c1, shown)
+		if c1.SubjectID == "" || c1.SubjectDigest != f.digest("wi_1", "d_gate") {
+			t.Fatalf("card = %+v", c1)
 		}
+		shownClean(c1)
 		saved, err := store.GetGateCardByMessageID(ctx, c1.QuestionMessageID)
 		f.must(err)
 		if saved.SubjectID != c1.SubjectID || saved.SubjectDigest != c1.SubjectDigest {
@@ -395,6 +408,7 @@ func TestNotesResubmitBindsNewDigest(t *testing.T) {
 		f.answer(c3, "kaz", "user", GateCardOutcomeDenied, approveOnly, "")
 		f.at("wi_1", "d_gate")
 		c4 := f.card("wi_1", CreateGateCardRequest{})
+		shownClean(c4) // with an attachment
 		f.open("wi_next", "wi_1")
 		f.answer(c4, "kaz", "user", GateCardOutcomeApproved, approveOnly, "")
 		f.at("wi_1", "d_done")
@@ -433,6 +447,24 @@ func TestNotesResubmitBindsNewDigest(t *testing.T) {
 		w.Description = "changed in the store"
 		f.must(store.UpdateWorkItem(ctx, w))
 		f.open("wi_next", "wi_1")
+	})
+}
+
+// TestGateCardShowsActionSubject checks that the card of a gate that approves an
+// action, not the item's content, shows what that action is.
+func TestGateCardShowsActionSubject(t *testing.T) {
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		ref := "sha256:" + strings.Repeat("ab", 32)
+		f := newPinnedFixture(t, store, domain.ApprovalConfig{RequiredApprovers: 1, Subject: &domain.GateSubjectConfig{Kind: "document", Ref: ref,
+			Details: []domain.GateSubjectDetail{{Key: "destination", Label: "Destination", Value: "store"}}}})
+		f.design("wi_1")
+		c := f.card("wi_1", CreateGateCardRequest{})
+		shown := f.chat.questions[len(f.chat.questions)-1].Question
+		for _, want := range []string{"document `" + ref + "`", "digest `" + c.SubjectDigest + "`", "Destination: `store`"} {
+			if c.SubjectDigest == "" || !strings.Contains(shown, want) {
+				t.Fatalf("the card lacks %q: %q", want, shown)
+			}
+		}
 	})
 }
 

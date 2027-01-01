@@ -175,7 +175,8 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	if card.Question == "" {
 		card.Question = fmt.Sprintf("Approve %s at %s?", itemLabel(w), cmpOr(step.Name, step.Key))
 	}
-	if subject != nil {
+	// The content of a work item is not repeated: the card's digest still pins it.
+	if subject != nil && subject.Kind != domain.GateKindWorkItemContent {
 		text := subjectText(subject)
 		if room := maxGateCardQuestion - len(text); room > 0 {
 			card.Question = truncate(card.Question, room)

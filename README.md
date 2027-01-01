@@ -1892,8 +1892,9 @@ entry into the gate saves a new subject, and earlier approvals do not count for
 it. Approvals keep the digest and who approved (`approver_kind`,
 `approver_principal`). Rejecting needs no digest.
 
-A gate card there shows the subject and its digest, and its answer approves only
-that subject. If the item has another one by then, the answer changes nothing.
+A gate card there shows the subject and its digest (for `work_item_content` only the
+question), and its answer approves only that subject. If the item has another one by
+then, the answer changes nothing.
 Gates of kind `ceremony` and gates with `require_signature` take no cards.
 
 `"subject": {"kind": "work_item_content"}` approves the item's description and
