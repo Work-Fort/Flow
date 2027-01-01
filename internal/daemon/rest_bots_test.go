@@ -246,7 +246,13 @@ func (*minimalBotStore) AddWorkerRun(context.Context, *domain.WorkerRun) error  
 func (*minimalBotStore) SetWorkerRunNode(context.Context, string, string) error          { return nil }
 func (*minimalBotStore) EndWorkerRun(context.Context, string, domain.WorkerRunEnd) error { return nil }
 func (*minimalBotStore) GrantWorkerLease(context.Context, *domain.WorkerLease) error     { return nil }
-func (*minimalBotStore) EndWorkerLeases(context.Context, string, time.Time) error        { return nil }
+func (*minimalBotStore) RenewWorkerLease(context.Context, string, time.Time, time.Time) (bool, error) {
+	return false, nil
+}
+func (*minimalBotStore) ImportWorkerTimeout(context.Context, uint32, time.Time) (bool, error) {
+	return false, nil
+}
+func (*minimalBotStore) EndWorkerLeases(context.Context, string, time.Time) error { return nil }
 func (*minimalBotStore) GetWorkerLease(context.Context, string) (*domain.WorkerLease, error) {
 	return nil, domain.ErrNotFound
 }

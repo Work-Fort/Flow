@@ -58,6 +58,17 @@ func (s *Store) EndWorkerLeases(ctx context.Context, workItemID string, at time.
 	return nil
 }
 
+// RenewWorkerLease implements domain.WorkerLeaseStore.
+func (s *Store) RenewWorkerLease(ctx context.Context, workItemID string, renewBefore, until time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE worker_leases SET expires_at = ? WHERE work_item_id = ? AND ended_at IS NULL AND expires_at < ?`,
+		domain.NormalizeTimestamp(until), workItemID, domain.NormalizeTimestamp(renewBefore))
+	if err != nil {
+		return false, fmt.Errorf("renew worker lease: %w", err)
+	}
+	rows, err := res.RowsAffected()
+	return rows > 0, err
+}
+
 // GetWorkerLease implements domain.WorkerLeaseStore.
 func (s *Store) GetWorkerLease(ctx context.Context, attemptID string) (*domain.WorkerLease, error) {
 	var l domain.WorkerLease

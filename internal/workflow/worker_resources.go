@@ -42,8 +42,8 @@ func keepsResourcesInScope(inst *domain.WorkflowInstance) bool {
 	return cfg.KeepResourcesInScope == nil || *cfg.KeepResourcesInScope
 }
 
-// CheckInstanceRuntimeConfig refuses bad review_flags, bad nodes, a bad tool_vm and more than one runtime
-// config. Only the first
+// CheckInstanceRuntimeConfig refuses bad review_flags, bad nodes, a bad tool_vm, a bad
+// max_duration_sec and more than one runtime config. Only the first
 // one counts, and which one is first can change when the instance is loaded
 // again: the checks of a save would look at another one than its workers use.
 func (s *Service) CheckInstanceRuntimeConfig(configs []domain.IntegrationConfig) error {
@@ -58,6 +58,9 @@ func (s *Service) CheckInstanceRuntimeConfig(configs []domain.IntegrationConfig)
 				return err
 			}
 			if err := checkToolVM(ic.Config); err != nil {
+				return err
+			}
+			if err := checkMaxDuration(ic.Config); err != nil {
 				return err
 			}
 		}

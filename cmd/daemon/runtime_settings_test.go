@@ -40,3 +40,34 @@ func TestRuntimeSeed(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerTimeoutSeed(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		env  string
+		want uint32
+		ok   bool
+	}{
+		{nil, "", 7200, true},
+		{[]string{"--nexus-vm-max-duration-sec=0"}, "", 0, true},
+		{nil, "0", 0, true},
+		{[]string{"--nexus-vm-max-duration-sec=5400"}, "", 5400, true},
+		{nil, "4294967295", 4294967295, true},
+		{[]string{"--nexus-vm-max-duration-sec=-1"}, "", 0, false},
+		{nil, "4294967296", 0, false},
+		{nil, "2h", 0, false},
+	} {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+		t.Setenv("FLOW_NEXUS_VM_MAX_DURATION_SEC", c.env)
+		viper.SetEnvPrefix("FLOW")
+		viper.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
+		viper.AutomaticEnv()
+		if err := NewCmd().ParseFlags(c.args); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := workerTimeoutSeed(); got != c.want || (err == nil) != c.ok {
+			t.Errorf("%v, env %q: %d, %v; want %d", c.args, c.env, got, err, c.want)
+		}
+	}
+}

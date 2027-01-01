@@ -200,7 +200,7 @@ func addProtectedFlag(cmd *cobra.Command, protected *bool) {
 }
 
 func newInstancesCreateCmd(opts *cliOptions) *cobra.Command {
-	var templateID, teamID, lead, projectID, name, key, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile string
+	var templateID, teamID, lead, projectID, name, key, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile, workerTimeout string
 	var maxWIP int
 	var protected bool
 	cmd := &cobra.Command{
@@ -249,10 +249,16 @@ the rule's actions.
 			if err != nil {
 				return err
 			}
+			var cfgs []integrationConfigVM
 			if set && len(cfgsRaw) > 0 {
-				var cfgs []integrationConfigVM
 				if err := json.Unmarshal(cfgsRaw, &cfgs); err != nil {
 					return fmt.Errorf("parse configs JSON array: %w", err)
+				}
+				payload["integration_configs"] = cfgs
+			}
+			if c.Flags().Changed("worker-timeout") {
+				if cfgs, err = withWorkerTimeout(cfgs, workerTimeout); err != nil {
+					return err
 				}
 				payload["integration_configs"] = cfgs
 			}
@@ -296,6 +302,7 @@ the rule's actions.
 	cmd.Flags().StringVar(&cfgFile, "configs-file", "", "Path to JSON array of integration_configs (or - for stdin)")
 	addRulesFlags(cmd, &rulesInline, &rulesFile, "JSON array of instance rules")
 	cmd.Flags().IntVar(&maxWIP, "max-wip", 0, "How many items may be active (past the first step and not at a final one) at once (0 is no limit)")
+	cmd.Flags().StringVar(&workerTimeout, "worker-timeout", "", instanceWorkerTimeoutHelp)
 	addProtectedFlag(cmd, &protected)
 	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	_ = cmd.MarkFlagRequired("template")
@@ -305,7 +312,7 @@ the rule's actions.
 }
 
 func newInstancesUpdateCmd(opts *cliOptions) *cobra.Command {
-	var teamID, projectID, name, key, lead, status, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile string
+	var teamID, projectID, name, key, lead, status, cfgInline, cfgFile, uiInline, uiFile, rulesInline, rulesFile, workerTimeout string
 	var maxWIP int
 	var protected bool
 	cmd := &cobra.Command{
@@ -329,6 +336,8 @@ project.
   flow instances update app-builds --configs '` + instanceConfigsExample + `'
 
   flow instances update app-builds --rules-file - < rules.json
+
+  flow instances update app-builds --worker-timeout 4h
 
   flow instances update app-builds --team <team-id> --project <project>`,
 		Args: cobra.ExactArgs(1),
@@ -365,8 +374,8 @@ project.
 			if err != nil {
 				return err
 			}
+			var cfgs []integrationConfigVM
 			if set && len(cfgsRaw) > 0 {
-				var cfgs []integrationConfigVM
 				if err := json.Unmarshal(cfgsRaw, &cfgs); err != nil {
 					return fmt.Errorf("parse configs JSON array: %w", err)
 				}
@@ -390,6 +399,19 @@ project.
 			if err != nil {
 				return err
 			}
+			if c.Flags().Changed("worker-timeout") {
+				if payload["integration_configs"] == nil {
+					var cur instanceItem
+					if _, err := client.DoJSON(c.Context(), http.MethodGet, "/v1/instances/"+url.PathEscape(args[0]), nil, &cur); err != nil {
+						return err
+					}
+					cfgs = cur.IntegrationConfigs
+				}
+				if cfgs, err = withWorkerTimeout(cfgs, workerTimeout); err != nil {
+					return err
+				}
+				payload["integration_configs"] = cfgs
+			}
 			var inst instanceItem
 			raw, err := client.DoJSON(c.Context(), http.MethodPatch, "/v1/instances/"+url.PathEscape(args[0]), payload, &inst)
 			if err != nil {
@@ -412,6 +434,7 @@ project.
 	cmd.Flags().StringVar(&cfgFile, "configs-file", "", "Path to JSON array of integration_configs (or - for stdin)")
 	addRulesFlags(cmd, &rulesInline, &rulesFile, "JSON array of instance rules; replaces all rules ([] removes them)")
 	cmd.Flags().IntVar(&maxWIP, "max-wip", 0, "How many items may be active (past the first step and not at a final one) at once (0 is no limit)")
+	cmd.Flags().StringVar(&workerTimeout, "worker-timeout", "", instanceWorkerTimeoutHelp)
 	addProtectedFlag(cmd, &protected)
 	addUIConfigFlags(cmd, &uiInline, &uiFile)
 	return cmd

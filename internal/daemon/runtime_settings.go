@@ -55,6 +55,8 @@ type runtimeSettings struct {
 	ctx   context.Context
 	parts runtimeParts
 	now   func() time.Time
+	// workerTimeout reads the startup flag for the worker timeout; nil: the default.
+	workerTimeout func() (uint32, error)
 
 	advertise atomic.Bool
 
@@ -105,7 +107,8 @@ func (l *backgroundLoop) stop() {
 // openRuntimeSettings seeds the settings at the first start, and applies those for
 // Nexus, which must be in effect before anything uses Nexus. start does the rest.
 func openRuntimeSettings(cfg ServerConfig) (*runtimeSettings, error) {
-	c := &runtimeSettings{store: cfg.Store, health: cfg.Health, ctx: cfg.BackgroundCtx, now: time.Now, nexus: newNexusSettings(cfg.Store, cfg.NexusRuntime)}
+	c := &runtimeSettings{store: cfg.Store, health: cfg.Health, ctx: cfg.BackgroundCtx, now: time.Now, nexus: newNexusSettings(cfg.Store, cfg.NexusRuntime),
+		workerTimeout: cfg.WorkerTimeoutSeed}
 	if cfg.Store == nil {
 		return c, nil
 	}
@@ -127,8 +130,9 @@ func (c *runtimeSettings) start(parts runtimeParts) {
 }
 
 // seed stores the settings of the startup flags, once per database, and the ones
-// for Nexus also in a database from before them. Later starts don't even read them.
-// Then it puts the saved ones for Nexus and the approvals into effect.
+// for Nexus and the worker timeout also in a database from before them. Later starts
+// don't even read them. Then it puts the saved ones for workers and Nexus and the
+// approvals into effect.
 func (c *runtimeSettings) seed(ctx context.Context, from func() (domain.RuntimeSettings, error)) error {
 	if err := c.seedOnce(ctx, from); err != nil {
 		return err
@@ -140,6 +144,7 @@ func (c *runtimeSettings) seed(ctx context.Context, from func() (domain.RuntimeS
 	if err != nil {
 		return err
 	}
+	c.applyWorkerTimeout(st.Settings.WorkerTimeoutSeconds)
 	c.nexus.configure(st.Revision, st.Settings.Nexus) // apply reports what failed
 	return nil
 }
@@ -147,18 +152,8 @@ func (c *runtimeSettings) seed(ctx context.Context, from func() (domain.RuntimeS
 func (c *runtimeSettings) seedOnce(ctx context.Context, from func() (domain.RuntimeSettings, error)) error {
 	st, err := c.store.GetRuntimeSettings(ctx)
 	switch {
-	case err == nil && st.NexusSeeded:
-		return nil
 	case err == nil:
-		seed, err := c.nexus.seed()
-		if err != nil {
-			return err
-		}
-		done, err := c.store.ImportNexusSettings(ctx, seed, c.now())
-		if err == nil && done {
-			log.Info("nexus settings stored from the startup flags, which are ignored from now on")
-		}
-		return err
+		return c.importLater(ctx, st)
 	case !errors.Is(err, domain.ErrNotFound):
 		return err
 	}
@@ -173,12 +168,65 @@ func (c *runtimeSettings) seedOnce(ctx context.Context, from func() (domain.Runt
 		return err
 	}
 	s.Nexus = seed.Settings
+	if s.WorkerTimeoutSeconds, err = c.workerTimeoutSeed(); err != nil {
+		return err
+	}
 	seeded, err := c.store.SeedRuntimeSettings(ctx, s, seed.Origins, c.now())
 	if err == nil && seeded {
 		log.Info("runtime settings stored from the startup flags, which are ignored from now on",
-			"auto_switch", s.AutoSwitch, "wake_controller", s.WakeController, "advertise_notification_path", s.AdvertiseNotificationPath)
+			"auto_switch", s.AutoSwitch, "wake_controller", s.WakeController, "advertise_notification_path", s.AdvertiseNotificationPath,
+			"worker_timeout_seconds", s.WorkerTimeoutSeconds)
 	}
 	return err
+}
+
+// importLater stores the settings that the database is from before.
+func (c *runtimeSettings) importLater(ctx context.Context, st *domain.RuntimeSettingsState) error {
+	if !st.NexusSeeded {
+		seed, err := c.nexus.seed()
+		if err != nil {
+			return err
+		}
+		done, err := c.store.ImportNexusSettings(ctx, seed, c.now())
+		if err != nil {
+			return err
+		}
+		if done {
+			log.Info("nexus settings stored from the startup flags, which are ignored from now on")
+		}
+	}
+	if !st.WorkerTimeoutSeeded {
+		seconds, err := c.workerTimeoutSeed()
+		if err != nil {
+			return err
+		}
+		done, err := c.store.ImportWorkerTimeout(ctx, seconds, c.now())
+		if err != nil {
+			return err
+		}
+		if done {
+			log.Info("worker timeout stored from the startup flag, which is ignored from now on", "worker_timeout_seconds", seconds)
+		}
+	}
+	return nil
+}
+
+func (c *runtimeSettings) workerTimeoutSeed() (uint32, error) {
+	if c.workerTimeout == nil {
+		return domain.DefaultWorkerTimeoutSeconds, nil
+	}
+	seconds, err := c.workerTimeout()
+	if err != nil {
+		return 0, fmt.Errorf("initial runtime settings: %w", err)
+	}
+	return seconds, nil
+}
+
+// applyWorkerTimeout sets the timeout of the workers that start from now on.
+func (c *runtimeSettings) applyWorkerTimeout(seconds uint32) {
+	if live := c.nexus.rt.Live; live != nil {
+		live.SetWorkerTimeout(seconds)
+	}
 }
 
 // run applies again what isn't in effect yet.
@@ -238,6 +286,7 @@ func (c *runtimeSettings) apply(revision uint64) {
 		fail("wake_controller", why)
 	}
 	c.advertise.Store(st.Settings.AdvertiseNotificationPath)
+	c.applyWorkerTimeout(st.Settings.WorkerTimeoutSeconds)
 	failed = append(failed, c.nexus.configure(st.Revision, st.Settings.Nexus)...)
 	c.record(st.Revision, strings.Join(failed, "; "))
 }
@@ -403,6 +452,9 @@ func settingsDiff(from, to domain.RuntimeSettings) []settingChange {
 	}
 	if from.AdvertiseNotificationPath != to.AdvertiseNotificationPath {
 		out = append(out, settingChange{"advertise_notification_path", from.AdvertiseNotificationPath, to.AdvertiseNotificationPath})
+	}
+	if from.WorkerTimeoutSeconds != to.WorkerTimeoutSeconds {
+		out = append(out, settingChange{"worker_timeout_seconds", from.WorkerTimeoutSeconds, to.WorkerTimeoutSeconds})
 	}
 	was, will := wiremap.NexusSettingsJSON(from.Nexus), wiremap.NexusSettingsJSON(to.Nexus)
 	for i, w := range was {

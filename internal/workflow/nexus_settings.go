@@ -32,6 +32,8 @@ type NexusTrust interface {
 type NexusLive struct {
 	trust    NexusTrust
 	settings atomic.Pointer[domain.NexusSettings]
+	// workerTimeout is in seconds, 0 is unlimited, and nil not set yet.
+	workerTimeout atomic.Pointer[uint32]
 
 	mu sync.Mutex
 	// launching has the instance and the possible nodes of the workers that are
@@ -49,6 +51,10 @@ func NewNexusLive(t NexusTrust) *NexusLive {
 
 // Set puts canonical settings into effect for whatever starts from now on.
 func (l *NexusLive) Set(n domain.NexusSettings) { l.settings.Store(&n) }
+
+// SetWorkerTimeout sets how many seconds a run of a worker that starts from now on
+// may take, on any runtime, unless its instance says otherwise. 0 is unlimited.
+func (l *NexusLive) SetWorkerTimeout(seconds uint32) { l.workerTimeout.Store(&seconds) }
 
 // WithNexusLive makes the service take the defaults of Nexus workers, the nodes
 // and the webhook subscriptions from l, and ask it before it uses a Nexus.
@@ -152,6 +158,18 @@ func (s *Service) workerDefaults() WorkerDefaults {
 		d.Image, d.Shares, d.NetworkID = n.VMImage, n.WorkerShares, n.Network
 	}
 	return d
+}
+
+// workerTimeout returns how many seconds a run of an instance's worker may take: what
+// the instance says, else the runtime setting. 0 is unlimited.
+func (s *Service) workerTimeout(cfg runtimeInstanceConfig) int {
+	if cfg.MaxDurationSec != nil {
+		return *cfg.MaxDurationSec
+	}
+	if t := s.live.workerTimeout.Load(); t != nil {
+		return int(*t)
+	}
+	return s.workers.defaults.MaxDurationSec
 }
 
 // cannotStartWorkers reports whether Flow has no runtime for workers, or a Nexus

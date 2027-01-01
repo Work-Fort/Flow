@@ -5,6 +5,7 @@ import { For, Show } from 'solid-js';
 import { formatDateTime } from '../lib/datetime';
 import { applyNotices, createRuntimeSettingsStore, type SettingValue, type ToggleSetting } from '../stores/runtime-settings';
 import { NexusSettingsSection } from './runtime-settings-nexus';
+import { WorkerLimitRow } from './runtime-settings-worker-limit';
 
 const ON_OFF: [SettingValue, string][] = [['off', 'Off'], ['on', 'On']];
 
@@ -77,6 +78,7 @@ export function RuntimeSettingsSection() {
             <span data-void-type="caption" data-notice="all" role="status">{notices().all}</span>
           </Show>
           <void-rows>
+            <WorkerLimitRow store={store} />
             <For each={SETTINGS}>
               {(setting) => {
                 const { key, label, caption, options } = setting;

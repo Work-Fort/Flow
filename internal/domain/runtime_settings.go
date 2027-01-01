@@ -27,9 +27,15 @@ type RuntimeSettings struct {
 	AutoSwitch                AutoSwitchMode
 	WakeController            bool
 	AdvertiseNotificationPath bool
-	// Nexus came later than the others and has a seed of its own.
-	Nexus NexusSettings
+	// WorkerTimeoutSeconds is how long a run of a worker may take, unless its
+	// instance says otherwise. 0 is unlimited. Like Nexus, it came later than the
+	// others and has a seed of its own.
+	WorkerTimeoutSeconds uint32
+	Nexus                NexusSettings
 }
+
+// DefaultWorkerTimeoutSeconds is the worker timeout of a Fort that never set one.
+const DefaultWorkerTimeoutSeconds uint32 = 2 * 60 * 60
 
 // NexusSettings are the defaults of workers and the Nexus servers. Secrets and
 // paths on the host are never among them.
@@ -180,10 +186,12 @@ type RuntimeSettingsState struct {
 	// Revision is 1 for the seed, and every change adds 1.
 	Revision  uint64
 	UpdatedAt time.Time
-	// UpdatedBy is empty for the seed and the import of the Nexus settings.
+	// UpdatedBy is empty for the seed and the imports of later settings.
 	UpdatedBy string
 	// NexusSeeded is the durable mark that Settings.Nexus was imported.
 	NexusSeeded bool
+	// WorkerTimeoutSeeded is the same for Settings.WorkerTimeoutSeconds.
+	WorkerTimeoutSeeded bool
 }
 
 // NexusSeed is what the first start that knows the Nexus settings stores.
@@ -198,6 +206,7 @@ type RuntimeSettingsPatch struct {
 	AutoSwitch                *AutoSwitchMode
 	WakeController            *bool
 	AdvertiseNotificationPath *bool
+	WorkerTimeoutSeconds      *uint32 // 0 is unlimited
 
 	// A list replaces the whole old one; an empty one clears it.
 	NexusVMImage, NexusNetwork *string
@@ -226,6 +235,7 @@ func (p RuntimeSettingsPatch) Apply(cur RuntimeSettingsState) (RuntimeSettings, 
 	if p.AdvertiseNotificationPath != nil {
 		next.AdvertiseNotificationPath = *p.AdvertiseNotificationPath
 	}
+	setIf(&next.WorkerTimeoutSeconds, p.WorkerTimeoutSeconds)
 	n := &next.Nexus
 	setIf(&n.VMImage, p.NexusVMImage)
 	setIf(&n.Network, p.NexusNetwork)
@@ -269,6 +279,10 @@ type RuntimeSettingsStore interface {
 	// its approvals, and reports whether it did. Jobs that were sent to the default
 	// Nexus so far are pinned to its URL.
 	ImportNexusSettings(ctx context.Context, seed NexusSeed, at time.Time) (bool, error)
+	// ImportWorkerTimeout stores seconds as the next revision of settings that were
+	// seeded without the worker timeout, once per database, and reports whether it
+	// did.
+	ImportWorkerTimeout(ctx context.Context, seconds uint32, at time.Time) (bool, error)
 	// ChangeRuntimeSettings calls decide with the current state and stores what
 	// it returns as the next revision, with the audit event, in one transaction
 	// that no other change can overlap. Nothing is stored if decide returns nil

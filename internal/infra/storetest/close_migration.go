@@ -117,7 +117,8 @@ func RunCloseMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domain.
 		exec(q)
 	}
 	for _, column := range []string{"nexus_initialized", "nexus_webhook_subscriptions", "scoped_nexus_jobs_urls", "default_nexus_jobs_url",
-		"nexus_urls", "nexus_worker_shares", "nexus_network", "nexus_vm_image"} {
+		"nexus_urls", "nexus_worker_shares", "nexus_network", "nexus_vm_image",
+		"worker_timeout_seconds", "worker_timeout_seeded"} {
 		exec(`ALTER TABLE runtime_settings DROP COLUMN ` + column)
 	}
 	exec(`DELETE FROM goose_db_version WHERE version_id >= 82`)

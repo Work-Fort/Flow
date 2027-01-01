@@ -225,7 +225,7 @@ var ceremonyEvents = map[string]func(e *ceremonyEnv){
 	"person-1 confirms with their hardware key at the ceremony origin, and service-delivery verifies it.": nil,
 	"The answer to the claim gets lost. service-delivery has no record that a dispatch started.":          nil,
 	"The dispatch reaches rcp-1 twice.": nil,
-	"A super admin moves the origin keys in Pylon to https://keys2.fort.example: revision 8.": func(e *ceremonyEnv) {
+	"An operator moves the origin keys in Pylon to https://keys2.fort.example: revision 8.": func(e *ceremonyEnv) {
 		e.origins = []*pylonv1.CeremonyOrigin{origin("keys2", 8)}
 		e.origins[0].Id = "keys"
 	},
@@ -235,8 +235,8 @@ var ceremonyEvents = map[string]func(e *ceremonyEnv){
 	"A delivery of cer_1 with the fingerprint of a key that rcp-1 has replaced reaches rcp-1.": nil,
 	"The right delivery of cer_1 reaches rcp-1 for the first time after 2026-12-27T09:10:00Z.": passDeadline,
 	"The origin keys is deleted, and Scope finds no entry with that ID.":                       func(e *ceremonyEnv) { e.origins = nil },
-	"A super admin updates the origin keys in Pylon: revision 8.":                              func(e *ceremonyEnv) { e.origins = []*pylonv1.CeremonyOrigin{origin("keys", 8)} },
-	"A super admin deletes the origin keys and registers it again with the same address.":      func(e *ceremonyEnv) { e.origins = []*pylonv1.CeremonyOrigin{origin("keys", 9)} },
+	"An operator updates the origin keys in Pylon: revision 8.":                                func(e *ceremonyEnv) { e.origins = []*pylonv1.CeremonyOrigin{origin("keys", 8)} },
+	"An operator deletes the origin keys and registers it again with the same address.":        func(e *ceremonyEnv) { e.origins = []*pylonv1.CeremonyOrigin{origin("keys", 9)} },
 	"rcp-1 is registered with another key.":                                                    func(e *ceremonyEnv) { e.reg.Recipients[0].KeyFingerprint = "sha256:other"; e.register() },
 	"wi_1 leaves stp_unlock and enters it again with another subject.": func(e *ceremonyEnv) {
 		e.enterGate("sha256:"+strings.Repeat("e", 64), "sha256:"+strings.Repeat("f", 64))

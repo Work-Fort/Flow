@@ -390,7 +390,7 @@ func TestWorkerSpec_Sizing(t *testing.T) {
 		t.Fatal("runtime config not found")
 	}
 	got := f.svc.workerSpec(cfg, inst, &domain.WorkItem{ID: "wi_wk", InstanceID: "ins_wk"}, nil).WorkerSizing
-	want := domain.WorkerSizing{Cores: 2, MemoryGiB: 6, RootSize: "10G", IdleTimeoutSec: 900, MaxDurationSec: 7200}
+	want := domain.WorkerSizing{Cores: 2, MemoryGiB: 6, RootSize: "10G", IdleTimeoutSec: 900, MaxDurationSec: 7200 + 420}
 	if got != want {
 		t.Fatalf("sizing = %+v, want %+v", got, want)
 	}

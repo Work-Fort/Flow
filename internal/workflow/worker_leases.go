@@ -35,6 +35,19 @@ func (s *Service) grantLease(ctx context.Context, spec domain.WorkerSpec, attemp
 	}
 }
 
+// renewLease extends the lease of an item's running worker before it is over, so that
+// a worker may run longer than any lease. It never opens a lease that was ended, so a
+// stop that comes at the same time wins.
+func (s *Service) renewLease(ctx context.Context, itemID string) {
+	now := s.workers.now()
+	renewed, err := s.store.RenewWorkerLease(ctx, itemID, now.Add(domain.WorkerLeaseRenewBefore), now.Add(domain.DefaultWorkerLease))
+	if err != nil {
+		log.Warn("worker lease not renewed; the next check tries again", "work_item", itemID, "err", err)
+	} else if renewed {
+		log.Debug("worker lease renewed", "work_item", itemID)
+	}
+}
+
 // workerAgentID returns the Hive ID of the registered, enabled agent that an
 // item's worker runs as, or "" if Hive doesn't confirm it.
 func (s *Service) workerAgentID(ctx context.Context, itemID string) string {

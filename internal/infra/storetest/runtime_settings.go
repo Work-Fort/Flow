@@ -4,6 +4,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
 	"sync"
 	"testing"
@@ -65,7 +66,7 @@ func RunRuntimeSettings(t *testing.T, open func(t *testing.T) domain.Store) {
 			t.Fatalf("got %+v, %v; want %+v", got, err, w)
 		}
 	}
-	want(domain.RuntimeSettingsState{Settings: off, Revision: 1, UpdatedAt: at, NexusSeeded: true})
+	want(domain.RuntimeSettingsState{Settings: off, Revision: 1, UpdatedAt: at, NexusSeeded: true, WorkerTimeoutSeeded: true})
 	events := func(n int) {
 		t.Helper()
 		if list, err := s.ListAuditEventsByAgent(ctx, "alice"); err != nil || len(list) != n {
@@ -73,7 +74,7 @@ func RunRuntimeSettings(t *testing.T, open func(t *testing.T) domain.Store) {
 		}
 	}
 
-	all := domain.RuntimeSettings{AutoSwitch: domain.AutoSwitchDryRun, WakeController: true, AdvertiseNotificationPath: true, Nexus: nexusSettings083()}
+	all := domain.RuntimeSettings{AutoSwitch: domain.AutoSwitchDryRun, WakeController: true, AdvertiseNotificationPath: true, WorkerTimeoutSeconds: math.MaxUint32, Nexus: nexusSettings083()}
 	event := func(id string) *domain.AuditEvent {
 		return &domain.AuditEvent{ID: id, Type: domain.AuditEventRuntimeSettingsUpdated, AgentID: "alice"}
 	}
@@ -84,7 +85,7 @@ func RunRuntimeSettings(t *testing.T, open func(t *testing.T) domain.Store) {
 		}
 		return &domain.RuntimeSettingsUpdate{Settings: all, UpdatedAt: later, UpdatedBy: "alice", Audit: event("ae_1")}, nil
 	})
-	second := domain.RuntimeSettingsState{Settings: all, Revision: 2, UpdatedAt: later, UpdatedBy: "alice", NexusSeeded: true}
+	second := domain.RuntimeSettingsState{Settings: all, Revision: 2, UpdatedAt: later, UpdatedBy: "alice", NexusSeeded: true, WorkerTimeoutSeeded: true}
 	if err != nil || !reflect.DeepEqual(*st, second) || ev == nil {
 		t.Fatalf("change = %+v, %v, %v", st, ev, err)
 	}
@@ -165,6 +166,9 @@ func RunNexusOrigins(t *testing.T, open func(t *testing.T) domain.Store) {
 	}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("change before the seed: %v", err)
 	}
+	if done, err := s.ImportWorkerTimeout(ctx, 5400, at); err != nil || done {
+		t.Fatalf("import of the worker timeout without settings = %v, %v", done, err)
+	}
 	if done, err := s.ImportNexusSettings(ctx, domain.NexusSeed{}, at); err != nil || done {
 		t.Fatalf("import without settings = %v, %v", done, err)
 	}
@@ -172,6 +176,9 @@ func RunNexusOrigins(t *testing.T, open func(t *testing.T) domain.Store) {
 	origins := domain.SeedNexusOrigins(set.Nexus, domain.NexusCredentials{domain.NexusPurposeJobs: {domain.NexusCredentialJobsKey, domain.NexusCredentialClientCertificate}})
 	if done, err := s.SeedRuntimeSettings(ctx, set, origins, at); err != nil || !done {
 		t.Fatalf("seed = %v, %v", done, err)
+	}
+	if done, err := s.ImportWorkerTimeout(ctx, 5400, at); err != nil || done {
+		t.Fatalf("import of the worker timeout after the seed = %v, %v", done, err)
 	}
 	if st, err := s.GetRuntimeSettings(ctx); err != nil || !reflect.DeepEqual(st.Settings, set) {
 		t.Fatalf("settings = %+v, %v", st, err)

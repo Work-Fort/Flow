@@ -55,7 +55,9 @@ func injectNexusRuntime(cfg *flowDaemon.ServerConfig, access nexusAccess) error 
 		MemoryGiB:      viper.GetInt("nexus-vm-memory-gib"),
 		RootSize:       strings.TrimSpace(viper.GetString("nexus-vm-root-size")),
 		IdleTimeoutSec: viper.GetInt("nexus-vm-idle-timeout-sec"),
-		MaxDurationSec: viper.GetInt("nexus-vm-max-duration-sec"),
+	}
+	if _, err := workerTimeoutSeed(); err != nil { // also when it was stored long ago
+		return err
 	}
 	if err := sizing.Validate(); err != nil {
 		return fmt.Errorf("--nexus-vm-* flags: %w", err)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,11 +46,11 @@ type fakeTeams struct {
 	teams []domain.DirectoryTeam
 	err   error
 	hang  bool
-	asked int
+	asked atomic.Int32 // the checks of several instances ask at once
 }
 
 func (f *fakeTeams) ListTeams(ctx context.Context) ([]domain.DirectoryTeam, error) {
-	f.asked++
+	f.asked.Add(1)
 	if f.hang {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -170,8 +171,8 @@ func TestProfileShare_TeamRule(t *testing.T) {
 			if started := len(f.ll.attempts) > 0; started != (tc.reason == "") {
 				t.Errorf("started: %v", started)
 			}
-			if tc.teams != nil && tc.teams.asked != 1 {
-				t.Errorf("Hive was asked %d times for one start", tc.teams.asked)
+			if tc.teams != nil && tc.teams.asked.Load() != 1 {
+				t.Errorf("Hive was asked %d times for one start", tc.teams.asked.Load())
 			}
 			inst, err := f.store.GetInstance(context.Background(), "ins_wk")
 			if err != nil {

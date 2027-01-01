@@ -67,6 +67,11 @@ type settingsVectors struct {
 		ID, Value string
 		Stored    *string
 	}
+	WorkerTimeouts []struct {
+		ID     string
+		Value  json.RawMessage
+		Stored *uint32
+	} `json:"worker_timeouts"`
 	Patches []struct {
 		ID     string
 		Body   map[string]json.RawMessage
@@ -100,6 +105,7 @@ type settingsStep struct {
 	Revision    string
 
 	WithoutNexus                          bool `json:"without_nexus"`
+	WithoutWorkerTimeout                  bool `json:"without_worker_timeout"`
 	Credentials                           map[string][]string
 	ConfigDirURLs                         []string  `json:"config_dir_urls"`
 	DaemonRoutingShares                   *[]string `json:"daemon_routing_shares"`
@@ -236,6 +242,10 @@ type settingsEnv struct {
 	owners    map[string][]string
 	routing   *[]string
 	nexus     domain.NexusSettings // in effect
+	// timeout is the startup flag for the worker timeout, nil if not given.
+	timeout *uint32
+	// older: the Flow of the last start doesn't know the worker timeout yet.
+	older bool
 }
 
 // emptySettingsDB returns a migrated database file. Migrating one for each test
@@ -316,13 +326,19 @@ func (e *settingsEnv) startNexus(seed func() (domain.RuntimeSettings, error), ne
 		return slices.Collect(maps.Values(e.refs)), nil
 	}
 	n.checkShares = e.checkShares
-	c := &runtimeSettings{store: e.store, nexus: n, health: e.health, ctx: ctx, now: func() time.Time { return e.at }, parts: runtimeParts{
-		autoSwitch: func() (*autoswitch.Service, string) {
-			return autoswitch.New(autoswitch.Config{Pools: blockingPools{e.sw}, Switcher: noSwitcher{}, Interval: time.Millisecond}), e.missing("auto_switch")
-		},
-		wakeMissing: func() string { return e.missing("wake_controller") },
-		starts:      e.starts, mentions: mentions,
-	}}
+	c := &runtimeSettings{store: e.store, nexus: n, health: e.health, ctx: ctx, now: func() time.Time { return e.at },
+		workerTimeout: func() (uint32, error) {
+			if e.timeout == nil {
+				return domain.DefaultWorkerTimeoutSeconds, nil
+			}
+			return *e.timeout, nil
+		}, parts: runtimeParts{
+			autoSwitch: func() (*autoswitch.Service, string) {
+				return autoswitch.New(autoswitch.Config{Pools: blockingPools{e.sw}, Switcher: noSwitcher{}, Interval: time.Millisecond}), e.missing("auto_switch")
+			},
+			wakeMissing: func() string { return e.missing("wake_controller") },
+			starts:      e.starts, mentions: mentions,
+		}}
 	if err := c.seed(ctx, seed); err != nil {
 		return err
 	}
@@ -509,6 +525,11 @@ func (e *settingsEnv) step(s settingsStep) {
 		}
 		e.uses = domain.NexusCredentials{domain.NexusPurposeWorkers: key, domain.NexusPurposeJobs: jobs, domain.NexusPurposeReplay: jobs}
 		e.routing = s.DaemonRoutingShares
+		var flags flowv1.RuntimeSettings
+		if err := protojson.Unmarshal(s.Flags, &flags); err != nil {
+			t.Fatal(err)
+		}
+		e.timeout, e.older = flags.WorkerTimeoutSeconds, s.WithoutNexus || s.WithoutWorkerTimeout
 		if e.refs == nil {
 			e.refs, e.instances, e.owners = map[string]workflow.NexusReference{}, map[string]settingsStep{}, map[string][]string{}
 		}
@@ -516,7 +537,13 @@ func (e *settingsEnv) step(s settingsStep) {
 			e.seedOld(seed)
 			break
 		}
+		if s.WithoutWorkerTimeout { // it imports none
+			e.exec(`UPDATE runtime_settings SET worker_timeout_seeded = TRUE`)
+		}
 		err := e.startNexus(seed, nexus)
+		if s.WithoutWorkerTimeout {
+			e.exec(`UPDATE runtime_settings SET worker_timeout_seeded = FALSE`)
+		}
 		if (err == nil) != s.OK {
 			t.Fatalf("start: %v", err)
 		}
@@ -655,6 +682,9 @@ func (e *settingsEnv) step(s settingsStep) {
 		if body == nil {
 			body = settingsRequest(e.mux, "alice", http.MethodGet, "").Body.Bytes()
 		}
+		if e.older {
+			body = withoutWorkerTimeout(t, body)
+		}
 		if !sameJSON(body, string(s.Answer)) {
 			t.Errorf("answer  %s\nwant %s", body, s.Answer)
 		}
@@ -717,16 +747,34 @@ func (e *settingsEnv) seedOld(seed func() (domain.RuntimeSettings, error)) {
 	if err := e.startNexus(seed, nil); err != nil {
 		e.t.Fatal(err)
 	}
+	e.exec(`UPDATE runtime_settings SET nexus_initialized = FALSE, worker_timeout_seeded = FALSE`, `DELETE FROM nexus_origins_state`)
+}
+
+// exec changes the database behind the back of Flow.
+func (e *settingsEnv) exec(queries ...string) {
+	e.t.Helper()
 	db, err := sql.Open("sqlite", e.dsn)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	defer db.Close()
-	for _, q := range []string{`UPDATE runtime_settings SET nexus_initialized = FALSE`, `DELETE FROM nexus_origins_state`} {
+	for _, q := range queries {
 		if _, err := db.Exec(q); err != nil {
 			e.t.Fatal(err)
 		}
 	}
+}
+
+// withoutWorkerTimeout returns the answer as a Flow from before the worker timeout
+// gives it.
+func withoutWorkerTimeout(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var out map[string]any
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
+	}
+	delete(out["settings"].(map[string]any), "worker_timeout_seconds")
+	return mustJSON(t, out)
 }
 
 // openSettings starts a Flow that approves every server.
@@ -789,6 +837,57 @@ func TestRuntimeSettings_ContractPatches(t *testing.T) {
 	}
 }
 
+func TestRuntimeSettings_ContractWorkerTimeouts(t *testing.T) {
+	list := loadSettingsVectors(t).WorkerTimeouts
+	if len(list) == 0 {
+		t.Fatal("no vectors")
+	}
+	for _, v := range list {
+		e, was := newSettingsEnv(t), uint32(3600)
+		e.timeout = &was
+		if err := e.start(nil); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"expected_revision":"1"`
+		if v.Value != nil {
+			body += `,"worker_timeout_seconds":` + string(v.Value)
+		}
+		w := settingsRequest(e.mux, "alice", http.MethodPatch, body+"}")
+		if (w.Code == http.StatusUnprocessableEntity) != (v.Stored == nil) || v.Stored != nil && w.Code != http.StatusOK {
+			t.Errorf("%s: %d %s", v.ID, w.Code, w.Body)
+			continue
+		}
+		want := was
+		if v.Stored != nil {
+			want = *v.Stored
+		}
+		if st, err := e.store.GetRuntimeSettings(t.Context()); err != nil || st.Settings.WorkerTimeoutSeconds != want {
+			t.Errorf("%s: stored %+v, %v; want %d", v.ID, st, err, want)
+		}
+		// Unlimited is an explicit 0 for readers.
+		if got := settingsRequest(e.mux, "alice", http.MethodGet, "").Body.String(); !regexp.MustCompile(`"worker_timeout_seconds": ?` + strconv.FormatUint(uint64(want), 10) + `[,}]`).MatchString(got) {
+			t.Errorf("%s: GET %s, want %d", v.ID, got, want)
+		}
+	}
+}
+
+// A flag that can't be read stops the import, and the next start tries again.
+func TestRuntimeSettings_BadWorkerTimeoutFlag(t *testing.T) {
+	e := openSettings(t)
+	e.exec(`UPDATE runtime_settings SET worker_timeout_seeded = FALSE`)
+	c := &runtimeSettings{store: e.store, nexus: e.settings.nexus, now: time.Now, workerTimeout: func() (uint32, error) { return 0, errors.New("bad flag") }}
+	if err := c.seed(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "bad flag") {
+		t.Errorf("seed with a bad flag: %v", err)
+	}
+	c.workerTimeout = func() (uint32, error) { return 0, nil }
+	if err := c.seed(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := e.store.GetRuntimeSettings(t.Context()); err != nil || !st.WorkerTimeoutSeeded || st.Settings.WorkerTimeoutSeconds != 0 || st.Revision != 2 {
+		t.Errorf("after the import: %+v, %v", st, err)
+	}
+}
+
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	b, err := json.Marshal(v)
@@ -796,35 +895,6 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
-}
-
-// adminMayToo are the statuses of contract cases that Proto still lists with the
-// earlier rule, under which policy:operate could neither approve Nexus servers nor
-// change who holds the settings rights. Now policy:super_admin only decides who is a
-// super admin. Remove a case here once Proto's vectors say the same.
-var adminMayToo = map[string]int{
-	"policy_operate_sees_nothing":  http.StatusOK,
-	"policy_operate_cannot_change": http.StatusOK,
-	"operate_adds_read":            http.StatusOK,
-	"operate_adds_write":           http.StatusOK,
-	"operate_removes":              http.StatusOK,
-	"operate_adds_member":          http.StatusOK,
-	"operate_removes_member":       http.StatusOK,
-	"operate_creates_named_group":  http.StatusOK,
-	"not_global_operate":           http.StatusUnprocessableEntity, // refused as invalid, for everyone alike
-}
-
-// contractStatus returns the status that a contract case expects.
-func contractStatus(t *testing.T, id string, status int) int {
-	t.Helper()
-	now, ok := adminMayToo[id]
-	if !ok {
-		return status
-	}
-	if now == status {
-		t.Errorf("%s: Proto's vectors have the current rule: remove it from adminMayToo", id)
-	}
-	return now
 }
 
 func TestRuntimeSettings_ContractOriginAccess(t *testing.T) {
@@ -845,8 +915,8 @@ func TestRuntimeSettings_ContractOriginAccess(t *testing.T) {
 		if a.Method == http.MethodPatch {
 			body = `{"expected_revision":"1"}`
 		}
-		if w, want := originsRequest(mux, "caller", a.Method, body), contractStatus(t, a.ID, a.Status); w.Code != want {
-			t.Errorf("%s: %d %s, want %d", a.ID, w.Code, w.Body, want)
+		if w := originsRequest(mux, "caller", a.Method, body); w.Code != a.Status {
+			t.Errorf("%s: %d %s, want %d", a.ID, w.Code, w.Body, a.Status)
 		}
 		// Rights are checked before the body.
 		if w := originsRequest(mux, "nobody", http.MethodPatch, "nonsense"); w.Code != http.StatusForbidden {
@@ -974,8 +1044,8 @@ func TestRuntimeSettings_ContractGrants(t *testing.T) {
 			t.Errorf("%s: %v", g.ID, err)
 			continue
 		}
-		if want := contractStatus(t, g.ID, g.Status); got != want {
-			t.Errorf("%s: %d (%v), want %d", g.ID, got, err, want)
+		if got != g.Status {
+			t.Errorf("%s: %d (%v), want %d", g.ID, got, err, g.Status)
 		}
 	}
 }

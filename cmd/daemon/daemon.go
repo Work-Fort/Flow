@@ -86,7 +86,7 @@ func NewCmd() *cobra.Command {
 	flags.Int("nexus-vm-memory-gib", 0, "Memory in GiB for ephemeral worker VMs (0 uses the Nexus default)")
 	flags.String("nexus-vm-root-size", "", "Root filesystem size limit for ephemeral worker VMs, e.g. 10G (empty uses the Nexus default)")
 	flags.Int("nexus-vm-idle-timeout-sec", 0, "Reap a worker VM this many seconds after its last start, exec, heartbeat or new log output (0 uses the Nexus default). Flow sends a heartbeat every 5 minutes while the worker is needed, so use a longer value")
-	flags.Int("nexus-vm-max-duration-sec", 0, "Reap a worker VM after this many total seconds (0 uses the Nexus default)")
+	flags.Int(workerTimeoutKey, int(domain.DefaultWorkerTimeoutSeconds), "How many seconds a run of a worker may take, unless its instance sets max_duration_sec (0 is unlimited)."+onlySeeds)
 
 	// Worker runtime selection and the local Docker/Podman runtime (admin keys via *-file or FLOW_LOCAL_*_ADMIN_KEY env only)
 	flags.StringSlice("nexus-jobs-url", nil, "Nexus job API (scheduler) base URLs, repeated or comma-separated; enables \"nexus\" submit_job hooks and worker jobs. The first is the default, open to every project. Each other one is <url>=<scope>, repeated per scope: the ID of a project (prj_...) or instance (ins_...) whose job_profiles and hooks may send jobs there with nexus_url."+onlySeeds)
@@ -198,7 +198,7 @@ func NewCmd() *cobra.Command {
 		"nexus-client-cert", "nexus-client-key", "nexus-ca-cert",
 		"nexus-vm-image", "nexus-worker-shares", workerResourcesKey,
 		"nexus-teardown-reconcile-interval", "nexus-device-retry-delay", "nexus-network", "nexus-vm-cores", "nexus-vm-memory-gib", "nexus-vm-root-size",
-		"nexus-vm-idle-timeout-sec", "nexus-vm-max-duration-sec",
+		"nexus-vm-idle-timeout-sec", workerTimeoutKey,
 		"worker-runtime", "seed-file", "local-engine-socket", "local-network", "local-worker-image", "local-native-worker-image", "local-openai-worker-image", "local-tools-volume", "local-tools-mount",
 		"local-max-workers", "local-worker-cores", "local-worker-memory-gib",
 		"local-model-credentials-file", "local-model-credentials-path", "local-auth-keeper-dir", "local-login-keeper-dir", "local-flow-url", "local-flow-key-scopes",
@@ -554,7 +554,8 @@ func run() error {
 		GitHubWebhookSecret:     strings.TrimSpace(viper.GetString("github-webhook-secret")),
 		GitHubWebhookSecretFile: strings.TrimSpace(viper.GetString("github-webhook-secret-file")),
 
-		RuntimeSeed: runtimeSeed,
+		RuntimeSeed:       runtimeSeed,
+		WorkerTimeoutSeed: workerTimeoutSeed,
 	}
 	if serverCfg.Push, err = pushConfig(activeStore, viperTrimmed("push-relay-url")); err != nil {
 		return err

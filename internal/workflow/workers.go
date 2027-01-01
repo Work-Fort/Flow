@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -43,6 +44,45 @@ func DefaultWorkerEnv() map[string]string {
 	return map[string]string{
 		"ADJUTANT_SHARKFIN_HANDLE": "",
 	}
+}
+
+// EnvWorkerTimeout tells the worker's runner when to wrap up and end: a Go duration,
+// or 0 for never.
+const EnvWorkerTimeout = "ADJUTANT_WORKER_TIMEOUT"
+
+// workerWrapUpSec is how much longer than the worker's timeout its VM may run: 5
+// minutes for the runner to push the work after the timeout, and 2 to spare.
+const workerWrapUpSec = 7 * 60
+
+func workerTimeoutEnv(seconds int) string {
+	if seconds == 0 {
+		return "0"
+	}
+	return fmt.Sprintf("%ds", seconds)
+}
+
+// vmMaxDuration returns the max_duration_sec of the VM of a worker with a timeout.
+// Nexus takes an int32.
+func vmMaxDuration(timeout int) int {
+	if timeout <= 0 {
+		return timeout // unlimited; a negative one is refused at the start
+	}
+	return min(timeout, math.MaxInt32-workerWrapUpSec) + workerWrapUpSec
+}
+
+// checkMaxDuration refuses a max_duration_sec that no worker could start with.
+func checkMaxDuration(config json.RawMessage) error {
+	var fields struct {
+		Value json.RawMessage `json:"max_duration_sec"`
+	}
+	if json.Unmarshal(config, &fields) != nil || len(fields.Value) == 0 {
+		return nil // a config that is no object has other checks
+	}
+	var seconds *int
+	if err := json.Unmarshal(fields.Value, &seconds); err != nil || seconds != nil && *seconds < 0 {
+		return fmt.Errorf("%w: runtime config: max_duration_sec must be a whole number of seconds, or 0 for unlimited", domain.ErrValidation)
+	}
+	return nil
 }
 
 // workerOpTimeout bounds one asynchronous spawn/teardown (image pulls and
@@ -202,6 +242,10 @@ type runtimeInstanceConfig struct {
 	domain.WorkerRoot
 	// WorkerSizing overrides the daemon's --nexus-vm-* limits per setting.
 	domain.WorkerSizing
+	// MaxDurationSec is how long a run of the instance's workers may take. Without it
+	// the runtime setting worker_timeout_seconds counts, and 0 is unlimited. It hides
+	// the field of WorkerSizing, where the two are the same.
+	MaxDurationSec *int `json:"max_duration_sec,omitempty"`
 }
 
 type workerState struct {
@@ -858,6 +902,12 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 	env["FLOW_WORK_ITEM_ID"] = item.ID
 	env["FLOW_INSTANCE_ID"] = item.InstanceID
 	env[EnvHoldTarget] = domain.WorkerHoldTarget(item.ID)
+	timeout := s.workerTimeout(cfg)
+	if _, pinned := cfg.Env[EnvWorkerTimeout]; !pinned {
+		env[EnvWorkerTimeout] = workerTimeoutEnv(timeout)
+	}
+	sizing := d.WorkerSizing.Override(cfg.WorkerSizing)
+	sizing.MaxDurationSec = vmMaxDuration(timeout)
 
 	shares := d.Shares
 	if cfg.Shares != nil {
@@ -882,7 +932,7 @@ func (s *Service) workerSpec(cfg runtimeInstanceConfig, inst *domain.WorkflowIns
 		AllowLiveMaster: allowLiveMaster,
 		NetworkID:       cmp.Or(strings.TrimSpace(cfg.NetworkID), d.NetworkID),
 		WorkerRoot:      domain.WorkerRoot{AllowRoot: cfg.AllowRoot, AllowRootReason: strings.TrimSpace(cfg.AllowRootReason)},
-		WorkerSizing:    d.WorkerSizing.Override(cfg.WorkerSizing),
+		WorkerSizing:    sizing,
 		NodeURL:         strings.TrimSpace(cfg.NodeURL),
 		NodeURLs:        cfg.NodeURLs,
 		Image:           image,

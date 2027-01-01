@@ -248,10 +248,12 @@ Settings that change while Flow runs, without a restart. The startup flags of th
 
 ```sh
 flow settings runtime get [--json]
-flow settings runtime set [--auto-switch off|dry-run|on] [--wake-controller=true|false] [--advertise-notification-path=true|false] [--expected-revision <n>]
+flow settings runtime set [--auto-switch off|dry-run|on] [--wake-controller=true|false] [--advertise-notification-path=true|false] [--worker-timeout <2h|90m|unlimited>] [--expected-revision <n>]
 ```
 
 `get` needs `settings:read`; `set` needs `settings:read` and `settings:write`, all from a policy rule for all projects. `set` leaves settings without a flag as they are. It fails if the change was saved but is not in effect, and says what is missing; Flow keeps trying. With `--auto-switch=dry-run`, instance rules with `on: allot.pool_reset` still fire.
+
+`--worker-timeout` is how long a run of a worker may take (default 2 hours). At the limit the worker wraps up and is stopped. A change applies only to workers that start after it. `flow instances create|update --worker-timeout <4h|unlimited|inherit>` sets a limit for one instance, which wins over the setting; `inherit` removes it.
 
 ## Company Proxy and Certificates (local mode)
 

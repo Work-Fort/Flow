@@ -127,7 +127,7 @@ func TestToolVM_AuditAndRemovalRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if l.specs[0].MaxDurationSec != 7200 || l.specs[0].NodeURL != "http://n1" {
+	if l.specs[0].MaxDurationSec != 7200+420 || l.specs[0].NodeURL != "http://n1" {
 		t.Errorf("spec = %+v", l.specs[0])
 	}
 

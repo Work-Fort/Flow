@@ -219,6 +219,10 @@ type ServerConfig struct {
 	// stored at the first start and never read again; until then an error stops
 	// the start. nil: everything is off.
 	RuntimeSeed func() (domain.RuntimeSettings, error)
+	// WorkerTimeoutSeed is RuntimeSeed for the worker timeout in seconds (0:
+	// unlimited), which a database from before that setting imports once. nil:
+	// domain.DefaultWorkerTimeoutSeconds.
+	WorkerTimeoutSeed func() (uint32, error)
 
 	// Push enables waking mobile devices; nil disables it. Requires
 	// BackgroundCtx.
@@ -747,8 +751,9 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		WakeMaxHold:             cfg.WakeMaxHold,
 		AgentWaker:              cfg.AgentWaker,
 
-		RuntimeSeed: cfg.RuntimeSeed,
-		Media:       cfg.Media,
+		RuntimeSeed:       cfg.RuntimeSeed,
+		WorkerTimeoutSeed: cfg.WorkerTimeoutSeed,
+		Media:             cfg.Media,
 	})
 	return mainSrv, sch
 }

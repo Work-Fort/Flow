@@ -22,7 +22,7 @@ func TestCLI_SettingsRuntime(t *testing.T) {
 		if pending {
 			state = `"applied_revision":"6","apply_error":"auto_switch: no usage source"`
 		}
-		_, _ = io.WriteString(w, `{"settings":{"auto_switch":"AUTO_SWITCH_MODE_DRY_RUN","wake_controller":true},"saved_revision":"7",`+state+`,"initialized":true,"updated_at":"2026-12-30T08:00:00Z"}`)
+		_, _ = io.WriteString(w, `{"settings":{"auto_switch":"AUTO_SWITCH_MODE_DRY_RUN","wake_controller":true,"worker_timeout_seconds":5400},"saved_revision":"7",`+state+`,"initialized":true,"updated_at":"2026-12-30T08:00:00Z"}`)
 	}))
 	defer srv.Close()
 	tok := filepath.Join(t.TempDir(), "tok")
@@ -45,6 +45,10 @@ func TestCLI_SettingsRuntime(t *testing.T) {
 			[]string{`PATCH /v1/settings/runtime {"expected_revision":"3","nexus_vm_image":"","nexus_network":"","nexus_worker_shares":{},"nexus_urls":{},"default_nexus_jobs_url":"","scoped_nexus_jobs_urls":{},"nexus_webhook_subscriptions":{}}`}, false},
 		{[]string{"set", "--nexus-worker-shares", "a, p/*", "--scoped-nexus-jobs-url", "https://b.example=prj_1,ins_2", "--nexus-webhook-subscriptions", "wh_1", "--expected-revision", "3"}, false,
 			[]string{`PATCH /v1/settings/runtime {"expected_revision":"3","nexus_worker_shares":{"shares":["a","p/*"]},"scoped_nexus_jobs_urls":{"destinations":[{"url":"https://b.example","scopes":["prj_1","ins_2"]}]},"nexus_webhook_subscriptions":{"subscriptions":[{"subscription_id":"wh_1"}]}}`}, false},
+		{[]string{"set", "--worker-timeout", "90m", "--expected-revision", "3"}, false, []string{`PATCH /v1/settings/runtime {"expected_revision":"3","worker_timeout_seconds":5400}`}, false},
+		{[]string{"set", "--worker-timeout", "unlimited", "--expected-revision", "3"}, false, []string{`PATCH /v1/settings/runtime {"expected_revision":"3","worker_timeout_seconds":0}`}, false},
+		{[]string{"set", "--worker-timeout", "0", "--expected-revision", "3"}, false, []string{`PATCH /v1/settings/runtime {"expected_revision":"3","worker_timeout_seconds":0}`}, false},
+		{[]string{"set", "--worker-timeout=-1h"}, false, nil, true},
 		{[]string{"set", "--scoped-nexus-jobs-url", "https://b.example"}, false, nil, true},
 		{[]string{"set"}, false, nil, true},
 		{[]string{"set", "--auto-switch", "maybe"}, false, nil, true},
@@ -54,7 +58,7 @@ func TestCLI_SettingsRuntime(t *testing.T) {
 		if (err != nil) != c.fails || !slices.Equal(requests, c.want) {
 			t.Errorf("%v: requests %q, want %q (err %v)", c.args, requests, c.want, err)
 		}
-		if c.want != nil && (!strings.Contains(out, "dry-run") || c.pending != strings.Contains(out+errOut, "no usage source")) {
+		if c.want != nil && (!strings.Contains(out, "dry-run") || !strings.Contains(out, "1 hour 30 minutes") || c.pending != strings.Contains(out+errOut, "no usage source")) {
 			t.Errorf("%v: output %q %q", c.args, out, errOut)
 		}
 		if note := strings.Contains(errOut, "pool_reset"); note != slices.Contains(c.args, "dry-run") {
