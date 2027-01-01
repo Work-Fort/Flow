@@ -31,7 +31,7 @@ func addWakeFlags(flags *pflag.FlagSet) {
 // injectWorkerRuntime: in local mode the container engine wakes agents, and
 // creates missing agent containers from their Hive wake specs; in
 // cluster mode Hive does, at --hive-url (with the --hive-* credentials) or
-// else where Pylon finds it; viaPylon then tells that peers.connect has to add
+// else where Pylon finds it; viaPylon then tells that peers.Config.Connect has to add
 // the waker.
 func injectWakeController(cfg *flowDaemon.ServerConfig, serviceToken string, stored *domain.LocalSettings) (viaPylon bool, err error) {
 	cfg.WakeCooldown = viper.GetDuration("wake-cooldown")

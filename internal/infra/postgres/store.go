@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"io/fs"
 	"strings"
 	"time"
 
@@ -30,8 +31,10 @@ func (gooseLogger) Printf(format string, v ...any) {
 	log.Info(strings.TrimSpace(fmt.Sprintf(format, v...)), "component", "migrations")
 }
 
+// Fatalf only logs: goose returns its errors, and a store must never end the
+// process it runs in.
 func (gooseLogger) Fatalf(format string, v ...any) {
-	log.Fatal(strings.TrimSpace(fmt.Sprintf(format, v...)), "component", "migrations")
+	log.Error(strings.TrimSpace(fmt.Sprintf(format, v...)), "component", "migrations")
 }
 
 // Store implements domain.Store using PostgreSQL.
@@ -53,23 +56,30 @@ func Open(dsn string) (*Store, error) {
 	db.SetMaxIdleConns(5)
 	db.SetConnMaxLifetime(5 * time.Minute)
 
-	goose.SetBaseFS(embedMigrations)
-	goose.SetLogger(gooseLogger{})
-	if err := goose.SetDialect(string(goose.DialectPostgres)); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("set goose dialect: %w", err)
-	}
-
-	if err := goose.Up(db, "migrations"); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("run migrations: %w", err)
-	}
-	if err := backfillKeys(context.Background(), db); err != nil {
+	if err := migrate(context.Background(), db); err != nil {
 		db.Close()
 		return nil, err
 	}
 
 	return &Store{db: db, ProvisioningRuns: sqlquery.ProvisioningRuns{DB: db, Postgres: true, IsUnique: isUniqueViolation}, Publications: sqlquery.NewPublications(db, true), Ceremonies: newCeremonies(db)}, nil
+}
+
+// migrate brings db up to the latest migration and backfills keys. It uses a
+// goose Provider rather than goose's global state, so that stores of several
+// databases or schemas can open at once in one process.
+func migrate(ctx context.Context, db *sql.DB) error {
+	fsys, err := fs.Sub(embedMigrations, "migrations")
+	if err != nil {
+		return fmt.Errorf("migrations fs: %w", err)
+	}
+	p, err := goose.NewProvider(goose.DialectPostgres, db, fsys, goose.WithLogger(gooseLogger{}), goose.WithVerbose(true))
+	if err != nil {
+		return fmt.Errorf("goose provider: %w", err)
+	}
+	if _, err := p.Up(ctx); err != nil {
+		return fmt.Errorf("run migrations: %w", err)
+	}
+	return backfillKeys(ctx, db)
 }
 
 // Ping verifies that the PostgreSQL connection is alive.

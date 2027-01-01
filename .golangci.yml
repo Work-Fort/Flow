@@ -41,6 +41,8 @@ linters:
         # internal/infra/ contains the adapters themselves.
         # pkg/config/evaluators.go wires the expression evaluators for programs
         # outside this module, which can't import internal/infra.
+        # pkg/embed is the composition root of Flow inside another program, and
+        # internal/peers is the part of it that cmd/daemon shares.
         # _test.go files are excluded: they may open in-memory SQLite stores
         # for unit tests, but must return port-typed values (forbidigo rule).
         infra-boundary:
@@ -50,6 +52,8 @@ linters:
             - "!**/internal/infra/**"
             - "!**/cmd/**"
             - "!**/pkg/config/evaluators.go"
+            - "!**/pkg/embed/**"
+            - "!**/internal/peers/**"
           list-mode: lax
           deny:
             - pkg: github.com/Work-Fort/Flow/internal/infra

@@ -34,6 +34,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/liveness"
 	"github.com/Work-Fort/Flow/internal/metrics"
 	"github.com/Work-Fort/Flow/internal/notifications"
+	"github.com/Work-Fort/Flow/internal/peers"
 	"github.com/Work-Fort/Flow/internal/scheduler"
 	"github.com/Work-Fort/Flow/internal/stdwebhook"
 	"github.com/Work-Fort/Flow/internal/workflow"
@@ -583,19 +584,19 @@ func run() error {
 	if err := injectWorkerRuntime(&serverCfg, access, localSettings); err != nil {
 		return err
 	}
-	services := peers{
-		serviceToken: serviceToken,
-		pylonURL:     pylonURL, pylon: pylonCfg, pylonHive: hiveSvcName, pylonSharkfin: sharkfinSvcName,
-		combine: combineAPI(localSettings),
+	services := peers.Config{
+		ServiceToken: serviceToken,
+		PylonURL:     pylonURL, Pylon: pylonCfg, PylonHive: hiveSvcName, PylonSharkfin: sharkfinSvcName,
+		Combine: combineAPI(localSettings),
 	}
-	if services.hive, err = serviceClientConfig("hive", serviceToken); err != nil {
+	if services.Hive, err = serviceClientConfig("hive", serviceToken); err != nil {
 		return err
 	}
 	if err := injectRouting(&serverCfg, serviceToken, localSettings); err != nil {
 		return err
 	}
 	injectAutoSwitch(&serverCfg, serviceToken)
-	if services.wakeViaPylon, err = injectWakeController(&serverCfg, serviceToken, localSettings); err != nil {
+	if services.WakeViaPylon, err = injectWakeController(&serverCfg, serviceToken, localSettings); err != nil {
 		return err
 	}
 
@@ -616,7 +617,7 @@ func run() error {
 	}
 	serverCfg.HoldConfirmWindow = viper.GetDuration("hold-confirm-window")
 	serverCfg.HoldStopPoll = viper.GetDuration("hold-stop-poll")
-	if services.sharkfin, err = resolveSharkfinConfig(serviceToken, localSettings); err != nil {
+	if services.Sharkfin, err = resolveSharkfinConfig(serviceToken, localSettings); err != nil {
 		return err
 	}
 	if _, _, ok := seededConnection(localSettings, "sharkfin"); ok {
@@ -631,7 +632,7 @@ func run() error {
 		}
 		defer metricsLn.Close()
 	}
-	if err := services.connect(&serverCfg); err != nil {
+	if err := services.Connect(&serverCfg); err != nil {
 		return err
 	}
 	mainSrv, mtlsSrv, sched, err := flowDaemon.NewServers(serverCfg)

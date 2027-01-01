@@ -81,6 +81,9 @@ type Config struct {
 	ClientCertFile string
 	ClientKeyFile  string
 	CACertFile     string
+	// Transport, when set, sends the requests instead of a transport made from the
+	// certificates above.
+	Transport http.RoundTripper
 }
 
 // NewWithConfig constructs an Adapter from cfg. Unreadable TLS files surface

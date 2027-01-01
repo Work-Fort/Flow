@@ -24,21 +24,6 @@ func injectStubRuntime(_ *flowDaemon.ServerConfig) {}
 // overrideNexusSeed is for e2e builds only.
 func overrideNexusSeed(_ *domain.NexusSettings) {}
 
-// defaultNexusWorkerEnv returns a fresh base env for Nexus worker VMs. A
-// worker's work drive is a clone of a Lead's live <project>-state drive, so
-// transcripts and Allot cursors stay in per-VM /tmp dirs instead of the
-// cloned /state ones: the worker never re-scans historical Lead transcripts
-// or leaves dead cursor paths behind. CLAUDE_CONFIG_DIR is deliberately not
-// set: Adjutant exports only the active provider's dir. Instance runtime.env
-// overrides these.
-func defaultNexusWorkerEnv() map[string]string {
-	return map[string]string{
-		"ADJUTANT_CLAUDE_CONFIG_DIR": "/tmp/claude",
-		"ADJUTANT_GEMINI_DIR":        "/tmp/gemini",
-		"ALLOT_STATE_DIR":            "/tmp/allot-state",
-	}
-}
-
 // injectNexusRuntime constructs the Nexus RuntimeDriver. Its nodes and image come from
 // the runtime settings; without a node it starts nothing.
 func injectNexusRuntime(cfg *flowDaemon.ServerConfig, access nexusAccess) error {
@@ -75,7 +60,7 @@ func injectNexusRuntime(cfg *flowDaemon.ServerConfig, access nexusAccess) error 
 	cfg.Workers = drv
 	onNexusSettings(cfg, func(s domain.NexusSettings) { drv.Configure(s.URLs, s.VMImage) })
 	// The image, the shares and the network are runtime settings.
-	cfg.WorkerDefaults = workflow.WorkerDefaults{Env: defaultNexusWorkerEnv(), ResourceProjects: resourceProjects, WorkerSizing: sizing}
+	cfg.WorkerDefaults = workflow.WorkerDefaults{Env: nexus.DefaultWorkerEnv(), ResourceProjects: resourceProjects, WorkerSizing: sizing}
 	log.Info("nexus runtime driver ready", "mtls", ncfg.MTLSEnabled(), "bearer", ncfg.ServiceToken != "" || ncfg.TokenFile != "")
 	return nil
 }

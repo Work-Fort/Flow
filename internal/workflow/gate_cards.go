@@ -11,7 +11,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -493,8 +492,6 @@ func (s *Service) ListGateCards(ctx context.Context, workItemID string) ([]*doma
 	return s.store.ListGateCardsByWorkItem(ctx, workItemID)
 }
 
-var gateCardAnswers sync.Mutex
-
 // GateCardAnswer is an answer to a question card (Sharkfin's
 // a2ui.responded event).
 type GateCardAnswer struct {
@@ -525,8 +522,8 @@ const (
 func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (string, error) {
 	// Answers are applied one at a time, so two answers can't both act
 	// on the same card.
-	gateCardAnswers.Lock()
-	defer gateCardAnswers.Unlock()
+	s.gateCardAnswers.Lock()
+	defer s.gateCardAnswers.Unlock()
 	card, err := s.store.GetGateCardByMessageID(ctx, ans.QuestionMessageID)
 	if errors.Is(err, domain.ErrNotFound) {
 		return GateCardOutcomeUnknown, nil

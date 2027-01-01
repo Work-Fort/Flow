@@ -52,7 +52,9 @@ type runtimeSettings struct {
 	nexus  *nexusSettings
 	health *HealthService
 	// ctx is the parent of the loops; nil runs none (tests).
-	ctx   context.Context
+	ctx context.Context
+	// spawn runs a loop of ctx.
+	spawn func(func())
 	parts runtimeParts
 	now   func() time.Time
 	// workerTimeout reads the startup flag for the worker timeout; nil: the default.
@@ -82,17 +84,17 @@ type backgroundLoop struct {
 
 func (l *backgroundLoop) running() bool { return l.cancel != nil }
 
-func (l *backgroundLoop) start(ctx context.Context, run func(context.Context)) {
+func (l *backgroundLoop) start(ctx context.Context, spawn func(func()), run func(context.Context)) {
 	if l.running() {
 		return
 	}
 	ctx, l.cancel = context.WithCancel(ctx)
 	done := make(chan struct{})
 	l.done = done
-	go func() {
+	spawn(func() {
 		defer close(done)
 		run(ctx)
-	}()
+	})
 }
 
 // stop returns when the function has returned.
@@ -107,7 +109,7 @@ func (l *backgroundLoop) stop() {
 // openRuntimeSettings seeds the settings at the first start, and applies those for
 // Nexus, which must be in effect before anything uses Nexus. start does the rest.
 func openRuntimeSettings(cfg ServerConfig) (*runtimeSettings, error) {
-	c := &runtimeSettings{store: cfg.Store, health: cfg.Health, ctx: cfg.BackgroundCtx, now: time.Now, nexus: newNexusSettings(cfg.Store, cfg.NexusRuntime),
+	c := &runtimeSettings{store: cfg.Store, health: cfg.Health, ctx: cfg.BackgroundCtx, spawn: cfg.spawn, now: time.Now, nexus: newNexusSettings(cfg.Store, cfg.NexusRuntime),
 		workerTimeout: cfg.WorkerTimeoutSeed}
 	if cfg.Store == nil {
 		return c, nil
@@ -125,7 +127,7 @@ func (c *runtimeSettings) start(parts runtimeParts) {
 	}
 	c.apply(0)
 	if c.ctx != nil {
-		go c.run(c.ctx)
+		c.spawn(func() { c.run(c.ctx) })
 	}
 }
 
@@ -335,7 +337,7 @@ func (c *runtimeSettings) applyAutoSwitch(mode domain.AutoSwitchMode) string {
 		c.sw = sw
 	}
 	c.sw.SetMode(string(mode))
-	c.swLoop.start(c.ctx, c.sw.Run)
+	c.swLoop.start(c.ctx, c.spawn, c.sw.Run)
 	return ""
 }
 
@@ -362,7 +364,7 @@ func (c *runtimeSettings) applyWakeController(ctx context.Context, on bool) stri
 		c.parts.pending.SetPaused(c.ctx, false)
 	}
 	if c.ctx != nil && c.parts.mentions != nil {
-		c.wkLoop.start(c.ctx, func(ctx context.Context) { c.parts.mentions.Follow(ctx, c.ctx) })
+		c.wkLoop.start(c.ctx, c.spawn, func(ctx context.Context) { c.parts.mentions.Follow(ctx, c.ctx) })
 	}
 	return ""
 }

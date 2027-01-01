@@ -53,3 +53,16 @@ func NewHTTPClient(caCertPath string, timeout time.Duration) (*http.Client, erro
 		Transport: tr,
 	}, nil
 }
+
+// skipTLSVerify makes c accept any server certificate.
+func skipTLSVerify(c *http.Client) {
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok {
+		tr = http.DefaultTransport.(*http.Transport).Clone()
+	}
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	tr.TLSClientConfig.InsecureSkipVerify = true //nolint:gosec // asked for by the operator
+	c.Transport = tr
+}

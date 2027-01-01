@@ -7,6 +7,8 @@ package daemon
 import (
 	"maps"
 	"testing"
+
+	"github.com/Work-Fort/Flow/internal/infra/runtime/nexus"
 )
 
 var wantNexusWorkerEnv = map[string]string{
@@ -37,10 +39,10 @@ func TestNexusWorkerEnvDefaults(t *testing.T) {
 }
 
 func TestDefaultNexusWorkerEnvIsFresh(t *testing.T) {
-	a := defaultNexusWorkerEnv()
+	a := nexus.DefaultWorkerEnv()
 	a["ALLOT_STATE_DIR"] = "/state/allot"
 	a["EXTRA"] = "x"
-	if b := defaultNexusWorkerEnv(); !maps.Equal(b, wantNexusWorkerEnv) {
+	if b := nexus.DefaultWorkerEnv(); !maps.Equal(b, wantNexusWorkerEnv) {
 		t.Errorf("second call = %v, want %v (shared map mutated)", b, wantNexusWorkerEnv)
 	}
 

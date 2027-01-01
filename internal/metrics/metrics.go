@@ -120,10 +120,15 @@ func (m *Metrics) ScheduleRun(result string) { m.scheduleRuns.WithLabelValues(re
 // NotificationFailed implements domain.MetricsRecorder.
 func (m *Metrics) NotificationFailed(adapter string) { m.notifyFailed.WithLabelValues(adapter).Inc() }
 
+// Handler serves the metrics, without authentication.
+func (m *Metrics) Handler() http.Handler {
+	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{MaxRequestsInFlight: 4})
+}
+
 // Server returns the server of GET /metrics, without authentication.
 func (m *Metrics) Server() *http.Server {
 	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{MaxRequestsInFlight: 4}))
+	mux.Handle("GET /metrics", m.Handler())
 	return &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,

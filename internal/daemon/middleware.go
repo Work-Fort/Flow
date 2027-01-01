@@ -12,6 +12,8 @@ func publicPathSkip(protected http.Handler, unprotected http.Handler) http.Handl
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v1/health",
+			r.URL.Path == "/healthz",
+			r.URL.Path == "/readyz",
 			r.URL.Path == "/v1/webhooks/github",
 			r.URL.Path == "/v1/webhooks/nexus",
 			// Signed media: the URL's HMAC signature is the capability.

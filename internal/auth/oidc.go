@@ -45,11 +45,14 @@ type OIDCConfig struct {
 	Audiences []string
 	// RefsAudiences are accepted only for POST /v1/refs. They must not
 	// overlap with ClientID or Audiences.
-	RefsAudiences   []string
-	GroupsClaim     string
-	CACertPath      string
-	CacheFile       string
-	RefreshInterval time.Duration
+	RefsAudiences []string
+	GroupsClaim   string
+	CACertPath    string
+	// InsecureSkipVerify turns off the check of the issuer's TLS certificate. Tokens
+	// are still verified, but with keys that anyone on the way could have replaced.
+	InsecureSkipVerify bool
+	CacheFile          string
+	RefreshInterval    time.Duration
 	// AgentClaim is the claim that marks a caller as an agent or service, with
 	// the value "agent", "service" or "bot". Empty: no token does. It is
 	// ignored for an issuer with a Namespace.
@@ -121,6 +124,10 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 	httpClient, err := NewHTTPClient(cfg.CACertPath, 10*time.Second)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.InsecureSkipVerify {
+		log.Warn("oidc: the TLS certificate of the issuer is not checked", "issuer", cfg.Issuer)
+		skipTLSVerify(httpClient)
 	}
 
 	audiences := make(map[string]struct{})

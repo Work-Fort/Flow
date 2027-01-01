@@ -4,6 +4,7 @@ package daemon
 import (
 	"context"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -13,19 +14,15 @@ import (
 	"github.com/Work-Fort/Flow/internal/scheduler"
 )
 
-// In-memory map keyed by (agent_id, workflow_id) so the release
-// endpoint can find the live *AgentClaim the scheduler returned.
-// Local to this file because nothing else in production needs it —
-// a real workflow engine will hold AgentClaim values directly.
-var diagClaims = struct {
-	m map[string]*domain.AgentClaim
-}{m: make(map[string]*domain.AgentClaim)}
-
 // registerSchedulerAndAuditDiagRoutes registers the scheduler diag
 // claim/release endpoints and the audit list-by-workflow endpoint.
 // sch may be nil (returns 503 from the scheduler endpoints); audit
 // must NOT be nil — the daemon always has a Store.
 func registerSchedulerAndAuditDiagRoutes(api huma.API, sch *scheduler.Scheduler, audit domain.AuditEventStore, authz *AuthzService) {
+	// The claims the scheduler returned, by agent and workflow ID, for the release
+	// endpoint. They belong to this server: several may run in one process.
+	var claims sync.Map
+
 	type claimInput struct {
 		Body struct {
 			Role            string `json:"role"`
@@ -64,7 +61,7 @@ func registerSchedulerAndAuditDiagRoutes(api huma.API, sch *scheduler.Scheduler,
 		if err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, err.Error())
 		}
-		diagClaims.m[claim.AgentID+"|"+claim.WorkflowID] = claim
+		claims.Store(claim.AgentID+"|"+claim.WorkflowID, claim)
 		out := &claimOutput{}
 		out.Body.AgentID = claim.AgentID
 		out.Body.WorkflowID = claim.WorkflowID
@@ -92,14 +89,15 @@ func registerSchedulerAndAuditDiagRoutes(api huma.API, sch *scheduler.Scheduler,
 		if sch == nil {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "scheduler not configured")
 		}
-		claim, ok := diagClaims.m[in.Body.AgentID+"|"+in.Body.WorkflowID]
+		key := in.Body.AgentID + "|" + in.Body.WorkflowID
+		claim, ok := claims.Load(key)
 		if !ok {
 			return nil, huma.NewError(http.StatusNotFound, "no live diag claim")
 		}
-		if err := sch.ReleaseAgent(ctx, claim); err != nil {
+		if err := sch.ReleaseAgent(ctx, claim.(*domain.AgentClaim)); err != nil {
 			return nil, huma.NewError(http.StatusInternalServerError, err.Error())
 		}
-		delete(diagClaims.m, in.Body.AgentID+"|"+in.Body.WorkflowID)
+		claims.Delete(key)
 		return nil, nil
 	})
 

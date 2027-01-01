@@ -60,6 +60,9 @@ func NewWithConfig(cfg svcclient.Config) (*Adapter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("hive HTTP client: %w", err)
 	}
+	if cfg.Transport != nil {
+		hc.Transport = cfg.Transport
+	}
 	var bearer string
 	switch tokenFile := strings.TrimSpace(cfg.TokenFile); {
 	case cfg.ClientCert != "":

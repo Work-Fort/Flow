@@ -173,6 +173,45 @@ func TestNothingGoesAroundThePorts(t *testing.T) {
 	}
 }
 
+// reaches returns the ways from pkg to packages under one of roots, also through
+// packages of Flow in between.
+func (g graph) reaches(pkg string, roots ...string) []string {
+	var out []string
+	seen := map[string]bool{pkg: true}
+	var walk func(pkg, way string)
+	walk = func(pkg, way string) {
+		for _, i := range g[pkg] {
+			if seen[i] {
+				continue
+			}
+			seen[i] = true
+			if under(i, roots...) {
+				out = append(out, way+i)
+			} else if under(i, module) {
+				walk(i, way+i+" -> ")
+			}
+		}
+	}
+	walk(pkg, "")
+	return out
+}
+
+// TestEmbedLeavesTheProcessAlone checks that pkg/embed, which runs in a program with
+// other services, doesn't get at what belongs to the whole process.
+func TestEmbedLeavesTheProcessAlone(t *testing.T) {
+	g := readGraph(t, filepath.Join("..", ".."))
+	const embed = module + "/pkg/embed"
+	if len(g[embed]) == 0 {
+		t.Fatal("pkg/embed has no Go files")
+	}
+	for _, way := range g.reaches(embed, "os/signal", "flag", "github.com/spf13", module+"/cmd", module+"/internal/config") {
+		t.Errorf("pkg/embed -> %s: flags, signals, the environment and config files belong to the program", way)
+	}
+	if len(g.reaches(module+"/cmd/daemon", "os/signal")) == 0 {
+		t.Error("the check doesn't find the signals of cmd/daemon")
+	}
+}
+
 // TestViolationsAreFound checks the check: each import added to the clean graph
 // has to be reported.
 func TestViolationsAreFound(t *testing.T) {

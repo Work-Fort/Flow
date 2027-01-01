@@ -35,6 +35,10 @@ type restClient struct {
 func newRESTClient(cfg Config) restClient {
 	const timeout = 30 * time.Second
 	c := restClient{baseURL: strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"), apiKey: cfg.APIKey}
+	if cfg.Transport != nil {
+		c.http = &http.Client{Timeout: timeout, Transport: cfg.Transport}
+		return c
+	}
 	if cfg.ClientCertFile == "" && cfg.ClientKeyFile == "" {
 		c.http, c.initErr = flowauth.NewHTTPClient(cfg.CACertFile, timeout)
 		return c

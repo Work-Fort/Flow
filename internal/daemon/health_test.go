@@ -12,6 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Work-Fort/Flow/internal/infra/evaluators"
+	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 	"github.com/Work-Fort/Flow/internal/liveness"
 )
 
@@ -140,4 +142,28 @@ func TestHealthLoops(t *testing.T) {
 	if c := checks["loop:github-sync"]; c.Severity != SeverityOK || c.Message != "switched off" {
 		t.Errorf("switched-off loop = %+v", c)
 	}
+}
+
+func TestProbes(t *testing.T) {
+	store, err := sqlite.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, _, _, err := NewServers(ServerConfig{Evaluators: evaluators.New(), Health: NewHealthService(), Store: store, RequireAuth: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != want {
+			t.Errorf("GET %s = %d, want %d", path, w.Code, want)
+		}
+	}
+	get("/healthz", http.StatusOK)
+	get("/readyz", http.StatusOK)
+	store.Close()
+	get("/healthz", http.StatusOK)
+	get("/readyz", http.StatusServiceUnavailable)
 }
