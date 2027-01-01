@@ -1914,8 +1914,8 @@ Two settings in a gate step's `approval` say who decides there. They need
   principals share, is refused.
 
 `required_approvers` counts different people or agents: the same one twice, or by ID and by name, is one. Only decisions
-of the current visit to the gate count. Without Hive, nobody passes a gate with an `approver_role_id`, since Flow can't
-check the role. A merged PR doesn't close an item at a gate with one of these settings or with several approvers.
+of the current visit to the gate count. Without Hive, only people whose sign-in token has the group named in
+`approver_role_id` pass a gate with that setting; Flow can't check the role of anyone else. A merged PR doesn't close an item at a gate with one of these settings or with several approvers.
 
 Weakening such a gate in its template takes a person who signed in themselves (403 otherwise): for example dropping a
 setting, adding an approver, needing fewer, or adding a way around the gate.
