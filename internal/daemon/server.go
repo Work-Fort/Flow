@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -129,7 +130,10 @@ type ServerConfig struct {
 	// a "runtime" integration config; nil disables the feature.
 	Workers domain.WorkerLauncher
 	// BackgroundCtx, when set, runs the worker teardown reconciler until it ends.
-	BackgroundCtx             context.Context
+	BackgroundCtx context.Context
+	// Background, when set, has the loops of BackgroundCtx, so that the caller can
+	// wait for them after it ended that context.
+	Background                *sync.WaitGroup
 	TeardownReconcileInterval time.Duration
 	// NexusDeviceRetryDelay is the first wait before a Nexus job whose
 	// remote device is leased is submitted again (0 keeps the default).
@@ -303,6 +307,15 @@ func withWebhookAuthz(authz *AuthzService, capability string, next http.Handler)
 	})
 }
 
+// spawn runs a loop of BackgroundCtx.
+func (cfg *ServerConfig) spawn(loop func()) {
+	if cfg.Background != nil {
+		cfg.Background.Go(loop)
+		return
+	}
+	go loop()
+}
+
 func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzService, *schedules.Service, *workflow.ItemHints, error) {
 	if err := cfg.Evaluators.Check(); err != nil {
 		return nil, nil, nil, nil, nil, err
@@ -413,10 +426,11 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 			svc.PrepareFleetPause(cfg.BackgroundCtx)
 		}
 		// On this service, so reconciliation shares the per-item queue.
-		go svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval)
-		go svc.WarnRefusedWorkerResources(cfg.BackgroundCtx)
-		go svc.RetryWorkerResourceImport(cfg.BackgroundCtx)
-		go svc.RunHoldStopPoller(cfg.BackgroundCtx)
+		svc := svc // the loops must not read the variable, which is set again below
+		cfg.spawn(func() { svc.RunWorkerReconciler(cfg.BackgroundCtx, cfg.TeardownReconcileInterval) })
+		cfg.spawn(func() { svc.WarnRefusedWorkerResources(cfg.BackgroundCtx) })
+		cfg.spawn(func() { svc.RetryWorkerResourceImport(cfg.BackgroundCtx) })
+		cfg.spawn(func() { svc.RunHoldStopPoller(cfg.BackgroundCtx) })
 	}
 
 	if cfg.ModelIssues != nil {
@@ -434,13 +448,13 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	svc = svc.WithChangePublisher(pub)
 
 	if cfg.BackgroundCtx != nil {
-		go svc.RunGitHubEvents(cfg.BackgroundCtx, cfg.GitHubEventsInterval)
-		go svc.RunRuleSchedules(cfg.BackgroundCtx, cfg.RuleScheduleInterval)
-		go svc.RunModelIssues(cfg.BackgroundCtx, cfg.ModelIssueInterval)
-		go svc.RunStaleSweep(cfg.BackgroundCtx, cfg.StaleSweepInterval)
-		go svc.RunFleetPause(cfg.BackgroundCtx)
+		cfg.spawn(func() { svc.RunGitHubEvents(cfg.BackgroundCtx, cfg.GitHubEventsInterval) })
+		cfg.spawn(func() { svc.RunRuleSchedules(cfg.BackgroundCtx, cfg.RuleScheduleInterval) })
+		cfg.spawn(func() { svc.RunModelIssues(cfg.BackgroundCtx, cfg.ModelIssueInterval) })
+		cfg.spawn(func() { svc.RunStaleSweep(cfg.BackgroundCtx, cfg.StaleSweepInterval) })
+		cfg.spawn(func() { svc.RunFleetPause(cfg.BackgroundCtx) })
 		svc.StartAutoStart(cfg.BackgroundCtx)
-		go pub.Run(cfg.BackgroundCtx, publicationInterval)
+		cfg.spawn(func() { pub.Run(cfg.BackgroundCtx, publicationInterval) })
 	}
 	if cfg.Drains != nil {
 		cfg.Drains.Add(svc.WaitRules)
@@ -540,7 +554,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	if cfg.HoldWebhooks != nil {
 		svc.WithHoldEvents(&holdEventPublisher{sender: cfg.HoldWebhooks, authz: authz})
 		if cfg.BackgroundCtx != nil {
-			go cfg.HoldWebhooks.Run(cfg.BackgroundCtx)
+			cfg.spawn(func() { cfg.HoldWebhooks.Run(cfg.BackgroundCtx) })
 		}
 	}
 	registerHoldRoutes(mux, holds)
@@ -564,7 +578,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	scheduleSvc := schedules.New(scheduleCfg)
 	if pending != nil {
 		pending.SetNeeded(scheduleSvc.StartNeeded)
-		go pending.Run(cfg.BackgroundCtx)
+		cfg.spawn(func() { pending.Run(cfg.BackgroundCtx) })
 	}
 	if cfg.Store != nil {
 		svc.WithWorkWakes(workWakes{scheduleSvc}.wake)
@@ -587,7 +601,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	case cfg.ScheduleTickInterval < 0:
 		cfg.Loops.Add(liveness.Schedules, 0, 0)
 	default:
-		go scheduleSvc.Run(cfg.BackgroundCtx)
+		cfg.spawn(func() { scheduleSvc.Run(cfg.BackgroundCtx) })
 	}
 	settings.start(runtimeParts{
 		autoSwitch: func() (*autoswitch.Service, string) { return newAutoSwitch(cfg, scheduleSvc, chat, svc) },
@@ -610,7 +624,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		registerCeremonyRoutes(mux, authz, ceremonies)
 		registerSetupGrantRoutes(mux, cfg.Store, authz)
 		if cfg.BackgroundCtx != nil {
-			go ceremonies.Run(cfg.BackgroundCtx)
+			cfg.spawn(func() { ceremonies.Run(cfg.BackgroundCtx) })
 		}
 	}
 	if notifyHub != nil {
@@ -622,15 +636,17 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		push := registerPushRoutes(mux, notify, cfg.Push)
 		if cfg.BackgroundCtx != nil {
 			if cfg.Push != nil {
-				go pushwake.New(pushwake.Config{
+				wakes := pushwake.New(pushwake.Config{
 					Store: cfg.Store, Hub: notifyHub, Sender: cfg.Push.sender, Eligible: push.eligible,
 					Metrics: cfg.Metrics, Loops: cfg.Loops, Timing: cfg.Push.Timing,
-				}).Run(cfg.BackgroundCtx)
+				})
+				cfg.spawn(func() { wakes.Run(cfg.BackgroundCtx) })
 			}
-			go engine.Run(cfg.BackgroundCtx)
+			cfg.spawn(func() { engine.Run(cfg.BackgroundCtx) })
 		}
 	}
 	mux.HandleFunc("GET /v1/health", HandleHealth(cfg.Health))
+	registerProbeRoutes(mux, cfg.Store)
 	registerPublicationRoutes(mux, cfg.Store, authz, pub)
 	registerPeerIntakeRoutes(mux, cfg.Store, svc, authz)
 	mux.Handle("POST "+domain.SharkfinWebhookPath, withWebhookAuthz(authz, policy.CapWebhookReceiveSharkfin, HandleSharkfinWebhookWith(SharkfinWebhookConfig{
@@ -758,9 +774,37 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 	return mainSrv, sch
 }
 
-// NewServers constructs the primary HTTP server and, when cfg.MTLSConfig is set
-// with a non-empty Addr, a dedicated TLS 1.3 mTLS server for agents and services.
-func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Scheduler, error) {
+// Handler serves everything of Flow: the REST API, MCP, the webhook receivers, the
+// UI and the health routes. It is bound to no address.
+type Handler struct {
+	http.Handler
+	// Scheduler is nil without Hive.
+	Scheduler *scheduler.Scheduler
+
+	mux     *http.ServeMux
+	authz   *AuthzService
+	streams []func()
+}
+
+// CloseStreams ends the open event streams, which a graceful shutdown of a server
+// would otherwise wait for.
+func (h *Handler) CloseStreams() {
+	for _, end := range h.streams {
+		end()
+	}
+}
+
+// MTLSHandler serves the same as h, but knows its callers only by their verified
+// client certificates. Their names are the DNS names that end in sanSuffix, or
+// without it the common names.
+func (h *Handler) MTLSHandler(sanSuffix string) http.Handler {
+	mw := flowauth.NewMiddleware(flowauth.MiddlewareOptions{MTLSOnly: true, MTLSSANSuffix: sanSuffix})
+	return withRequestMeta(publicPathSkip(mw(h.authz.denyWithoutPolicy(h.mux)), h.mux))
+}
+
+// NewHandler builds the handler for callers with a bearer token, and starts the
+// loops of cfg.BackgroundCtx. It ignores what cfg says about listeners.
+func NewHandler(cfg ServerConfig) (*Handler, error) {
 	var notifyHub *notifications.Hub
 	cfg.Store, notifyHub = withNotifications(cfg.Store)
 	if cfg.OIDCValidator != nil {
@@ -769,7 +813,7 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 	}
 	mux, sch, authz, scheduleSvc, hints, err := buildMux(cfg)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 
 	var keyValidator flowauth.Validator
@@ -786,47 +830,49 @@ func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Schedu
 		mainHandler = publicPathSkip(mw(authz.denyWithoutPolicy(mux)), mux)
 	}
 
-	addr := fmt.Sprintf("%s:%d", cfg.Bind, cfg.Port)
+	h := &Handler{Handler: withRequestMeta(mainHandler), Scheduler: sch, mux: mux, authz: authz,
+		streams: []func(){scheduleSvc.Hub().Close, hints.Close}}
+	if notifyHub != nil {
+		h.streams = append(h.streams, notifyHub.Close)
+	}
+	return h, nil
+}
+
+// NewServers constructs the primary HTTP server and, when cfg.MTLSConfig is set
+// with a non-empty Addr, a dedicated TLS 1.3 mTLS server for agents and services.
+func NewServers(cfg ServerConfig) (*http.Server, *http.Server, *scheduler.Scheduler, error) {
+	h, err := NewHandler(cfg)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	mainSrv := &http.Server{
-		Addr:         addr,
-		Handler:      withRequestMeta(mainHandler),
+		Addr:         fmt.Sprintf("%s:%d", cfg.Bind, cfg.Port),
+		Handler:      h.Handler,
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
 	// Shutdown waits for open requests; end the event streams.
-	mainSrv.RegisterOnShutdown(scheduleSvc.Hub().Close)
-	mainSrv.RegisterOnShutdown(hints.Close)
-	if notifyHub != nil {
-		mainSrv.RegisterOnShutdown(notifyHub.Close)
-	}
+	mainSrv.RegisterOnShutdown(h.CloseStreams)
 
 	if cfg.MTLSConfig == nil || cfg.MTLSConfig.Addr == "" {
-		return mainSrv, nil, sch, nil
+		return mainSrv, nil, h.Scheduler, nil
 	}
 
 	reloader, err := flowauth.NewMTLSReloader(*cfg.MTLSConfig)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("init mtls listener: %w", err)
 	}
-	mtlsMW := flowauth.NewMiddleware(flowauth.MiddlewareOptions{
-		MTLSOnly:      true,
-		MTLSSANSuffix: cfg.MTLSConfig.SANSuffix,
-	})
 	mtlsSrv := &http.Server{
 		Addr:         cfg.MTLSConfig.Addr,
-		Handler:      withRequestMeta(publicPathSkip(mtlsMW(authz.denyWithoutPolicy(mux)), mux)),
+		Handler:      h.MTLSHandler(cfg.MTLSConfig.SANSuffix),
 		TLSConfig:    reloader.TLSConfig(),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
-	mtlsSrv.RegisterOnShutdown(scheduleSvc.Hub().Close)
-	mtlsSrv.RegisterOnShutdown(hints.Close)
-	if notifyHub != nil {
-		mtlsSrv.RegisterOnShutdown(notifyHub.Close)
-	}
-	return mainSrv, mtlsSrv, sch, nil
+	mtlsSrv.RegisterOnShutdown(h.CloseStreams)
+	return mainSrv, mtlsSrv, h.Scheduler, nil
 }
 
 // ListenAndServe starts the HTTP server on the configured address.

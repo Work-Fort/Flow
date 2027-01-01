@@ -34,6 +34,9 @@ type Config struct {
 	ClientKey  string
 	CACert     string
 	Timeout    time.Duration
+	// Transport, when set, sends the requests instead of a transport made from the
+	// certificates above.
+	Transport http.RoundTripper
 }
 
 // Adapter calls Combine's REST API for issues, PRs, and upstream branch publish.
@@ -70,6 +73,9 @@ func New(cfg Config) (*Adapter, error) {
 		if err != nil {
 			return nil, fmt.Errorf("combine HTTP client: %w", err)
 		}
+	}
+	if cfg.Transport != nil {
+		hc.Transport = cfg.Transport
 	}
 
 	return &Adapter{

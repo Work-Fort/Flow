@@ -2884,6 +2884,9 @@ The daemon's listener lines (`listening on ...`) stay on stdout.
 
 ### Health checks
 
+`GET /healthz` and `GET /readyz` are probes for a supervisor, without sign-in: the first answers 200 while Flow serves
+requests, the second only while the database answers too (else 503). The status code is the whole answer; the body is empty.
+
 `GET /v1/health` needs no sign-in and answers from cached results, so it is cheap to probe and a slow dependency never
 slows it down. It lists each check with its state and the age of the result. It never shows addresses or error text;
 the log has the cause whenever a check changes state.
@@ -3659,6 +3662,41 @@ own name is not a conflict. A main-issuer token may carry such a name if its `ty
 If Hive's directory cannot be reached, Flow uses the last list it read. If it has none since it started, people can
 still sign in, unchecked against these names, and Flow logs a warning. Until then, people of an additional issuer
 without a `username_prefix` go by their subject (`tester:<sub>`) instead of their username. Sign-ins wait two seconds for Hive at most.
+
+## Embedding in another Go program
+
+`github.com/Work-Fort/Flow/pkg/embed` runs Flow inside another program, for example next to the other services of a fort
+in one binary. It serves the same HTTP handler on the same database schema as `flow daemon`, so a database can move
+between the two. It binds no port, reads no flags, environment or config files, handles no signals, and never ends the
+process.
+
+```go
+m, err := embed.Start(ctx, embed.Config{
+	FortID: "fort-1", DatabaseDSN: dsn, RequireAuth: true, RequirePolicy: true,
+	OIDCIssuer: issuer, OIDCAudience: "flow", PolicyFile: "policy.hujson",
+})
+if err != nil {
+	return err
+}
+srv := &http.Server{Addr: addr, Handler: http.StripPrefix(m.Prefix(), m.Handler())} // below /flow
+srv.RegisterOnShutdown(m.CloseStreams) // else Shutdown waits for open event streams
+// ...
+err = errors.Join(srv.Shutdown(ctx), m.Close(ctx))
+```
+
+- Several modules can run in one process. Each needs a database of its own or, on Postgres, a schema
+  (`?search_path=<schema>` in the DSN).
+- `DataDir` is the parent of the default directories for bot keys (`bot-keys`) and attachments (`media`). `PublicURL` is
+  the address other services reach the handler at, including its prefix.
+- `EnableMTLS` or `MTLSSANSuffix` turns on `MTLSHandler()`, for callers that sign in with a client certificate. Serve it
+  only on a TLS listener that verifies those (`tls.RequireAndVerifyClientCert`). Otherwise it is nil.
+- `MetricsHandler()` serves the module's own Prometheus metrics, without sign-in. `ReloadPolicy` does what `SIGHUP` does
+  for the daemon.
+- `HTTPTransport` takes the requests to Pylon, Hive, Sharkfin and Combine, so that they can be answered in the process.
+- Without `Nexus`, Flow starts no workers or jobs.
+- `Logger` gets the start and stop of the module. Flow's other messages still go to the default logger of
+  `github.com/charmbracelet/log`, which the whole process shares.
+- Build with `-tags ui`, after `mise run build:web`, to include the web UI.
 
 ## Architecture
 

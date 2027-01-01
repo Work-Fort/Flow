@@ -18,6 +18,17 @@ const policyFileSeedActor = "policy-file-seed"
 // has no policy yet. Otherwise it doesn't touch the file, which may then be
 // stale or gone. The file must pass the same checks as an import.
 func (m *Manager) SeedFromFile(ctx context.Context, path string) error {
+	return m.seed(ctx, func() (*Policy, error) { return LoadFile(path) }, path, "Imported from --policy-file")
+}
+
+// SeedFromContent is SeedFromFile for a policy document (HuJSON) itself.
+func (m *Manager) SeedFromContent(ctx context.Context, doc []byte) error {
+	return m.seed(ctx, func() (*Policy, error) { return Parse(doc) }, "inline", "Imported from the inline policy")
+}
+
+// seed commits what read returns as revision 1 unless the database has a policy.
+// path names the document in the log.
+func (m *Manager) seed(ctx context.Context, read func() (*Policy, error), path, comment string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -29,7 +40,7 @@ func (m *Manager) SeedFromFile(ctx context.Context, path string) error {
 		return nil
 	}
 
-	p, err := LoadFile(path)
+	p, err := read()
 	if err != nil {
 		return err
 	}
@@ -42,7 +53,7 @@ func (m *Manager) SeedFromFile(ctx context.Context, path string) error {
 		_, err := saved(nil, report, nil)
 		return err
 	}
-	rev, event, err := FirstRevision(pr.policy, RevisionPolicyFileSeed, policyFileSeedActor, "Imported from --policy-file")
+	rev, event, err := FirstRevision(pr.policy, RevisionPolicyFileSeed, policyFileSeedActor, comment)
 	if err != nil {
 		return err
 	}

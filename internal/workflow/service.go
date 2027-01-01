@@ -34,6 +34,8 @@ type Service struct {
 	forges           *domain.ForgeRegistry
 	workers          *workerState
 	handIns          handInNotices
+	// gateCardAnswers lets one answer to a gate card be applied at a time.
+	gateCardAnswers sync.Mutex
 	// rules runs instance rules (see rules.go).
 	rules ruleEngine
 	nexus *nexusState

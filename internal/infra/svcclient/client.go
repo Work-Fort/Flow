@@ -39,6 +39,9 @@ type Config struct {
 	ClientKey  string
 	CACert     string
 	Timeout    time.Duration
+	// Transport, when set, sends the requests instead of a transport made from the
+	// certificates above.
+	Transport http.RoundTripper
 }
 
 // Client calls one service.
@@ -74,6 +77,9 @@ func New(cfg Config) (*Client, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s HTTP client: %w", name, err)
+	}
+	if cfg.Transport != nil {
+		hc.Transport = cfg.Transport
 	}
 	return &Client{name: name, baseURL: baseURL, token: strings.TrimSpace(cfg.Token),
 		tokenFile: strings.TrimSpace(cfg.TokenFile), mtls: cfg.ClientCert != "", hc: hc}, nil
