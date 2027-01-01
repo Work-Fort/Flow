@@ -40,6 +40,7 @@ func mapDomainErr(err error) error {
 	if err == nil {
 		return nil
 	}
+	var chatErr *domain.ChatError
 	switch {
 	// These before ErrHookFailed: a merge or publish hook refuses with them too.
 	case errors.Is(err, domain.ErrMergePolicyDenied):
@@ -102,6 +103,11 @@ func mapDomainErr(err error) error {
 	case errors.Is(err, domain.ErrValidation):
 		return huma.NewError(http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrRuntimeUnavailable):
+		return huma.NewError(http.StatusBadGateway, err.Error())
+	// The chat service refused Flow, not the caller: its 401 or 403 must not
+	// look like Flow's own. After the domain errors that some of its statuses
+	// also have.
+	case errors.As(err, &chatErr):
 		return huma.NewError(http.StatusBadGateway, err.Error())
 	default:
 		// The caller only learns that it failed, so the log must say why.
