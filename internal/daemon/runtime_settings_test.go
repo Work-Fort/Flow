@@ -324,7 +324,7 @@ func (e *settingsEnv) startNexus(seed func() (domain.RuntimeSettings, error), ne
 		return slices.Collect(maps.Values(e.refs)), nil
 	}
 	n.checkShares = e.checkShares
-	c := &runtimeSettings{store: e.store, nexus: n, health: e.health, ctx: ctx, now: func() time.Time { return e.at },
+	c := &runtimeSettings{store: e.store, nexus: n, health: e.health, ctx: ctx, spawn: func(loop func()) { go loop() }, now: func() time.Time { return e.at },
 		workerTimeout: func() (uint32, error) {
 			if e.timeout == nil {
 				return domain.DefaultWorkerTimeoutSeconds, nil

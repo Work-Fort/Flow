@@ -64,6 +64,8 @@ var nonJSONRoutes = []string{
 // with one.
 var noBodyRoutes = []string{
 	"DELETE /v1/me/push-registrations/{registration_id}", // 204
+	"GET /healthz", // the status code is the answer
+	"GET /readyz",
 }
 
 // typedRequests are the packages whose request bodies all have a Proto type.

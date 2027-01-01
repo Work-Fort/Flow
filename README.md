@@ -2885,7 +2885,7 @@ The daemon's listener lines (`listening on ...`) stay on stdout.
 ### Health checks
 
 `GET /healthz` and `GET /readyz` are probes for a supervisor, without sign-in: the first answers 200 while Flow serves
-requests, the second only while the database answers too (else 503).
+requests, the second only while the database answers too (else 503). The status code is the whole answer; the body is empty.
 
 `GET /v1/health` needs no sign-in and answers from cached results, so it is cheap to probe and a slow dependency never
 slows it down. It lists each check with its state and the age of the result. It never shows addresses or error text;

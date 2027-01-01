@@ -334,23 +334,22 @@ func HandleHealth(health *HealthService) http.HandlerFunc {
 
 // registerProbeRoutes adds the probes of a supervisor: GET /healthz answers while
 // Flow serves requests, and GET /readyz while the database answers too.
+// The status code is the whole answer.
 func registerProbeRoutes(mux *http.ServeMux, store domain.Store) {
-	answer := func(w http.ResponseWriter, code int, status string) {
-		w.Header().Set("Content-Type", "application/json")
+	answer := func(w http.ResponseWriter, code int) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(code)
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": status})
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		answer(w, http.StatusOK, "ok")
+		answer(w, http.StatusOK)
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), healthCheckTimeout)
 		defer cancel()
 		if store == nil || store.Ping(ctx) != nil {
-			answer(w, http.StatusServiceUnavailable, "unavailable")
+			answer(w, http.StatusServiceUnavailable)
 			return
 		}
-		answer(w, http.StatusOK, "ok")
+		answer(w, http.StatusOK)
 	})
 }
