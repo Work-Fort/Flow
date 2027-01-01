@@ -109,7 +109,7 @@ func TestSharedPolicyEval(t *testing.T) {
 			t.Errorf("rule without an ID = %v", d)
 		}
 	}
-	if got := c.eval(200, &policyv1.EvalPolicyRequest{Permission: "flow:template:read"}); decisionNames(got) != "alice kazw" || got.GetTotal() != 2 {
+	if got := c.eval(200, &policyv1.EvalPolicyRequest{Permission: "flow:template:read"}); decisionNames(got) != "alice kazw ops" || got.GetTotal() != 3 { // ops has policy:operate
 		t.Errorf("after the drafts = %v", got)
 	}
 

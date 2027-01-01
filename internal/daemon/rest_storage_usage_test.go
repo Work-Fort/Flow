@@ -165,8 +165,8 @@ func TestStorageUsage(t *testing.T) {
 		e.seed()
 		for _, c := range []struct{ who, totals, visible, rows string }{
 			{"admin", "637/637", "637", "ins_b=500/500 prj_beta=500/500 prj_alpha=130/130 ins_a1=100/100 ins_a2=30/30 ins_none=7/7"},
-			{"billing", "637/637", "0", ""},
-			{"auditor", "637/637", "637", "ins_b=500/? prj_beta=500/? prj_alpha=130/? ins_a1=100/? ins_a2=30/? ins_none=7/?"},
+			{"billing", "637/637", "637", "ins_b=500/500 prj_beta=500/500 prj_alpha=130/130 ins_a1=100/100 ins_a2=30/30 ins_none=7/7"},
+			{"auditor", "637/637", "637", "ins_b=500/500 prj_beta=500/500 prj_alpha=130/130 ins_a1=100/100 ins_a2=30/30 ins_none=7/7"},
 			{"reader", "withheld", "637", "ins_b=500/? prj_beta=500/? prj_alpha=130/? ins_a1=100/? ins_a2=30/? ins_none=7/?"},
 			{"cleaner", "withheld", "637", "ins_b=500/? prj_beta=500/? prj_alpha=130/? ins_a1=100/? ins_a2=30/? ins_none=7/?"},
 			{"member", "withheld", "130", "prj_alpha=130/? ins_a1=100/? ins_a2=30/?"},
@@ -296,7 +296,7 @@ func TestStorageUsageHiddenReference(t *testing.T) {
 			return out
 		}
 		before := answers()
-		if u := e.get("operator", ""); rows(u) != "prj_alpha=130/130 ins_a1=100/100 ins_a2=30/30" {
+		if u := e.get("operator", ""); rows(u) != "ins_b=500/500 prj_beta=500/500 prj_alpha=130/130 ins_a1=100/100 ins_a2=30/30 ins_none=7/7" {
 			t.Errorf("operator before: %s", rows(u))
 		}
 		e.attach("shared", "ins_b", "a1", domain.AttachmentSourceUpload, 60)
@@ -307,7 +307,7 @@ func TestStorageUsageHiddenReference(t *testing.T) {
 			}
 		}
 		// The object counts once in the totals and isn't freed by one project.
-		if u := e.get("operator", ""); totals(u) != "637/637" || itoa(u.VisibleLiveBytes) != "130" || rows(u) != "prj_alpha=130/70 ins_a1=100/40 ins_a2=30/30" {
+		if u := e.get("operator", ""); totals(u) != "637/637" || itoa(u.VisibleLiveBytes) != "637" || rows(u) != "ins_b=560/500 prj_beta=560/500 prj_alpha=130/70 ins_a1=100/40 ins_a2=30/30 ins_none=7/7" {
 			t.Errorf("operator after: %s %s", totals(u), rows(u))
 		}
 		if u := e.get("admin", ""); itoa(u.VisibleLiveBytes) != "637" {

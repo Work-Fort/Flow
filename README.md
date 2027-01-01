@@ -696,7 +696,7 @@ flow providers delete work
 
 The same is available under `/v1/agent-providers`, with `PUT /v1/agent-providers/default` for the default. Reading
 needs `provider:read` and changing needs `provider:manage`. The `*` capability includes both. The seed's `admin`
-role and the workers do not get `provider:manage`, and `policy:operate` cannot grant it to anyone.
+role and the workers do not get `provider:manage`. `policy:operate` in a rule for all projects includes both too.
 Responses, logs and audit events never contain the key.
 
 | Field | Rule |
@@ -2249,7 +2249,7 @@ flow admin ceremonies show --db <path or DSN>
 | `ceremony:request` | Asking for a ceremony. |
 | `ceremony:link` | Linking one to a gate of the project or workflow. |
 | `ceremony:read` | Reading all of them. The requester, the operator and the bound delivery service read theirs without it. |
-| `ceremony:deliver` | Claiming the ceremonies that are bound to the caller, and reporting on them. For a service with its certificate or key. `*` never includes it. |
+| `ceremony:deliver` | Claiming the ceremonies that are bound to the caller, and reporting on them. For a service with its certificate or key. Neither `*` nor `policy:operate` includes it. |
 
 **A gate that waits for a ceremony** has the subject kind `hardware_key_ceremony`. All params are required:
 
@@ -2740,9 +2740,9 @@ the config stays. An instance without a `runtime` config has no workers, so the 
 - The [tool VM](#tool-vms) gets the same limit as the worker's VM, unless `tool_vm.max_duration_sec` is set.
 
 **Rights.** Reading takes `settings:read`, changing takes `settings:read` and `settings:write`. Only a rule for all
-projects (`"project": "*"`, without `instances`) can give them, by name or with `*`. Bootstrap admins, services,
-`policy:operate` and `policy:super_admin` don't have them without such a rule. `policy:operate` may add, change and
-remove these grants.
+projects (`"project": "*"`, without `instances`) can give them: by name, with `*`, or with `policy:operate` or
+`policy:super_admin`, which include both. Bootstrap admins and services don't have them without such a rule.
+`policy:operate` may add, change and remove these grants.
 
 ### Mobile push
 
@@ -3337,7 +3337,8 @@ seed comes first.
   `policy_active`, with `status` `degraded` while none is active.
 - `policy:read`: read the policy, its history, and dry-run checks.
 - `policy:operate`: makes an admin. Any change, including import, replace and
-  rollback, except to who is a super admin (see below).
+  rollback, except to who is a super admin (see below). In a rule for all projects it also includes every other
+  capability, [with few exceptions](#what--gives-and-privileged-capabilities), and those that later versions add.
 - `policy:super_admin`: also decides who is a super admin. It adds nothing else to
   `policy:operate`, which it includes. `*` in a rule for all projects includes it.
 
@@ -3461,13 +3462,15 @@ of the other form.
 #### What `*` gives, and privileged capabilities
 
 In a rule for all projects (`"project": "*"`) the capability `*` gives everything, privileged
-capabilities included. In a rule for anything else (a name, a pattern, an ID or `self`) it gives every ordinary
+capabilities included, except those marked below as never given by `*`, which a rule must name. `policy:super_admin` in
+such a rule gives the same, and `policy:operate` the same without `policy:super_admin`. This also holds for capabilities
+that later versions add, so admins need no policy change after an upgrade. In a rule for anything else (a name, a pattern, an ID or `self`) it gives every ordinary
 capability on those projects and never a privileged one. To give a privileged capability on one project, name it in the
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
 `worker_trace:read`, [`usage:read`](#usage-ranges), [`worker_lease:read`](#worker-leases) (never given by `*`), [`peer:intake`](#peer-intakes) (never given by `*`), [`settings:read` and `settings:write`](#runtime-settings) (only in rules for all projects), `agent_control:delegate_hold`, `agent_control:delegate_release`
 (these two are never given by `*`, see [Holding for a person](#holding-for-a-person)), `provisioning:delegate_create`, `provisioning:delegate_cleanup` (never given by `*`, see [Project setup and publishing](#project-setup-and-publishing)), `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`, `agent:wake`,
 `runtime:agents:write`, `webhook:receive:sharkfin`, `webhook:receive:combine` and the
-[`ceremony:` capabilities](#hardware-key-ceremonies). Earlier versions also gave
+[`ceremony:` capabilities](#hardware-key-ceremonies) (`ceremony:deliver` is never given by `*`). Earlier versions also gave
 `audit:read`, `worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write` and
 `agent:schedule` with `*` on one project, so before upgrading, check the rules that this lists, and name what their
 principals still need:

@@ -176,7 +176,7 @@ func runtimeSettingsProblem(err error) *commonv1.Problem {
 		status, code, detail = http.StatusForbidden, "permission_denied", err.Error()
 	case errors.Is(err, domain.ErrPermissionDenied):
 		status, code = http.StatusForbidden, "permission_denied"
-		detail = "reading the runtime settings needs settings:read, and changing them settings:write too, from a policy rule for all projects"
+		detail = "reading the runtime settings needs settings:read, and changing them settings:write too, from a policy rule for all projects; policy:operate includes both"
 	case errors.Is(err, domain.ErrStaleRevision), errors.Is(err, domain.ErrNotFound):
 		status, code, detail = http.StatusConflict, "stale_revision", domain.ErrStaleRevision.Error()
 	case errors.Is(err, domain.ErrUntrustedOrigin):

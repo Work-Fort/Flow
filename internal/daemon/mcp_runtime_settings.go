@@ -28,7 +28,7 @@ func registerRuntimeSettingsTools(s *server.MCPServer, deps MCPDeps) {
 
 	s.AddTool(
 		mcp.NewTool("get_runtime_settings",
-			mcp.WithDescription("Read the settings of Flow that can be changed while it runs. They are in effect only if applied_revision equals saved_revision; apply_error says why not. Needs settings:read."),
+			mcp.WithDescription("Read the settings of Flow that can be changed while it runs. They are in effect only if applied_revision equals saved_revision; apply_error says why not. Needs settings:read, which policy:operate includes."),
 		),
 		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if deps.RuntimeSettings == nil {
@@ -40,7 +40,7 @@ func registerRuntimeSettingsTools(s *server.MCPServer, deps MCPDeps) {
 
 	s.AddTool(
 		mcp.NewTool("update_runtime_settings",
-			mcp.WithDescription("Change settings of Flow while it runs; settings that are left out stay as they are. A saved change is in effect only if applied_revision equals saved_revision in the answer. Needs settings:read and settings:write."),
+			mcp.WithDescription("Change settings of Flow while it runs; settings that are left out stay as they are. A saved change is in effect only if applied_revision equals saved_revision in the answer. Needs settings:read and settings:write, which policy:operate includes."),
 			mcp.WithString("expected_revision", mcp.Required(), mcp.Description("saved_revision from get_runtime_settings")),
 			mcp.WithString("auto_switch", mcp.Enum("AUTO_SWITCH_MODE_OFF", "AUTO_SWITCH_MODE_DRY_RUN", "AUTO_SWITCH_MODE_ON"),
 				mcp.Description("Switching agents between model accounts. DRY_RUN only reports the switches, but pool_reset rules still fire")),
