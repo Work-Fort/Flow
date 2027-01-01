@@ -478,7 +478,7 @@ function Setup(props: { api: ProvisioningAPI; onRun: (runId: string) => void; on
                   {/* A fork is only there to open pull requests from, so that can't be switched off. */}
                   <CaptionedCheckbox
                     label="Publish pull requests to GitHub"
-                    caption="Lets Flow open pull requests on GitHub using your Combine grant."
+                    caption="Lets Workflows open pull requests on GitHub using your Assets grant."
                     name="publish"
                     checked={publishes(draft())}
                     disabled={draft().source === 'fork'}

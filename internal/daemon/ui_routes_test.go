@@ -65,7 +65,7 @@ func TestUIHealth_ServiceUnavailable_NoEmbed(t *testing.T) {
 		t.Errorf("content-type = %q, want application/json", got)
 	}
 	m := assertManifestWire(t, rr.Body.Bytes(), false)
-	if m.GetStatus() != "unavailable" || m.GetName() != "flow" || m.GetLabel() != "Flow" || m.GetRoute() != "/flow" || m.GetDisplay() != "nav" || m.GetVersion() != "v0.10.3" || m.UiHash != nil {
+	if m.GetStatus() != "unavailable" || m.GetName() != "flow" || m.GetLabel() != "Workflows" || m.GetRoute() != "/flow" || m.GetDisplay() != "nav" || m.GetVersion() != "v0.10.3" || m.UiHash != nil {
 		t.Errorf("manifest = %v", m)
 	}
 }
@@ -91,7 +91,7 @@ func TestUIHealth_OK_WhenRemoteEntryPresent(t *testing.T) {
 		t.Errorf("content-type = %q, want application/json", got)
 	}
 	m := assertManifestWire(t, rr.Body.Bytes(), true)
-	if m.GetStatus() != "ok" || m.GetName() != "flow" || m.GetLabel() != "Flow" || m.GetRoute() != "/flow" || m.GetDisplay() != "nav" || m.GetVersion() != "v0.10.4" {
+	if m.GetStatus() != "ok" || m.GetName() != "flow" || m.GetLabel() != "Workflows" || m.GetRoute() != "/flow" || m.GetDisplay() != "nav" || m.GetVersion() != "v0.10.4" {
 		t.Errorf("manifest = %v", m)
 	}
 	if len(m.GetUiHash()) != 16 {

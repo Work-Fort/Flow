@@ -50,7 +50,7 @@ const gets = (calls: Call[]) => calls.filter((c) => c.url === ORIGINS && c.metho
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe('Trusted Nexus servers', () => {
+describe('Trusted Compute servers', () => {
   let el: HTMLElement | undefined;
 
   async function open(...args: Parameters<typeof serve>) {
@@ -76,7 +76,7 @@ describe('Trusted Nexus servers', () => {
     await settle();
   };
   const fill = (o: { url: string; purpose: NexusPurpose; credential: NexusCredential }) => {
-    input(control('Nexus server URL'), o.url);
+    input(control('Compute server URL'), o.url);
     input(control('Purpose'), String(o.purpose));
     input(control('Credential'), String(o.credential));
   };
@@ -108,7 +108,7 @@ describe('Trusted Nexus servers', () => {
   it('offers another try when loading fails', async () => {
     let fail = true;
     await open([A], () => (fail ? failure : undefined));
-    expect(alert()).toBe('Could not load trusted Nexus servers.');
+    expect(alert()).toBe('Could not load trusted Compute servers.');
     expect(button('Approve')).toBeUndefined();
     fail = false;
     await press(button('Try again'));
@@ -118,12 +118,12 @@ describe('Trusted Nexus servers', () => {
 
   it('shows the empty state and the form', async () => {
     await open([]);
-    expect(section()!.querySelector('h2')!.textContent).toBe('Trusted Nexus servers');
-    expect(section()!.textContent).toContain('Approve which Nexus servers may receive Flow credentials.');
-    expect(section()!.textContent).toContain('No trusted Nexus servers approved yet.');
-    expect(section()!.textContent).not.toContain('Blocked Nexus servers');
+    expect(section()!.querySelector('h2')!.textContent).toBe('Trusted Compute servers');
+    expect(section()!.textContent).toContain('Approve which Compute servers may receive Workflows credentials.');
+    expect(section()!.textContent).toContain('No trusted Compute servers approved yet.');
+    expect(section()!.textContent).not.toContain('Blocked Compute servers');
     expect(section()!.querySelector('[data-last-changed]')).toBeNull();
-    expect(control('Nexus server URL').getAttribute('placeholder')).toBe('https://nexus.example.com');
+    expect(control('Compute server URL').getAttribute('placeholder')).toBe('https://compute.example.com');
     expect(options('Purpose')).toEqual(['Workers', 'Jobs', 'Replays']);
     expect(options('Credential')).toEqual(['None', 'Worker key', 'Jobs key', 'Service token', 'Client certificate']);
     expect(isDisabled(button('Approve'))).toBe(true);
@@ -136,7 +136,7 @@ describe('Trusted Nexus servers', () => {
       ['https://b.example.com', 'Replays', 'Client certificate'],
       ['http://c.example.com:8080', 'Jobs', 'Service token'],
     ]);
-    expect(section()!.textContent).not.toContain('No trusted Nexus servers approved yet.');
+    expect(section()!.textContent).not.toContain('No trusted Compute servers approved yet.');
     expect(section()!.querySelector('[data-last-changed]')!.textContent).toBe(
       `Last changed ${formatDateTime('2026-01-05T10:00:00.000Z')} by kim`,
     );
@@ -150,7 +150,7 @@ describe('Trusted Nexus servers', () => {
       ],
     });
     const box = section()!.querySelector('[data-blocked]')!;
-    expect(box.querySelector('h3')!.textContent).toBe('Blocked Nexus servers');
+    expect(box.querySelector('h3')!.textContent).toBe('Blocked Compute servers');
     expect(Array.from(box.querySelectorAll('void-row')).map((r) => r.textContent)).toEqual([
       'https://a.example.com: Workers (missing: Worker key, Client certificate; 3 pinned)',
       'http://c.example.com:8080: Jobs (missing: None; 0 pinned)',
@@ -182,7 +182,7 @@ describe('Trusted Nexus servers', () => {
   it('tells those who may only read that they cannot change approvals', async () => {
     await open([A], (c) => (c.method === 'PATCH' ? problem(403, 'permission_denied') : undefined));
     await press(button('Revoke'));
-    expect(alert()).toBe('Only admins can change trusted Nexus servers.');
+    expect(alert()).toBe('Only admins can change trusted Compute servers.');
     expect(rows()).toHaveLength(1);
     expect(button('Try again')).toBeUndefined();
   });
@@ -211,7 +211,7 @@ describe('Trusted Nexus servers', () => {
     await press(button('Approve'));
     expect(alert()).toBe('Check the server URL, purpose, and credential and try again.');
     expect(button('Try again')).toBeUndefined();
-    input(control('Nexus server URL'), 'https://e.example.com');
+    input(control('Compute server URL'), 'https://e.example.com');
     expect(alert()).toBeUndefined();
   });
 
@@ -219,7 +219,7 @@ describe('Trusted Nexus servers', () => {
     let fail = true;
     const calls = await open([A], (c) => (fail && c.method === 'PATCH' ? failure : undefined));
     await press(button('Revoke'));
-    expect(alert()).toBe('Could not update trusted Nexus servers.');
+    expect(alert()).toBe('Could not update trusted Compute servers.');
     expect(rows()).toHaveLength(1);
     fail = false;
     await press(button('Try again'));

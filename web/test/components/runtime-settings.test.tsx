@@ -81,7 +81,7 @@ describe('Runtime settings', () => {
 
   it('shows the saved settings below the action badge, and who changed them', async () => {
     await open(undefined, { updated_at: '2026-12-30T10:00:00Z', updated_by: 'kaz' }, { auto_switch: 'AUTO_SWITCH_MODE_DRY_RUN', wake_controller: true });
-    expect(Array.from(el!.querySelectorAll('h2')).map((h) => h.textContent)).toEqual(['Action badge', 'Runtime settings', 'Worker defaults and Nexus connections']);
+    expect(Array.from(el!.querySelectorAll('h2')).map((h) => h.textContent)).toEqual(['Action badge', 'Runtime settings', 'Worker defaults and Compute connections']);
     expect(Array.from(select('auto_switch').options).map((o) => [o.value, o.textContent])).toEqual([['off', 'Off'], ['dry-run', 'Dry run'], ['on', 'On']]);
     expect(['auto_switch', 'wake_controller', 'advertise_notification_path'].map((k) => select(k).value)).toEqual(['dry-run', 'on', 'off']);
     expect(section()!.querySelector('[data-last-changed]')!.textContent).toMatch(/^Last changed .*2026.* by kaz$/);

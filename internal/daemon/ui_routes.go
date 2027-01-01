@@ -19,7 +19,7 @@ import (
 
 const (
 	uiName    = "flow"
-	uiLabel   = "Flow"
+	uiLabel   = "Workflows"
 	uiRoute   = "/flow"
 	uiDisplay = "nav"
 	// uiIcon is a symbolic key; a shell that doesn't know it shows its generic icon.

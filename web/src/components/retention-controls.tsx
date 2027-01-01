@@ -43,7 +43,7 @@ export function RetentionControls(props: Props) {
       </void-section-head>
       <void-banner color="info">
         <void-banner-description>
-          Flow permanently deletes audit events older than this limit (by default within the hour). Increasing the limit does not restore deleted events.
+          Workflows permanently deletes audit events older than this limit (by default within the hour). Increasing the limit does not restore deleted events.
         </void-banner-description>
       </void-banner>
       <void-field label="Audit retention">

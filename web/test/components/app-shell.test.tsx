@@ -170,7 +170,7 @@ describe('AppShell sidebar', () => {
     const el = mount('/flow');
     await tick();
     expect(el.querySelector('void-shell')!.getAttribute('nav')).toBe('side');
-    expect(el.querySelector('void-sidebar > void-brand')!.textContent!.trim()).toBe('Flow');
+    expect(el.querySelector('void-sidebar > void-brand')!.textContent!.trim()).toBe('Workflows');
     expect(el.querySelector('void-brand svg')!.getAttribute('aria-hidden')).toBe('true');
     expect(sections(el)).toEqual(ALL);
     const links = Array.from(el.querySelectorAll('void-nav-links > a'));

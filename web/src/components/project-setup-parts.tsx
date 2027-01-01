@@ -24,7 +24,7 @@ export function TokenField(props: { token: string; required?: boolean; onToken: 
         prop:value={props.token}
         ref={listen('void-input', (e: Event) => props.onToken(eventValue(e)))}
       />
-      <void-field-helper>Sent only to Combine. Never sent to Flow.</void-field-helper>
+      <void-field-helper>Sent only to Assets. Never sent to Workflows.</void-field-helper>
     </void-field>
   );
 }

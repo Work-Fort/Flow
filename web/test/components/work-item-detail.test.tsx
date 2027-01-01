@@ -485,6 +485,7 @@ describe('WorkItemDetail Combine links', () => {
     const seen: unknown[] = [];
     const h = (e: Event) => seen.push((e as CustomEvent).detail);
     window.addEventListener('workfort:open-route', h);
+    expect(button(el, '[data-combine-link="pull"]')!.textContent).toContain('Assets PR #');
     for (const kind of ['compare', 'pull', 'upstream_pull', 'commit']) click(button(el, `[data-combine-link="${kind}"]`));
     window.removeEventListener('workfort:open-route', h);
     expect(seen).toEqual([

@@ -56,6 +56,8 @@ export function createMediaController(order: () => readonly string[]): MediaCont
 }
 
 export const sourceColor = (source: string) => (source === 'nexus' ? 'info' : source === 'sharkfin' ? 'notice' : 'default');
+/** The display name of the app that an attachment came from. */
+const sourceLabel = (source: string) => (source === 'nexus' ? 'Compute' : source === 'sharkfin' ? 'Chat' : source);
 
 interface GalleryProps {
   itemId: string;
@@ -128,7 +130,7 @@ export function MediaGallery(props: GalleryProps) {
   const meta = (a: Attachment, size = true) => (
     <span data-void-type="caption">
       <void-badge size="sm" variant="outline" color={sourceColor(a.source)} data-source={a.source}>
-        {a.source}
+        {sourceLabel(a.source)}
       </void-badge>
       {size ? ` ${formatBytes(a.size_bytes)}` : ''}
     </span>

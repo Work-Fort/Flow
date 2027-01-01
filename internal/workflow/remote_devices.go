@@ -250,7 +250,7 @@ func (s *Service) recordRemoteDeviceRelease(ctx context.Context, inst *domain.Wo
 
 func (s *Service) remoteDeviceComment(ctx context.Context, itemID, body string) {
 	if _, _, err := s.CreateComment(ctx, CreateCommentRequest{
-		WorkItemID: itemID, AuthorPrincipal: remoteDeviceActor, AuthorDisplayName: "Flow",
+		WorkItemID: itemID, AuthorPrincipal: remoteDeviceActor, AuthorDisplayName: "Workflows",
 		Body: body, Kind: domain.CommentKindSystem,
 	}); err != nil && !errors.Is(err, domain.ErrNotFound) {
 		log.Warn("remote device timeline entry not recorded", "work_item", itemID, "err", err)

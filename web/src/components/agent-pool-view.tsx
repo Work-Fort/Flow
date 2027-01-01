@@ -75,7 +75,7 @@ export function AgentPoolView() {
           fallback={
             <void-empty bordered size="sm">
               <h3>No agents found</h3>
-              <p>Try adjusting the filters or check Hive pool status.</p>
+              <p>Try adjusting the filters or check Teams pool status.</p>
             </void-empty>
           }
         >
