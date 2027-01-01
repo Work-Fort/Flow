@@ -1798,6 +1798,9 @@ Without options the card has a single Approve option and a free-text answer
 that rejects, the text becoming the comment. A new card supersedes the item's
 open cards at that step.
 
+The answer mentions whoever posted the card. `reply_to` (`--reply-to`, repeatable, at most 10) names other handles
+instead. If the poster has no chat handle, as for a `gate_card` rule action, the answer mentions the instance's Lead.
+
 A card shows up to 10 attachments, those of its options included, from:
 
 - `attachment_ids` (`--attachment`): Sharkfin attachments that the caller may read

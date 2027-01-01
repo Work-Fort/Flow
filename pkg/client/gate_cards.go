@@ -45,6 +45,9 @@ type GateCardInput struct {
 	AllowOther  *bool            `json:"allow_other,omitempty"`
 	OtherAction string           `json:"other_action,omitempty"`
 	For         []string         `json:"for,omitempty"`
+	// ReplyTo are the chat handles that the answers mention; by default the
+	// caller.
+	ReplyTo []string `json:"reply_to,omitempty"`
 	// AttachmentIDs are Sharkfin attachments. The first video among them and
 	// ItemAttachmentIDs plays inside the card.
 	AttachmentIDs []string `json:"attachment_ids,omitempty"`

@@ -9,11 +9,13 @@ import (
 	"mime"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/log"
+	"github.com/google/uuid"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/media"
@@ -27,6 +29,8 @@ const (
 	maxGateCardAttachments = 10
 	// gateCardAttachmentTimeout bounds copying one attachment.
 	gateCardAttachmentTimeout = 2 * time.Minute
+	// maxGateCardReplyTo is the chat service's limit.
+	maxGateCardReplyTo = 10
 )
 
 // GateCardBudget bounds posting one gate card, copying its attachments
@@ -56,6 +60,9 @@ type CreateGateCardRequest struct {
 	OtherAction string
 	// For, when not empty, are the only handles whose answers count.
 	For []string
+	// ReplyTo are the handles the answers mention. Defaults to who asked, or
+	// the instance's Lead when they have no handle.
+	ReplyTo []string
 	// AttachmentIDs are chat attachments to show with the question. Flow
 	// downloads and uploads them again (also the options' ones), so it
 	// owns what it posts. The first video among AttachmentIDs and
@@ -151,6 +158,11 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 		}
 	}
 
+	replyTo, err := s.gateCardReplyTo(ctx, inst, req)
+	if err != nil {
+		return nil, err
+	}
+
 	card.Channel = strings.TrimPrefix(strings.TrimSpace(req.Channel), "#")
 	if card.Channel == "" {
 		cfg, _ := runtimeConfig(inst)
@@ -232,7 +244,7 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	}
 	q := domain.ChatQuestion{
 		Channel: card.Channel, Question: question, AllowOther: card.AllowOther,
-		For: card.AllowedResponders,
+		For: card.AllowedResponders, ReplyTo: replyTo,
 	}
 	for _, a := range attachments {
 		q.AttachmentIDs = append(q.AttachmentIDs, a.id)
@@ -270,6 +282,57 @@ func (s *Service) gateCardTags(ctx context.Context, w *domain.WorkItem, card *do
 	return mentionPrefix(slices.DeleteFunc(s.noticeTags(ctx, domain.NoticeGateCards, w, nil), func(h string) bool {
 		return slices.Contains(card.AllowedResponders, normalizeHandle(h))
 	}))
+}
+
+// chatHandlePattern is what the chat service accepts as a name to mention.
+var chatHandlePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// gateCardReplyTo returns the handles that the answers to a card mention:
+// req.ReplyTo, else who asked, else the instance's Lead. Nobody means that they
+// mention Flow itself, which posts the card.
+func (s *Service) gateCardReplyTo(ctx context.Context, inst *domain.WorkflowInstance, req CreateGateCardRequest) ([]string, error) {
+	var out []string
+	for _, raw := range req.ReplyTo {
+		h := normalizeHandle(raw)
+		if h == "" || slices.Contains(out, h) {
+			continue
+		}
+		if !chatHandlePattern.MatchString(h) {
+			return nil, fmt.Errorf("%w: reply_to: %q is not a chat handle", domain.ErrValidation, raw)
+		}
+		out = append(out, h)
+	}
+	if len(out) > maxGateCardReplyTo {
+		return nil, fmt.Errorf("%w: reply_to takes at most %d handles", domain.ErrValidation, maxGateCardReplyTo)
+	}
+	if len(out) > 0 {
+		return out, nil
+	}
+	dir := s.listPrincipals(ctx)
+	if h := firstNonEmpty(chatHandle(dir, req.Actor), chatHandle(dir, inst.Lead)); h != "" {
+		return []string{h}, nil
+	}
+	return nil, nil
+}
+
+// chatHandle returns the chat handle of who, a username or the ID of a
+// principal, or "" when they have none: Flow itself, a rule, or an ID that the
+// directory doesn't know.
+func chatHandle(dir []domain.Principal, who string) string {
+	h := normalizeHandle(who)
+	if i := slices.IndexFunc(dir, func(p domain.Principal) bool { return p.Principal == strings.TrimSpace(who) }); i >= 0 {
+		h = normalizeHandle(dir[i].Username)
+	}
+	if h == autoStartActor || h == "anonymous" || !chatHandlePattern.MatchString(h) || opaqueID(h) {
+		return ""
+	}
+	return h
+}
+
+// opaqueID reports whether v looks like an ID rather than a name: a UUID, a
+// number or a Hive agent ID.
+func opaqueID(v string) bool {
+	return uuid.Validate(v) == nil || strings.Trim(v, "0123456789") == "" || strings.HasPrefix(v, "agt_")
 }
 
 func cmpOr(vals ...string) string { return firstNonEmpty(vals...) }

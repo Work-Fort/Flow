@@ -621,3 +621,69 @@ func TestValidateRules_GateCard(t *testing.T) {
 		t.Errorf("default card: %v", err)
 	}
 }
+
+func TestGateCardReplyTo(t *testing.T) {
+	const leadSub = "6f1c0f0e-3f5e-4b56-9c1f-0d9d3a1f7b11"
+	dir := staticPrincipals{
+		{Kind: "agent", Principal: "agt_designer", Username: "workfort-designer", Enabled: true},
+		{Kind: "agent", Principal: "agt_lead", Username: "show-lead", Enabled: true},
+		{Kind: "agent", Principal: "agt_nameless", Enabled: true},
+		{Kind: "user", Principal: leadSub, Username: "Kaz", Enabled: true},
+	}
+	for _, tc := range []struct {
+		name, actor, lead string
+		replyTo, want     []string
+		noDirectory       bool
+	}{
+		{name: "username", actor: "workfort-designer", lead: "agt_lead", want: []string{"workfort-designer"}},
+		{name: "username without a directory", actor: "workfort-designer", noDirectory: true, want: []string{"workfort-designer"}},
+		{name: "username the directory doesn't know", actor: "@New-Agent", lead: "agt_lead", want: []string{"new-agent"}},
+		{name: "agent ID", actor: "agt_designer", lead: "agt_lead", want: []string{"workfort-designer"}},
+		{name: "subject", actor: leadSub, lead: "agt_lead", want: []string{"kaz"}},
+		{name: "explicit", actor: "workfort-designer", replyTo: []string{" @Kaz ", "", "@", "kaz", "flow"}, want: []string{"kaz", "flow"}},
+		{name: "only empty names", actor: "workfort-designer", replyTo: []string{"", " @ "}, want: []string{"workfort-designer"}},
+		{name: "rule", actor: ruleActorPrefix + "show", lead: "agt_lead", want: []string{"show-lead"}},
+		{name: "Flow itself", actor: autoStartActor, lead: "show-lead", want: []string{"show-lead"}},
+		{name: "nobody", lead: "agt_lead", want: []string{"show-lead"}},
+		{name: "anonymous", actor: "anonymous"},
+		{name: "unknown UUID", actor: "0b9d4c1e-8a52-4a0e-8f0e-2f4f5f8f9a10", lead: "agt_lead", want: []string{"show-lead"}},
+		{name: "unknown number", actor: "348211509"},
+		{name: "agent without a username", actor: "agt_nameless", lead: "agt_gone"},
+		{name: "IDs without a directory", actor: leadSub, lead: "agt_lead", noDirectory: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newGateCardFixture(t)
+			if !tc.noDirectory {
+				f.svc.WithPrincipals(dir)
+			}
+			f.inst.Lead = tc.lead
+			if err := f.store.UpdateInstance(ctx, f.inst); err != nil {
+				t.Fatal(err)
+			}
+			w := f.item(t, "wi_1", "")
+			if _, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID, Actor: tc.actor, ReplyTo: tc.replyTo}); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.chat.questions[0].ReplyTo; !slices.Equal(got, tc.want) {
+				t.Fatalf("reply to %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// The chat service would refuse the card; Flow does before it copies files.
+	many := make([]string, maxGateCardReplyTo+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("user-%d", i)
+	}
+	for _, bad := range [][]string{{"not a handle"}, many} {
+		f := newGateCardFixture(t)
+		w := f.item(t, "wi_1", "")
+		_, err := f.svc.CreateGateCard(context.Background(), CreateGateCardRequest{
+			WorkItemID: w.ID, Actor: "show-lead", ReplyTo: bad, AttachmentIDs: []string{"att_1"}, Person: testPerson,
+		})
+		if !errors.Is(err, domain.ErrValidation) || len(f.chat.questions) != 0 || len(f.chat.uploads) != 0 {
+			t.Fatalf("reply to %q: err = %v, questions = %v, uploads = %v", bad, err, f.chat.questions, f.chat.uploads)
+		}
+	}
+}

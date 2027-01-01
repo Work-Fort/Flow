@@ -29,7 +29,7 @@ func TestAskQuestion(t *testing.T) {
 	defer srv.Close()
 	a := NewWithConfig(Config{BaseURL: srv.URL, APIKey: "sfk_x"})
 	id, seq, err := a.AskQuestion(context.Background(), domain.ChatQuestion{
-		Channel: "review", Question: "Ship?", AllowOther: true, For: []string{"kaz"},
+		Channel: "review", Question: "Ship?", AllowOther: true, For: []string{"kaz"}, ReplyTo: []string{"workfort-designer"},
 		Options:       []domain.ChatQuestionOption{{ID: "A", Label: "Approve", AttachmentID: "att_1"}, {ID: "B", Label: "Reject", AttachmentID: "att_3", Video: true}, {ID: "C", Label: "Later"}},
 		AttachmentIDs: []string{"att_2"},
 	})
@@ -37,7 +37,7 @@ func TestAskQuestion(t *testing.T) {
 		t.Fatalf("ask = %d, %d, %v", id, seq, err)
 	}
 	want := map[string]any{
-		"question": "Ship?", "other": true, "for": []any{"kaz"}, "attachment_ids": []any{"att_2", "att_1", "att_3"},
+		"question": "Ship?", "other": true, "for": []any{"kaz"}, "reply_to": []any{"workfort-designer"}, "attachment_ids": []any{"att_2", "att_1", "att_3"},
 		"options": []any{
 			map[string]any{"id": "A", "label": "Approve", "image": "att_1"},
 			map[string]any{"id": "B", "label": "Reject", "media": "att_3"},

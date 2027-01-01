@@ -53,7 +53,7 @@ flow items adopt-pr <instance-id> <pr-number>  # adopt an outside/Dependabot PR 
 flow approve <item-id> --comment "Verified tests"
 flow approve <item-id> --commit <full-sha>  # approve the new head of the open GitHub PR after pushes; the item keeps its step
 flow reject <item-id> --comment "Needs rebase"
-flow items gate-card <item-id> --for kaz --option approve:Publish --option reject:"Send back"  # ask a human on Sharkfin; the answer approves/rejects as them
+flow items gate-card <item-id> --for kaz --option approve:Publish --option reject:"Send back"  # ask a human on Sharkfin; the answer approves/rejects as them and mentions you (--reply-to <handle>: someone else)
 flow items gate-card <item-id> --item-attachment latest_video  # show the item's newest video inside the card; or an att_... of the item. --attachment takes Sharkfin attachments
 flow items gate-cards <item-id>        # the item's gate cards and who resolved them
 flow jobs run 'go vet ./...' 'go test ./...'  # workers only: run commands as one Nexus job on the pushed HEAD and wait; see flow-sdlc

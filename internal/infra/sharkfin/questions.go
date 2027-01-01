@@ -59,7 +59,7 @@ func (a *Adapter) AskQuestion(ctx context.Context, q domain.ChatQuestion) (int64
 func askRequest(q domain.ChatQuestion) (req *sharkfinv1.AskQuestionRequest, inCard bool) {
 	req = &sharkfinv1.AskQuestionRequest{
 		Question: validText(q.Question), Multi: q.Multi, Other: q.AllowOther, For: q.For,
-		AttachmentIds: slices.Clone(q.AttachmentIDs), Media: q.MediaID,
+		ReplyTo: slices.Clone(q.ReplyTo), AttachmentIds: slices.Clone(q.AttachmentIDs), Media: q.MediaID,
 	}
 	inCard = q.MediaID != ""
 	for _, o := range q.Options {

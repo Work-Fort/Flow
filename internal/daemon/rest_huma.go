@@ -1654,7 +1654,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		req := workflow.CreateGateCardRequest{
 			WorkItemID: input.ID, Channel: input.Body.Channel, Question: input.Body.Question,
-			AllowOther: input.Body.AllowOther, OtherAction: input.Body.OtherAction, For: input.Body.For,
+			AllowOther: input.Body.AllowOther, OtherAction: input.Body.OtherAction, For: input.Body.For, ReplyTo: input.Body.ReplyTo,
 			AttachmentIDs: input.Body.AttachmentIDs, ItemAttachmentIDs: input.Body.ItemAttachmentIDs,
 			Actor: resolveActorFromContext(ctx, ""), Person: tokenPerson(ctx),
 		}
