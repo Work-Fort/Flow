@@ -953,30 +953,8 @@ func TestRuntimeSettings_ContractModes(t *testing.T) {
 	}
 }
 
-// adminMayToo are the statuses of access cases that Proto v0.191.0 still lists with
-// the earlier rule, under which policy:operate and policy:super_admin did not
-// include the settings rights. Remove a case here once Proto's vectors say the same.
-var adminMayToo = map[string]int{
-	"policy_operate_get":       http.StatusOK,
-	"policy_operate_patch":     http.StatusOK,
-	"policy_super_admin_get":   http.StatusOK,
-	"policy_super_admin_patch": http.StatusOK,
-}
-
 func TestRuntimeSettings_ContractAccess(t *testing.T) {
-	vectors := loadSettingsVectors(t).Access
-	for id := range adminMayToo {
-		if !slices.ContainsFunc(vectors, func(a settingsAccess) bool { return a.ID == id }) {
-			t.Errorf("%s: Proto's vectors don't have this case any more: remove it from adminMayToo", id)
-		}
-	}
-	for _, a := range vectors {
-		if now, ok := adminMayToo[a.ID]; ok {
-			if now == a.Status {
-				t.Errorf("%s: Proto's vectors have the current rule: remove it from adminMayToo", a.ID)
-			}
-			a.Status = now
-		}
+	for _, a := range loadSettingsVectors(t).Access {
 		e := newSettingsEnv(t)
 		if err := e.start(nil); err != nil {
 			t.Fatal(err)

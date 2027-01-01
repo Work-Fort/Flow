@@ -4,3 +4,6 @@ minimumReleaseAgeExclude:
   - '@voidable/theme'
   - '@voidable/ui'
   - '@workfort/proto'
+# @module-federation/dts-plugin pins a ws with known vulnerabilities.
+overrides:
+  'ws@>=8.0.0 <8.23.4': ^8.23.4
