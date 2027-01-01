@@ -7,8 +7,12 @@ import (
 )
 
 // DefaultWorkerLease is how long the lease of a worker without a time limit
-// lasts.
+// lasts, and for how long the lease of a running worker is renewed.
 const DefaultWorkerLease = 24 * time.Hour
+
+// WorkerLeaseRenewBefore is the time left at which the lease of a running worker
+// is renewed.
+const WorkerLeaseRenewBefore = DefaultWorkerLease / 2
 
 // WorkerPlacement is where a launcher put a worker that it is about to start.
 // The fields are empty if the runtime has no such ID.
@@ -65,6 +69,10 @@ type WorkerLeaseStore interface {
 	GrantWorkerLease(ctx context.Context, l *WorkerLease) error
 	// EndWorkerLeases ends the open leases of a work item. The first end counts.
 	EndWorkerLeases(ctx context.Context, workItemID string, at time.Time) error
+	// RenewWorkerLease moves the end of the open lease of a work item to until if
+	// it is before renewBefore, and reports whether it did. A lease that was ended
+	// stays so.
+	RenewWorkerLease(ctx context.Context, workItemID string, renewBefore, until time.Time) (bool, error)
 	// GetWorkerLease returns ErrNotFound for an attempt that never had a lease.
 	GetWorkerLease(ctx context.Context, attemptID string) (*WorkerLease, error)
 }

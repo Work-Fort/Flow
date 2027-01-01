@@ -58,6 +58,23 @@ func RunWorkerLeases(t *testing.T, open func(t *testing.T) domain.Store) {
 	}
 	check("spa_other", true)
 
+	// A renewal moves the end of an open lease that is soon over, and nothing else.
+	renew := func(item string, want bool) {
+		t.Helper()
+		if done, err := s.RenewWorkerLease(ctx, item, now.Add(12*time.Hour), now.Add(24*time.Hour)); err != nil || done != want {
+			t.Errorf("renew %s = %v, %v; want %v", item, done, err, want)
+		}
+	}
+	renew("wi_2", true)
+	if l := check("spa_other", true); !l.ExpiresAt.Equal(now.Add(24*time.Hour)) || l.Generation != 1 || !l.GrantedAt.Equal(now) {
+		t.Errorf("renewed lease = %+v", l)
+	}
+	renew("wi_2", false) // not due
+	renew("wi_1", false) // ended
+	if l := check("spa_1", false); !l.ExpiresAt.Equal(now.Add(time.Hour)) {
+		t.Errorf("ended lease = %+v", l)
+	}
+
 	// The start moved to another node.
 	again := lease("spa_1", "wi_1")
 	again.NodeID, again.SecretsDriveID = "node-2", "drv_2"

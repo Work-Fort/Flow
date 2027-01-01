@@ -2676,6 +2676,7 @@ These settings change while Flow runs, without a restart. They are stored in the
 | `auto_switch` | `--auto-switch` (`FLOW_AUTO_SWITCH`, default `off`) | `off`, `dry-run` or `on`: move agents to a model account that has quota left. Needs `--allot-url` and `--hive-url`. |
 | `wake_controller` | `--wake-controller` (`FLOW_WAKE_CONTROLLER`, default `true`) | Start sleeping agents that have a wake waiting. Needs Hive or the local runtime. |
 | `advertise_notification_path` | `--advertise-notification-path` (`FLOW_ADVERTISE_NOTIFICATION_PATH`, default `false`) | Name the [notification stream](#notification-stream) in `/ui/health`. |
+| `worker_timeout_seconds` | `--nexus-vm-max-duration-sec` (`FLOW_NEXUS_VM_MAX_DURATION_SEC`, default `7200`) | How long a run of a worker may take; `0` is unlimited. See [below](#worker-run-limit). |
 | `nexus_vm_image`, `nexus_network`, `nexus_worker_shares` | The flags for the worker image, network and shares | Defaults of new workers on Nexus. |
 | `nexus_urls` | `--nexus-urls`, `--nexus-url`, else the servers in `--nexus-config-dir` | Nexus nodes for workers. |
 | `default_nexus_jobs_url`, `scoped_nexus_jobs_urls` | `--nexus-jobs-url` | Where Nexus jobs may go. |
@@ -2687,6 +2688,7 @@ them, even if every setting is off. A flag with a bad value stops that first sta
 ```sh
 flow settings runtime get
 flow settings runtime set --auto-switch=dry-run --wake-controller=false
+flow settings runtime set --worker-timeout=90m          # or 2h, or unlimited
 flow settings runtime set --nexus-urls=https://a.example:8377,https://b.example:8377
 flow settings runtime set --nexus-worker-shares=        # an empty value clears a Nexus setting
 flow settings nexus-origins get
@@ -2717,6 +2719,25 @@ old and new values.
   still queued, delivered to connected agents, acknowledged and expired. Switched on again, Flow starts each agent that
   still has a valid wake waiting, once. Mentions and posts in Sharkfin made while it was off are
   not replayed.
+
+#### Worker run limit
+
+A worker that reaches `worker_timeout_seconds` wraps up and is stopped. The default is 2 hours. There is no upper bound, and
+`0` means no limit. A change applies to workers that start after it. An instance can have its own limit, which wins over
+the setting, also when it is unlimited:
+
+```sh
+flow instances update <instance> --worker-timeout=unlimited   # or 4h, 90m
+flow instances update <instance> --worker-timeout=inherit     # back to the setting
+```
+
+This is `max_duration_sec` in the instance's `runtime` config: left out, the setting counts; `0` is unlimited. The rest of
+the config stays. An instance without a `runtime` config has no workers, so the flag is refused there.
+
+- Flow passes the limit to the worker as `ADJUTANT_WORKER_TIMEOUT` (`7200s`, or `0` for unlimited), unless the instance's
+  `runtime.env` sets that variable. The variable changes only what the worker does, not the limit of its VM.
+- The VM on Nexus lives 7 minutes longer, so that the worker can wrap up. Without a limit, the VM has none either.
+- The [tool VM](#tool-vms) gets the same limit as the worker's VM, unless `tool_vm.max_duration_sec` is set.
 
 **Rights.** Reading takes `settings:read`, changing takes `settings:read` and `settings:write`. Only a rule for all
 projects (`"project": "*"`, without `instances`) can give them, by name or with `*`. Bootstrap admins, services,
@@ -3000,7 +3021,8 @@ names. The answer is a `workfort.flow.v1.WorkerAttemptLease`:
 ```
 
 - Flow stores the lease right before it starts the worker's VM. It lasts as long as the worker may run
-  (`max_duration_sec`), or 24 hours if that has no limit. Flow doesn't extend it.
+  (the [worker run limit](#worker-run-limit)), or 24 hours if that has no limit. While the worker runs, Flow extends a lease
+  that ends within 12 hours by 24 hours.
 - `active` and `lease_expires_at` are left out once the lease is over: from the moment a stop, hand-in or restart is
   recorded, before anything is cleaned up, and once Flow learns that the worker died or failed to start.
 - An attempt has no lease, and gets 404, if Hive's directory doesn't list its agent as enabled, or if its runtime has no

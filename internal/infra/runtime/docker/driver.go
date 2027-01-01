@@ -291,8 +291,9 @@ func (d *Driver) spawn(ctx context.Context, spec domain.WorkerSpec, launch func(
 		return domain.WorkerHandle{}, ctx.Err()
 	}
 
-	if spec.RootSize != "" || spec.IdleTimeoutSec > 0 || spec.MaxDurationSec > 0 {
-		log.Warn("local worker runtime does not enforce root_size, idle_timeout_sec or max_duration_sec", "work_item", spec.WorkItemID)
+	// max_duration_sec is left to the worker's runner, which gets it in its env.
+	if spec.RootSize != "" || spec.IdleTimeoutSec > 0 {
+		log.Warn("local worker runtime does not enforce root_size or idle_timeout_sec", "work_item", spec.WorkItemID)
 	}
 
 	container, workspace := resourceNames(spec.WorkItemID)

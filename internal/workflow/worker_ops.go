@@ -913,7 +913,7 @@ func (s *Service) HandleWorkerEvent(ctx context.Context, ev domain.WorkerEvent) 
 // window, unless the runtime reported an event or sparedByGrace says otherwise.
 // An event is remembered for the worker generation it is about, so it counts
 // whether it arrives before or after Flow notices the death by itself. A
-// worker found running gets a heartbeat when one is due.
+// worker found running gets a heartbeat and a longer lease when they are due.
 func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, item *domain.WorkItem, h *workerHistory, ev *domain.WorkerEvent) {
 	w := s.workers
 	if !h.awaitingLiveness() {
@@ -942,6 +942,9 @@ func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.Workflow
 		log.Debug("worker liveness: inspect failed; will retry", "work_item", item.ID, "err", err)
 		return
 	case !domain.WorkerStateDead(st.State):
+		if st.State == domain.WorkerStateRunning {
+			s.renewLease(ctx, item.ID)
+		}
 		s.heartbeatWorker(ctx, st, item.ID, spawnID)
 		s.sweepHeldToolVM(ctx, cfg, item)
 		return

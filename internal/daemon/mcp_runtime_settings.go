@@ -46,6 +46,7 @@ func registerRuntimeSettingsTools(s *server.MCPServer, deps MCPDeps) {
 				mcp.Description("Switching agents between model accounts. DRY_RUN only reports the switches, but pool_reset rules still fire")),
 			mcp.WithBoolean("wake_controller", mcp.Description("Start sleeping agents that have a wake waiting")),
 			mcp.WithBoolean("advertise_notification_path", mcp.Description("Name the notification stream in the service manifest, so that clients subscribe to it")),
+			mcp.WithNumber("worker_timeout_seconds", mcp.Min(0), mcp.Description("How long a run of a new worker may take, in whole seconds; 0 is unlimited. An instance's runtime max_duration_sec wins. Running workers keep theirs")),
 			mcp.WithString("nexus_vm_image", mcp.Description("Image of new Nexus workers; \"\" clears it, and then none start without an image of their instance")),
 			mcp.WithString("nexus_network", mcp.Description("Network (ID or name) of new Nexus workers; \"\" is the default one")),
 			mcp.WithObject("nexus_worker_shares", mcp.Description(`Shares of workers whose instance lists none, instead of all current ones: {"shares": ["name"]}; {} clears them`)),

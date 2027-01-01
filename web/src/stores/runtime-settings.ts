@@ -42,7 +42,12 @@ export interface NexusValues {
   nexus_webhook_subscriptions: string[];
 }
 
-export type SettingValues = ToggleValues & NexusValues;
+/** How long a run of a worker may take, in seconds; 0 is unlimited. */
+export interface LimitValues {
+  worker_timeout_seconds: number;
+}
+
+export type SettingValues = ToggleValues & LimitValues & NexusValues;
 export type ToggleSetting = keyof ToggleValues;
 export type NexusSetting = keyof NexusValues;
 /** The settings by their wire names, which `apply_error` uses too. */
@@ -59,6 +64,7 @@ const TO_WIRE: { [K in RuntimeSetting]: (value: SettingValues[K]) => JsonValue }
   auto_switch: (v) => MODES[v],
   wake_controller: (v) => v === 'on',
   advertise_notification_path: (v) => v === 'on',
+  worker_timeout_seconds: (v) => v,
   nexus_vm_image: (v) => v,
   nexus_network: (v) => v,
   nexus_worker_shares: (shares) => ({ shares }),
@@ -103,6 +109,9 @@ export function savedValue(res: GetRuntimeSettingsResponse, setting: ToggleSetti
       return s.advertiseNotificationPath ? 'on' : 'off';
   }
 }
+
+/** The saved worker timeout in seconds, 0 for unlimited; undefined if Flow is older than the setting. */
+export const savedWorkerTimeout = (res: GetRuntimeSettingsResponse): number | undefined => res.settings!.workerTimeoutSeconds;
 
 /** The saved worker defaults and Nexus connections. */
 export function savedNexusValues(res: GetRuntimeSettingsResponse): NexusValues {
@@ -262,10 +271,18 @@ export function createRuntimeSettingsStore() {
     return res && savedValue(res, setting);
   };
 
+  /** The worker timeout on screen, like `shown`. */
+  const shownWorkerTimeout = (): number | undefined => {
+    const s = saveState('worker_timeout_seconds');
+    if (s.kind === 'saving') return s.value;
+    const res = stored();
+    return res && savedWorkerTimeout(res);
+  };
+
   /** The caller may not see the settings. */
   const forbidden = () => hasStatus(stored.error, 403);
 
-  return { stored, forbidden, shown, saveState, save, clearResult, reload: refetch };
+  return { stored, forbidden, shown, shownWorkerTimeout, saveState, save, clearResult, reload: refetch };
 }
 
 export type RuntimeSettingsStore = ReturnType<typeof createRuntimeSettingsStore>;

@@ -86,8 +86,12 @@ func printRuntimeSettings(w io.Writer, s *flowv1.GetRuntimeSettingsResponse) err
 		effect = "no: " + cmp.Or(s.GetApplyError(), "not applied yet")
 	}
 	tw := newTabWriter(w)
-	_, _ = fmt.Fprintf(tw, "Auto switch\t%s\nWake controller\t%s\nAdvertise notification path\t%s\n",
-		mode, onOff(s.GetSettings().GetWakeController()), onOff(s.GetSettings().GetAdvertiseNotificationPath()))
+	timeout := "not available" // in an older Flow
+	if v := s.GetSettings().WorkerTimeoutSeconds; v != nil {
+		timeout = formatWorkerTimeout(*v)
+	}
+	_, _ = fmt.Fprintf(tw, "Worker timeout\t%s\nAuto switch\t%s\nWake controller\t%s\nAdvertise notification path\t%s\n",
+		timeout, mode, onOff(s.GetSettings().GetWakeController()), onOff(s.GetSettings().GetAdvertiseNotificationPath()))
 	n := s.GetSettings()
 	var scoped, subs []string
 	for _, d := range n.GetScopedNexusJobsUrls() {
@@ -134,7 +138,7 @@ func newSettingsRuntimeGetCmd(opts *cliOptions) *cobra.Command {
 }
 
 func newSettingsRuntimeSetCmd(opts *cliOptions) *cobra.Command {
-	var mode string
+	var mode, timeout string
 	var wake, advertise bool
 	var expected uint64
 	var nexus nexusFlags
@@ -159,6 +163,13 @@ func newSettingsRuntimeSetCmd(opts *cliOptions) *cobra.Command {
 			}
 			if f.Changed("wake-controller") {
 				req.WakeController = proto.Bool(wake)
+			}
+			if f.Changed("worker-timeout") {
+				seconds, err := parseWorkerTimeout(timeout)
+				if err != nil {
+					return fmt.Errorf("--worker-timeout: %w", err)
+				}
+				req.WorkerTimeoutSeconds = proto.Uint32(seconds)
 			}
 			if f.Changed("advertise-notification-path") {
 				req.AdvertiseNotificationPath = proto.Bool(advertise)
@@ -198,6 +209,7 @@ func newSettingsRuntimeSetCmd(opts *cliOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&mode, "auto-switch", "", "Switch agents between model accounts: off, dry-run (pool_reset rules still fire) or on")
+	cmd.Flags().StringVar(&timeout, "worker-timeout", "", "How long a run of a new worker may take, unless its instance says otherwise: a duration such as 2h or 90m, or unlimited (also 0)")
 	cmd.Flags().BoolVar(&wake, "wake-controller", false, "Start sleeping agents that have a wake waiting")
 	cmd.Flags().BoolVar(&advertise, "advertise-notification-path", false, "Name the notification stream in /ui/health, so that Scope subscribes to it")
 	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "Fail unless this is the saved revision (default: the one read just before)")

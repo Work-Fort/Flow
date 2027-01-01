@@ -447,7 +447,13 @@ func (*minimalFakeStore) AddWorkerRun(context.Context, *domain.WorkerRun) error 
 func (*minimalFakeStore) SetWorkerRunNode(context.Context, string, string) error          { return nil }
 func (*minimalFakeStore) EndWorkerRun(context.Context, string, domain.WorkerRunEnd) error { return nil }
 func (*minimalFakeStore) GrantWorkerLease(context.Context, *domain.WorkerLease) error     { return nil }
-func (*minimalFakeStore) EndWorkerLeases(context.Context, string, time.Time) error        { return nil }
+func (*minimalFakeStore) RenewWorkerLease(context.Context, string, time.Time, time.Time) (bool, error) {
+	return false, nil
+}
+func (*minimalFakeStore) ImportWorkerTimeout(context.Context, uint32, time.Time) (bool, error) {
+	return false, nil
+}
+func (*minimalFakeStore) EndWorkerLeases(context.Context, string, time.Time) error { return nil }
 func (*minimalFakeStore) GetWorkerLease(context.Context, string) (*domain.WorkerLease, error) {
 	return nil, domain.ErrNotFound
 }

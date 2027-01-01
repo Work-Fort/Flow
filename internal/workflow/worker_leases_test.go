@@ -70,8 +70,43 @@ func TestWorkerLease_OfAStart(t *testing.T) {
 		if !l.ActiveAt(time.Now()) || l.AgentID != "ag-dev" || l.NodeID != "node-1" || l.SecretsDriveID != "drv-1" || l.WorkItemID != "wi_wk" || l.Generation != 1 {
 			t.Fatalf("lease = %+v", l)
 		}
-		if d := l.ExpiresAt.Sub(before); d < 59*time.Minute || d > 61*time.Minute {
-			t.Errorf("the lease lasts %s, want the worker's hour", d)
+		if d := l.ExpiresAt.Sub(before); d < 66*time.Minute || d > 68*time.Minute {
+			t.Errorf("the lease lasts %s, want the worker's hour and its time to wrap up", d)
+		}
+	})
+}
+
+// The lease of a worker without a limit goes on while the worker runs, and no longer.
+func TestWorkerLease_RenewedWhileRunning(t *testing.T) {
+	onBothStores(t, func(t *testing.T, store domain.Store) {
+		f := leaseFixture(t, store)
+		now := time.Now()
+		f.svc.workers.now = func() time.Time { return now }
+		ctx := context.Background()
+		f.transition(t, "trn_df_start")
+		start := now
+		first := f.lease(t)
+		if d := first.ExpiresAt.Sub(start).Round(time.Second); d != 24*time.Hour {
+			t.Fatalf("the lease lasts %s, want 24h", d)
+		}
+		now = start.Add(11 * time.Hour)
+		f.svc.SweepWorkerLiveness(ctx)
+		if l := f.lease(t); !l.ExpiresAt.Equal(first.ExpiresAt) {
+			t.Errorf("renewed with 13h left: %+v", l)
+		}
+		for now.Before(start.Add(72 * time.Hour)) {
+			now = now.Add(2 * time.Hour)
+			f.svc.SweepWorkerLiveness(ctx)
+			if l := f.lease(t); !l.ActiveAt(now) || !l.ActiveAt(now.Add(11*time.Hour)) || l.AttemptID != first.AttemptID || l.Generation != first.Generation {
+				t.Fatalf("lease %s after the start = %+v", now.Sub(start), l)
+			}
+		}
+		f.l.kill("wi_wk", 1, "oom")
+		f.svc.SweepWorkerLiveness(ctx)
+		now = now.Add(time.Hour)
+		f.svc.SweepWorkerLiveness(ctx)
+		if l := f.lease(t); l.EndedAt == nil || l.ActiveAt(now) {
+			t.Errorf("lease of the dead worker = %+v", l)
 		}
 	})
 }

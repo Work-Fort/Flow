@@ -48,6 +48,7 @@ func RuntimeSettingsToProto(st *domain.RuntimeSettingsState) *flowv1.GetRuntimeS
 	set.AutoSwitch = AutoSwitchModeToProto(st.Settings.AutoSwitch)
 	set.WakeController = st.Settings.WakeController
 	set.AdvertiseNotificationPath = st.Settings.AdvertiseNotificationPath
+	set.WorkerTimeoutSeconds = &st.Settings.WorkerTimeoutSeconds // always there, also 0
 	return &flowv1.GetRuntimeSettingsResponse{
 		Settings:      set,
 		SavedRevision: st.Revision, Initialized: true, UpdatedAt: timestamppb.New(st.UpdatedAt), UpdatedBy: st.UpdatedBy,
@@ -155,6 +156,7 @@ func NexusOriginsPatchFromProto(req *flowv1.PatchTrustedNexusOriginsRequest) dom
 func RuntimeSettingsPatchFromProto(req *flowv1.PatchRuntimeSettingsRequest) domain.RuntimeSettingsPatch {
 	p := domain.RuntimeSettingsPatch{
 		ExpectedRevision: req.GetExpectedRevision(), WakeController: req.WakeController, AdvertiseNotificationPath: req.AdvertiseNotificationPath,
+		WorkerTimeoutSeconds: req.WorkerTimeoutSeconds,
 	}
 	if req.AutoSwitch != nil {
 		m := autoSwitchModeFromProto(req.GetAutoSwitch())

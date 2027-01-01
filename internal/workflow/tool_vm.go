@@ -3,7 +3,6 @@ package workflow
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,9 +40,10 @@ type toolVMConfig struct {
 	MemoryMiB       int    `json:"memory_mib"`
 	RootSize        string `json:"root_size"`
 	NetworkID       string `json:"network_id"`
-	MaxDurationSec  int    `json:"max_duration_sec"`
-	StoppedTTLSec   int    `json:"stopped_ttl_sec"`
-	User            string `json:"user"`
+	// MaxDurationSec is unlimited if 0, and that of the worker's VM if left out.
+	MaxDurationSec *int   `json:"max_duration_sec"`
+	StoppedTTLSec  int    `json:"stopped_ttl_sec"`
+	User           string `json:"user"`
 }
 
 // parseToolVM reads tool_vm, which is nil if the instance has none.
@@ -76,10 +76,14 @@ func parseToolVM(raw json.RawMessage) (*toolVMConfig, error) {
 	if c.Image == "" {
 		return nil, invalid("image is required")
 	}
+	maxDuration := 0
+	if c.MaxDurationSec != nil {
+		maxDuration = *c.MaxDurationSec
+	}
 	for _, f := range []struct {
 		name  string
 		value int
-	}{{"cores", c.Cores}, {"memory_mib", c.MemoryMiB}, {"max_duration_sec", c.MaxDurationSec}, {"stopped_ttl_sec", c.StoppedTTLSec}} {
+	}{{"cores", c.Cores}, {"memory_mib", c.MemoryMiB}, {"max_duration_sec", maxDuration}, {"stopped_ttl_sec", c.StoppedTTLSec}} {
 		if f.value < 0 || f.value > math.MaxInt32 {
 			return nil, invalid("%s is out of range (got %d)", f.name, f.value)
 		}
@@ -238,13 +242,15 @@ func (s *Service) ensureToolVM(ctx context.Context, req WorkerToolVMRequest) (*d
 	if err != nil {
 		return nil, err
 	}
+	maxDuration := vmMaxDuration(s.workerTimeout(cfg)) // it may run as long as the worker
+	if c.MaxDurationSec != nil {
+		maxDuration = *c.MaxDurationSec
+	}
 	grant, err := s.workers.toolVMs.EnsureToolVM(ctx, domain.ToolVMSpec{
 		WorkItemID: req.WorkItemID, InstanceID: inst.ID, AttemptID: req.SpawnAttemptID, NodeURL: run.NodeURL,
 		Image: c.Image, DependencyDrive: c.DependencyDrive, Resources: resources,
 		Cores: c.Cores, MemoryMiB: c.MemoryMiB, RootSize: c.RootSize, NetworkID: c.NetworkID,
-		// Without a limit of its own, it may run as long as the worker.
-		MaxDurationSec: cmp.Or(c.MaxDurationSec, s.workerDefaults().WorkerSizing.Override(cfg.WorkerSizing).MaxDurationSec),
-		StoppedTTLSec:  c.StoppedTTLSec, User: c.User,
+		MaxDurationSec: maxDuration, StoppedTTLSec: c.StoppedTTLSec, User: c.User,
 		Recorded: recorded,
 		Made: func(vm domain.ToolVM) error {
 			if recorded.VMID == vm.VMID {

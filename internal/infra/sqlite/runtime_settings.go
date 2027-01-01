@@ -12,7 +12,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-const runtimeSettingsColumns = `auto_switch, wake_controller, advertise_notification_path, nexus_vm_image, nexus_network,
+const runtimeSettingsColumns = `auto_switch, wake_controller, advertise_notification_path, worker_timeout_seconds, nexus_vm_image, nexus_network,
 	nexus_worker_shares, nexus_urls, default_nexus_jobs_url, scoped_nexus_jobs_urls, nexus_webhook_subscriptions`
 
 func jsonList[T any](list []T) string {
@@ -28,7 +28,7 @@ func nexusSettingsArgs(n domain.NexusSettings) []any {
 }
 
 func runtimeSettingsArgs(s domain.RuntimeSettings) []any {
-	return append([]any{string(s.AutoSwitch), s.WakeController, s.AdvertiseNotificationPath}, nexusSettingsArgs(s.Nexus)...)
+	return append([]any{string(s.AutoSwitch), s.WakeController, s.AdvertiseNotificationPath, int64(s.WorkerTimeoutSeconds)}, nexusSettingsArgs(s.Nexus)...)
 }
 
 // settingsQuerier is a database or a transaction.
@@ -43,10 +43,10 @@ func getRuntimeSettings(ctx context.Context, q settingsQuerier, lock string) (*d
 	var revision int64
 	var shares, urls, scoped, subscriptions string
 	n := &st.Settings.Nexus
-	err := q.QueryRowContext(ctx, `SELECT saved_revision, updated_at, updated_by, nexus_initialized, `+runtimeSettingsColumns+`
+	err := q.QueryRowContext(ctx, `SELECT saved_revision, updated_at, updated_by, nexus_initialized, worker_timeout_seeded, `+runtimeSettingsColumns+`
 		FROM runtime_settings WHERE id = 1 AND initialized`+lock).
-		Scan(&revision, &st.UpdatedAt, &st.UpdatedBy, &st.NexusSeeded,
-			&st.Settings.AutoSwitch, &st.Settings.WakeController, &st.Settings.AdvertiseNotificationPath,
+		Scan(&revision, &st.UpdatedAt, &st.UpdatedBy, &st.NexusSeeded, &st.WorkerTimeoutSeeded,
+			&st.Settings.AutoSwitch, &st.Settings.WakeController, &st.Settings.AdvertiseNotificationPath, &st.Settings.WorkerTimeoutSeconds,
 			&n.VMImage, &n.Network, &shares, &urls, &n.DefaultJobsURL, &scoped, &subscriptions)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: runtime settings", domain.ErrNotFound)
@@ -107,8 +107,8 @@ func (s *Store) SeedRuntimeSettings(ctx context.Context, set domain.RuntimeSetti
 	at = domain.NormalizeTimestamp(at)
 	return s.settingsSeed(ctx, func(tx *sql.Tx) (sql.Result, error) {
 		return tx.ExecContext(ctx, `INSERT INTO runtime_settings
-				(id, initialized, nexus_initialized, saved_revision, updated_at, updated_by, `+runtimeSettingsColumns+`)
-			VALUES (1, TRUE, TRUE, 1, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				(id, initialized, nexus_initialized, worker_timeout_seeded, saved_revision, updated_at, updated_by, `+runtimeSettingsColumns+`)
+			VALUES (1, TRUE, TRUE, TRUE, 1, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO NOTHING`, append([]any{at}, runtimeSettingsArgs(set)...)...)
 	}, set.Nexus, origins, at)
 }
@@ -126,6 +126,18 @@ func (s *Store) ImportNexusSettings(ctx context.Context, seed domain.NexusSeed, 
 				scoped_nexus_jobs_urls = ?, nexus_webhook_subscriptions = ?
 			WHERE id = 1 AND initialized AND NOT nexus_initialized`, append([]any{at}, nexusSettingsArgs(n)...)...)
 	}, n, seed.Origins, at)
+}
+
+// ImportWorkerTimeout implements domain.RuntimeSettingsStore.
+func (s *Store) ImportWorkerTimeout(ctx context.Context, seconds uint32, at time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE runtime_settings SET worker_timeout_seeded = TRUE, worker_timeout_seconds = ?,
+			saved_revision = saved_revision + 1, updated_at = ?, updated_by = ''
+		WHERE id = 1 AND initialized AND NOT worker_timeout_seeded`, int64(seconds), domain.NormalizeTimestamp(at))
+	if err != nil {
+		return false, fmt.Errorf("import worker timeout: %w", err)
+	}
+	rows, err := res.RowsAffected()
+	return rows > 0, err
 }
 
 // settingsSeed runs store, and if that changed the row, the rest of a seed, in one
@@ -168,9 +180,9 @@ func (s *Store) ChangeRuntimeSettings(ctx context.Context, decide func(domain.Ru
 	if err != nil || up == nil {
 		return cur, nil, err
 	}
-	next := &domain.RuntimeSettingsState{Settings: up.Settings, Revision: cur.Revision + 1, UpdatedAt: domain.NormalizeTimestamp(up.UpdatedAt), UpdatedBy: up.UpdatedBy, NexusSeeded: cur.NexusSeeded}
+	next := &domain.RuntimeSettingsState{Settings: up.Settings, Revision: cur.Revision + 1, UpdatedAt: domain.NormalizeTimestamp(up.UpdatedAt), UpdatedBy: up.UpdatedBy, NexusSeeded: cur.NexusSeeded, WorkerTimeoutSeeded: cur.WorkerTimeoutSeeded}
 	if _, err := tx.ExecContext(ctx, `UPDATE runtime_settings SET saved_revision = ?, updated_at = ?, updated_by = ?,
-			auto_switch = ?, wake_controller = ?, advertise_notification_path = ?,
+			auto_switch = ?, wake_controller = ?, advertise_notification_path = ?, worker_timeout_seconds = ?,
 			nexus_vm_image = ?, nexus_network = ?, nexus_worker_shares = ?, nexus_urls = ?, default_nexus_jobs_url = ?,
 			scoped_nexus_jobs_urls = ?, nexus_webhook_subscriptions = ? WHERE id = 1`,
 		append([]any{int64(next.Revision), next.UpdatedAt, next.UpdatedBy}, runtimeSettingsArgs(up.Settings)...)...); err != nil {
