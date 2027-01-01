@@ -37,7 +37,7 @@ export function unmount(el: HTMLElement) {
 
 export const manifest = {
   name: 'flow' as const,
-  label: 'Flow' as const,
+  label: 'Workflows' as const,
   route: '/flow' as const,
   display: 'nav' as const,
 };

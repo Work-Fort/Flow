@@ -3,6 +3,7 @@ package policy
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -192,5 +193,24 @@ func TestPolicySourceParses(t *testing.T) {
 	}
 	if _, err := Parse([]byte(source)); err != nil {
 		t.Errorf("source without a policy: %v", err)
+	}
+}
+
+// The Access editor shows these texts to people, who know the apps by their
+// display names and not by their codenames.
+func TestSharedCapabilities_NoCodenames(t *testing.T) {
+	codename := regexp.MustCompile(`\b(Flow|Sharkfin|Hive|Combine|Nexus|Scope|Pylon|Adjutant|Anvil|PushRelay|Voidable|Proto)\b|—`)
+	resp := SharedCapabilities()
+	var texts []string
+	for _, c := range resp.GetCapabilities() {
+		texts = append(texts, c.GetCategory(), c.GetLabel(), c.GetDescription())
+	}
+	for _, k := range resp.GetScopeKeys() {
+		texts = append(texts, k.GetLabel(), k.GetDescription())
+	}
+	for _, text := range texts {
+		if m := codename.FindString(text); m != "" {
+			t.Errorf("%q contains %q", text, m)
+		}
 	}
 }

@@ -355,10 +355,10 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
 
   return (
     <void-shell nav="side">
-      <void-sidebar aria-label="Flow navigation">
+      <void-sidebar aria-label="Workflows navigation">
         <void-brand>
           <Icon path={FLOW_ICON} />
-          Flow
+          Workflows
         </void-brand>
         <void-nav-links>
           <For each={sections()}>{navLink}</For>
@@ -370,7 +370,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
         <void-page width="full">
           <Show when={!props.connected}>
             <void-banner color="warning">
-              <void-banner-description>Flow service unreachable</void-banner-description>
+              <void-banner-description>Workflows service unreachable</void-banner-description>
             </void-banner>
           </Show>
 

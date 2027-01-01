@@ -63,7 +63,7 @@ func TestHealth_UIHealthReturnsManifest(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&manifest); err != nil {
 		t.Fatalf("decode /ui/health: %v", err)
 	}
-	if manifest.Name != "flow" || manifest.Display != "nav" || manifest.Version == "" {
+	if manifest.Name != "flow" || manifest.Label != "Workflows" || manifest.Display != "nav" || manifest.Version == "" {
 		t.Errorf("unexpected /ui/health manifest: %+v", manifest)
 	}
 	if resp.StatusCode == http.StatusOK && len(manifest.UIHash) != 16 {

@@ -22,7 +22,7 @@ export function GateSubject(props: { state: GateSubjectState }) {
         <void-banner color="warning" data-testid="gate-subject-missing">
           <void-banner-title>Nothing to approve</void-banner-title>
           <void-banner-description>
-            Flow has no valid record of what this gate approves for this item. Reject it and bring it to the gate again.
+            Workflows has no valid record of what this gate approves for this item. Reject it and bring it to the gate again.
           </void-banner-description>
         </void-banner>
       </Show>

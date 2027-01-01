@@ -123,7 +123,7 @@ export function buildCombineLinks(
   }
 
   const pr = positiveInt(fields.combine_pr_number);
-  if (pr) routes.push({ kind: 'pull', label: `Combine PR #${pr}`, route: `${base}/pulls/${pr}` });
+  if (pr) routes.push({ kind: 'pull', label: `Assets PR #${pr}`, route: `${base}/pulls/${pr}` });
 
   const ghPr = positiveInt(fields.github_pr_number);
   if (ghPr) routes.push({ kind: 'upstream_pull', label: `Upstream PR #${ghPr}`, route: `${base}/upstream/pulls/${ghPr}` });

@@ -176,8 +176,8 @@ describe('media gallery', () => {
     expect(chip.getAttribute('name')).toBe('build.log');
     expect(chip.getAttribute('bytes')).toBe('2048');
     expect(chip.getAttribute('href')).toBe('/forts/home/api/flow/media/att_log?exp=1&sig=a&disposition=attachment');
-    expect(q('[data-attachment="att_log"] [data-source="sharkfin"]')).not.toBeNull();
-    expect(q('[data-attachment="att_vid"] [data-source="nexus"]')).not.toBeNull();
+    expect(q('[data-attachment="att_log"] [data-source="sharkfin"]')!.textContent!.trim()).toBe('Chat');
+    expect(q('[data-attachment="att_vid"] [data-source="nexus"]')!.textContent!.trim()).toBe('Compute');
   });
 
   it('refreshes signed URLs in place on void-expire, keeping the same media element', async () => {
@@ -372,7 +372,7 @@ describe('composer', () => {
     expect(q('void-compose-input')!.getAttribute('value')).toBe('');
   });
 
-  it('can post without a Sharkfin notice and dedupes click + void-submit', async () => {
+  it('can post without a Chat notice and dedupes click + void-submit', async () => {
     routes();
     mountActivity();
     await tick();
@@ -407,7 +407,7 @@ describe('media controller', () => {
 });
 
 describe('drawer integration', () => {
-  it('shows Open in Sharkfin and dispatches workfort:open-route', async () => {
+  it('shows Open in Chat and dispatches workfort:open-route', async () => {
     routes();
     const base = mockFetch((c) => {
       const [path] = c.url.split('?');
@@ -446,7 +446,7 @@ describe('drawer integration', () => {
     flush();
     const btn = q('void-drawer [data-action="open-sharkfin"]')!;
     expect(btn).not.toBeNull();
-    expect(btn.getAttribute('title')).toBe('Open #flow#42 in Sharkfin');
+    expect(btn.getAttribute('title')).toBe('Open #flow#42 in Chat');
     const seen = vi.fn();
     window.addEventListener('workfort:open-route', seen);
     click(btn);

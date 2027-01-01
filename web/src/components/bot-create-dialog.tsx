@@ -43,7 +43,7 @@ export function BotCreateDialog(props: Props) {
       <void-dialog-title>Create Bot</void-dialog-title>
       <void-dialog-body>
         <void-stack gap="inside">
-          <void-field label="Hive role assignments">
+          <void-field label="Teams role assignments">
             <void-input
               placeholder="developer, reviewer"
               value={roles()}

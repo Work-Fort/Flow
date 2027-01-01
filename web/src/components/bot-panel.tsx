@@ -79,7 +79,7 @@ export function BotPanel(props: Props) {
             fallback={
               <void-empty bordered size="sm">
                 <h3>No bot configured</h3>
-                <p>Create a bot to give this project a scoped Flow API identity.</p>
+                <p>Create a bot to give this project a scoped Workflows API identity.</p>
                 <void-actions>
                   <void-button variant="outline" onClick={() => setCreateOpen(true)}>Create Bot</void-button>
                 </void-actions>

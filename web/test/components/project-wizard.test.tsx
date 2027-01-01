@@ -168,7 +168,7 @@ describe('project wizard: GitHub token', () => {
 
   it('sends the token to Combine only; Flow gets the reference', async () => {
     await toImport();
-    expect($('void-field[label="GitHub token"] > void-field-helper')?.textContent).toBe('Sent only to Combine. Never sent to Flow.');
+    expect($('void-field[label="GitHub token"] > void-field-helper')?.textContent).toBe('Sent only to Assets. Never sent to Workflows.');
     input($('void-input[name="token"]'), TOKEN);
     await press('Next');
     expect(sent('POST', SOURCES)).toEqual([{ source_url: 'https://github.com/sea/map', token: TOKEN, team_id: 'team-1' }]);
@@ -336,7 +336,7 @@ describe('project wizard: GitHub grants', () => {
   it('contributes through a fork, where only the upstream merges', async () => {
     await choose('fork');
     const publish = $('void-checkbox[name="publish"]')!;
-    expect(publish.closest('void-field')?.querySelector('void-field-helper')?.textContent).toBe('Lets Flow open pull requests on GitHub using your Combine grant.');
+    expect(publish.closest('void-field')?.querySelector('void-field-helper')?.textContent).toBe('Lets Workflows open pull requests on GitHub using your Assets grant.');
     expect(['checked', 'disabled'].every((a) => publish.hasAttribute(a))).toBe(true);
     expect(($('select[name="merge"]') as HTMLSelectElement).value).toBe('upstream');
     type('repository', 'sea/map');

@@ -24,7 +24,7 @@ const SAVED: Settings = {
 
 const problem = (status: number, code: string): Answer => ({ status, body: { status, code, detail: `raw detail of ${code}` } });
 
-describe('Worker defaults and Nexus connections', () => {
+describe('Worker defaults and Compute connections', () => {
   let el: HTMLElement | undefined;
   let flow: { settings: Settings; revision: number; extra: Settings };
 
@@ -96,7 +96,7 @@ describe('Worker defaults and Nexus connections', () => {
 
   it('shows the saved values of all seven settings', async () => {
     const calls = await open(SAVED);
-    expect(section()!.querySelector('h2')!.textContent).toBe('Worker defaults and Nexus connections');
+    expect(section()!.querySelector('h2')!.textContent).toBe('Worker defaults and Compute connections');
     expect(Array.from(section()!.querySelectorAll('[data-setting]')).map((r) => r.getAttribute('data-setting'))).toEqual(Object.keys(SAVED));
     expect(value(control('nexus_vm_image'))).toBe('registry.example.com/worker:1');
     expect(value(control('nexus_network'))).toBe('workers');
@@ -109,12 +109,12 @@ describe('Worker defaults and Nexus connections', () => {
   });
 
   it.each([
-    ['nexus_vm_image', 'Worker VM image', 'Default container or VM image for new Flow workers.', 'Leave blank to clear'],
-    ['nexus_network', 'Worker network', 'Default Nexus network name for worker VMs.', 'Leave blank to clear'],
-    ['nexus_worker_shares', 'Worker shares', 'Default Nexus share names mounted into worker VMs, one per line.', 'One share name per line'],
-    ['nexus_urls', 'Worker Nexus servers', 'Nexus server URLs where Flow can start worker VMs, one per line.', 'https://nexus.example.com'],
-    ['default_nexus_jobs_url', 'Default Nexus jobs server', 'Nexus server URL that runs jobs for any project.', 'https://nexus.example.com'],
-    ['nexus_webhook_subscriptions', 'Nexus webhook subscriptions', 'Webhook subscription IDs (wh_...) accepted from Nexus, one per line.', 'wh_...'],
+    ['nexus_vm_image', 'Worker VM image', 'Default container or VM image for new Workflows workers.', 'Leave blank to clear'],
+    ['nexus_network', 'Worker network', 'Default Compute network name for worker VMs.', 'Leave blank to clear'],
+    ['nexus_worker_shares', 'Worker shares', 'Default Compute share names mounted into worker VMs, one per line.', 'One share name per line'],
+    ['nexus_urls', 'Worker Compute servers', 'Compute server URLs where Workflows can start worker VMs, one per line.', 'https://compute.example.com'],
+    ['default_nexus_jobs_url', 'Default Compute jobs server', 'Compute server URL that runs jobs for any project.', 'https://compute.example.com'],
+    ['nexus_webhook_subscriptions', 'Compute webhook subscriptions', 'Webhook subscription IDs (wh_...) accepted from Compute, one per line.', 'wh_...'],
   ])('describes %s', async (key, label, caption, placeholder) => {
     await open();
     expect(Array.from(row(key).querySelectorAll('void-row-text > span')).map((s) => s.textContent)).toEqual([label, caption, '']);
@@ -203,8 +203,8 @@ describe('Worker defaults and Nexus connections', () => {
 
     it('adds the first one', async () => {
       const calls = await open();
-      expect(row(KEY).textContent).toContain('Scoped Nexus jobs servers');
-      expect(row(KEY).textContent).toContain('Nexus job servers restricted to specific projects or workflows.');
+      expect(row(KEY).textContent).toContain('Scoped Compute jobs servers');
+      expect(row(KEY).textContent).toContain('Compute job servers restricted to specific projects or workflows.');
       expect(row(KEY).textContent).toContain('No scoped job servers configured.');
       await press(KEY, 'Add server');
       expect(row(KEY).textContent).not.toContain('No scoped job servers configured.');
@@ -288,7 +288,7 @@ describe('Worker defaults and Nexus connections', () => {
   });
 
   it.each([
-    ['untrusted_origin', 'nexus_urls', 'https://new.example.com', 'This Nexus server must be approved under Trusted Nexus servers first.'],
+    ['untrusted_origin', 'nexus_urls', 'https://new.example.com', 'This Compute server must be approved under Trusted Compute servers first.'],
     ['in_use', 'nexus_webhook_subscriptions', 'wh_1', 'Cannot remove a server or subscription that is still used by active work or workflows.'],
     ['invalid_request', 'nexus_vm_image', 'https://not an image', 'Check the format of this value and try again.'],
   ])('keeps the draft when Flow refuses it: %s', async (code, key, text, notice) => {
@@ -313,8 +313,8 @@ describe('Worker defaults and Nexus connections', () => {
   });
 
   it.each([
-    [problem(503, 'unavailable'), 'Flow is busy starting work. Try again shortly.'],
-    [{ status: 503, body: 'not a problem document' }, 'Flow is busy starting work. Try again shortly.'],
+    [problem(503, 'unavailable'), 'Workflows is busy starting work. Try again shortly.'],
+    [{ status: 503, body: 'not a problem document' }, 'Workflows is busy starting work. Try again shortly.'],
     [problem(500, 'internal'), 'Could not save this setting.'],
     [{ status: 422, body: null }, 'Could not save this setting.'],
   ])('offers another try, with the draft kept: %j', async (answer, notice) => {

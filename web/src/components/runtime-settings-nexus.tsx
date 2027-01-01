@@ -17,17 +17,17 @@ import {
 
 const PROBLEMS: Record<SaveProblem, string> = {
   stale: 'Settings changed elsewhere. Reloaded the latest values.',
-  'untrusted-origin': 'This Nexus server must be approved under Trusted Nexus servers first.',
+  'untrusted-origin': 'This Compute server must be approved under Trusted Compute servers first.',
   'in-use': 'Cannot remove a server or subscription that is still used by active work or workflows.',
   invalid: 'Check the format of this value and try again.',
-  busy: 'Flow is busy starting work. Try again shortly.',
+  busy: 'Workflows is busy starting work. Try again shortly.',
   other: 'Could not save this setting.',
 };
 
 /** Problems that the same value may not have on another try. */
 const RETRYABLE: SaveProblem[] = ['stale', 'busy', 'other'];
 
-const URL_PLACEHOLDER = 'https://nexus.example.com';
+const URL_PLACEHOLDER = 'https://compute.example.com';
 
 type SettingOf<V> = { [K in NexusSetting]: NexusValues[K] extends V ? K : never }[NexusSetting];
 
@@ -40,17 +40,17 @@ interface FieldText {
 const LINE_FIELDS: Record<SettingOf<string>, FieldText> = {
   nexus_vm_image: {
     label: 'Worker VM image',
-    caption: 'Default container or VM image for new Flow workers.',
+    caption: 'Default container or VM image for new Workflows workers.',
     placeholder: 'Leave blank to clear',
   },
   nexus_network: {
     label: 'Worker network',
-    caption: 'Default Nexus network name for worker VMs.',
+    caption: 'Default Compute network name for worker VMs.',
     placeholder: 'Leave blank to clear',
   },
   default_nexus_jobs_url: {
-    label: 'Default Nexus jobs server',
-    caption: 'Nexus server URL that runs jobs for any project.',
+    label: 'Default Compute jobs server',
+    caption: 'Compute server URL that runs jobs for any project.',
     placeholder: URL_PLACEHOLDER,
   },
 };
@@ -58,17 +58,17 @@ const LINE_FIELDS: Record<SettingOf<string>, FieldText> = {
 const LIST_FIELDS: Record<SettingOf<string[]>, FieldText> = {
   nexus_worker_shares: {
     label: 'Worker shares',
-    caption: 'Default Nexus share names mounted into worker VMs, one per line.',
+    caption: 'Default Compute share names mounted into worker VMs, one per line.',
     placeholder: 'One share name per line',
   },
   nexus_urls: {
-    label: 'Worker Nexus servers',
-    caption: 'Nexus server URLs where Flow can start worker VMs, one per line.',
+    label: 'Worker Compute servers',
+    caption: 'Compute server URLs where Workflows can start worker VMs, one per line.',
     placeholder: URL_PLACEHOLDER,
   },
   nexus_webhook_subscriptions: {
-    label: 'Nexus webhook subscriptions',
-    caption: 'Webhook subscription IDs (wh_...) accepted from Nexus, one per line.',
+    label: 'Compute webhook subscriptions',
+    caption: 'Webhook subscription IDs (wh_...) accepted from Compute, one per line.',
     placeholder: 'wh_...',
   },
 };
@@ -217,8 +217,8 @@ function ScopedServersField(props: { store: RuntimeSettingsStore }) {
   return (
     <FieldRow
       field={field}
-      label="Scoped Nexus jobs servers"
-      caption="Nexus job servers restricted to specific projects or workflows."
+      label="Scoped Compute jobs servers"
+      caption="Compute job servers restricted to specific projects or workflows."
       actions={
         <void-button
           size="sm"
@@ -271,7 +271,7 @@ export function NexusSettingsSection(props: { store: RuntimeSettingsStore }) {
   return (
     <void-section data-section="worker-defaults">
       <void-section-head>
-        <h2>Worker defaults and Nexus connections</h2>
+        <h2>Worker defaults and Compute connections</h2>
       </void-section-head>
       <void-rows>
         <LineField store={store} name="nexus_vm_image" />

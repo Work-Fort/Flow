@@ -25,7 +25,7 @@ const SETTINGS: { key: ToggleSetting; label: string; caption: string; options: [
   {
     key: 'advertise_notification_path',
     label: 'Advertise notification path',
-    caption: "Report Flow's notification endpoint in service discovery.",
+    caption: "Report the Workflows notification endpoint in service discovery.",
     options: ON_OFF,
   },
 ];

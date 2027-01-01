@@ -29,10 +29,10 @@ export function SharkfinButton(props: { link: SharkfinLink | undefined | null; s
         color="notice"
         data-action="open-sharkfin"
         data-route={props.link!.url}
-        title={`Open ${sharkfinLabel(props.link!)} in Sharkfin`}
+        title={`Open ${sharkfinLabel(props.link!)} in Chat`}
         onClick={() => openSharkfin(props.link!)}
       >
-        Open in Sharkfin <span data-void-type="caption">{sharkfinLabel(props.link!)}</span>
+        Open in Chat <span data-void-type="caption">{sharkfinLabel(props.link!)}</span>
       </void-button>
     </Show>
   );
@@ -256,7 +256,7 @@ export function WorkItemActivity(props: Props) {
       });
       setComments((list) => [...(list ?? []), c]);
       setMe(c.author_principal || undefined);
-      if (c.sharkfin_notice?.error) setNotice(`Sharkfin notice failed: ${c.sharkfin_notice.error}`);
+      if (c.sharkfin_notice?.error) setNotice(`Chat notice failed: ${c.sharkfin_notice.error}`);
       else if (c.sharkfin_notice?.channel) setNotice(`Posted to #${c.sharkfin_notice.channel.replace(/^#/, '')}`);
       for (const u of untrack(uploads)) if (u.thumbnail) URL.revokeObjectURL?.(u.thumbnail);
       setDraft('');
@@ -693,7 +693,7 @@ export function WorkItemActivity(props: Props) {
                   <void-segmented-control-item value="review">Review</void-segmented-control-item>
                 </void-segmented-control>
                 <void-switch size="sm" checked={notify() || undefined} data-action="notify-sharkfin" ref={listen('void-change', (e: Event) => setNotify(eventChecked(e)))}>
-                  Notify Sharkfin
+                  Notify Chat
                 </void-switch>
               </void-actions>
               <Show when={error()}>

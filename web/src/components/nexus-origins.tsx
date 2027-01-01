@@ -22,10 +22,10 @@ const CREDENTIALS: [NexusCredential, string][] = [
 ];
 
 const PROBLEMS: Partial<Record<OriginSaveState['kind'], string>> = {
-  'read-only': 'Only admins can change trusted Nexus servers.',
+  'read-only': 'Only admins can change trusted Compute servers.',
   stale: 'Approvals changed elsewhere. Reloaded the latest list.',
   invalid: 'Check the server URL, purpose, and credential and try again.',
-  failed: 'Could not update trusted Nexus servers.',
+  failed: 'Could not update trusted Compute servers.',
 };
 
 /** The name of a value; its number for one of a newer Flow. */
@@ -83,16 +83,16 @@ export function TrustedNexusOriginsSection() {
     <Show when={!forbidden() && (loaded() || !!stored.error)}>
       <void-section data-section="nexus-origins">
         <void-section-head>
-          <h2>Trusted Nexus servers</h2>
+          <h2>Trusted Compute servers</h2>
         </void-section-head>
-        <span data-void-type="caption">Approve which Nexus servers may receive Flow credentials.</span>
+        <span data-void-type="caption">Approve which Compute servers may receive Workflows credentials.</span>
         <Show
           when={loaded()}
           fallback={
             <void-rows>
               <void-row>
                 <void-row-text>
-                  <span data-void-type="caption" role="alert">Could not load trusted Nexus servers.</span>
+                  <span data-void-type="caption" role="alert">Could not load trusted Compute servers.</span>
                 </void-row-text>
                 <void-button size="sm" variant="outline" onClick={() => void reload()}>
                   Try again
@@ -103,7 +103,7 @@ export function TrustedNexusOriginsSection() {
         >
           <Show when={blocked().length > 0}>
             <void-stack gap="tight" data-blocked>
-              <h3>Blocked Nexus servers</h3>
+              <h3>Blocked Compute servers</h3>
               <void-rows>
                 <For each={blocked()} keyed={(b) => `${b.url} ${b.purpose}`}>
                   {(b) => (
@@ -121,7 +121,7 @@ export function TrustedNexusOriginsSection() {
             <Show when={stored()!.origins.length === 0}>
               <void-row>
                 <void-row-text>
-                  <span data-void-type="caption">No trusted Nexus servers approved yet.</span>
+                  <span data-void-type="caption">No trusted Compute servers approved yet.</span>
                 </void-row-text>
               </void-row>
             </Show>
@@ -143,8 +143,8 @@ export function TrustedNexusOriginsSection() {
           <void-stack gap="tight" data-approve>
             <void-input
               size="sm"
-              aria-label="Nexus server URL"
-              placeholder="https://nexus.example.com"
+              aria-label="Compute server URL"
+              placeholder="https://compute.example.com"
               value={url()}
               ref={listen('void-input', (e: Event) => {
                 setUrl(eventValue(e));

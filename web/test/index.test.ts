@@ -11,7 +11,7 @@ describe('flow remote contract', () => {
 
   it('exports the ServiceModule manifest', () => {
     expect(manifest.name).toBe('flow');
-    expect(manifest.label).toBe('Flow');
+    expect(manifest.label).toBe('Workflows');
     expect(manifest.route).toBe('/flow');
   });
 

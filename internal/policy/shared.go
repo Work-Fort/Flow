@@ -44,7 +44,7 @@ var sharedCapabilities = []sharedCapability{
 	{"project:read", "Projects", "Read projects", "See projects and their settings.", false, true, false},
 	{"project:write", "Projects", "Change projects", "Create, change and delete projects. Creating one needs this for all projects.", false, true, false},
 	{CapProjectProvision, "Projects", "Set up projects", "Set up a new or imported project with its repository, channel, board and agents.", false, false, false},
-	{CapProvisioningDelegateCreate, "Projects", "Set up projects for a person", "Lets a service create Flow's part of a project for a person that it names, who must be allowed to do it. Only for a service by its exact name, and for one team ID.", true, true, false},
+	{CapProvisioningDelegateCreate, "Projects", "Set up projects for a person", "Lets a service create the Workflows part of a project for a person that it names, who must be allowed to do it. Only for a service by its exact name, and for one team ID.", true, true, false},
 	{CapProvisioningDelegateCleanup, "Projects", "Clean up projects for a person", "Lets a service remove the unused parts of a project setup for a person that it names, who must be allowed to do it. Only for a service by its exact name, and for one team ID.", true, true, false},
 	{CapProvisioningDelegate, "Projects", "Set up projects for a person (deprecated)", "Gives nothing any more. Give the permission to set up projects for a person, to clean them up for a person, or both instead.", true, false, false},
 
@@ -73,7 +73,7 @@ var sharedCapabilities = []sharedCapability{
 	{CapScheduleRead, "Agents", "Read other agents' schedules", "See the schedules and wakes of other agents. Everyone sees their own without it.", false, true, false},
 	{CapScheduleWrite, "Agents", "Change other agents' schedules", "Create, change and delete schedules and wakes of other agents.", true, true, false},
 	{CapRuntimeAgentsWrite, "Agents", "Start and stop agents", "Start and stop the containers of persistent agents on a local install.", true, false, false},
-	{CapWorkerLeaseRead, "Agents", "Verify worker leases", "Lets Hive check that a worker still runs before it issues a certificate for it. Gives no access to work items. Never given by a rule for everything.", true, false, false},
+	{CapWorkerLeaseRead, "Agents", "Verify worker leases", "Lets Teams check that a worker still runs before it issues a certificate for it. Gives no access to work items. Never given by a rule for everything.", true, false, false},
 
 	{CapAgentControlRead, "Holds", "Read holds", "See which workers and agents are on hold, and why.", false, true, false},
 	{CapAgentControlHold, "Holds", "Put on hold", "Put workers and agents on hold. Only people can use it.", false, true, false},
@@ -82,19 +82,19 @@ var sharedCapabilities = []sharedCapability{
 	{CapAgentControlDelegateRelease, "Holds", "Release holds for a person", "Lets a service release holds for a person that it names, who must be allowed to do it. Only for a service by its exact name, and for one project ID or one agent.", true, true, false},
 	{CapAgentControlDelegate, "Holds", "Hold and release for a person (deprecated)", "Gives nothing any more. Give the permission to put on hold for a person, to release for a person, or both instead.", true, true, false},
 
-	{CapWebhookReceiveSharkfin, "Integrations", "Send Sharkfin events", "Deliver Sharkfin's webhooks to Flow, including people's answers to gate cards. Only for Sharkfin.", true, false, false},
-	{CapWebhookReceiveCombine, "Integrations", "Send Combine events", "Deliver Combine's webhooks to Flow. Only for Combine.", true, false, false},
-	{CapWebhookReceive, "Integrations", "Send webhooks (deprecated)", "Gives nothing any more. Give the permission for Sharkfin events or for Combine events instead.", false, false, false},
+	{CapWebhookReceiveSharkfin, "Integrations", "Send Chat events", "Deliver Chat webhooks to Workflows, including people's answers to gate cards. Only for Chat.", true, false, false},
+	{CapWebhookReceiveCombine, "Integrations", "Send Assets events", "Deliver Assets webhooks to Workflows. Only for Assets.", true, false, false},
+	{CapWebhookReceive, "Integrations", "Send webhooks (deprecated)", "Gives nothing any more. Give the permission for Chat events or for Assets events instead.", false, false, false},
 	{CapPeerIntake, "Integrations", "Hand over issues and fixes from another fort", "Lets another fort submit issues and fix offers to a workflow that lists it as a peer, and see what became of them. Gives no access to work items. Never given by a rule for everything.", true, true, true},
 	{CapProviderRead, "Integrations", "Read agent providers", "See the agent providers and network settings of a local install, without their secrets.", false, false, false},
 	{CapProviderManage, "Integrations", "Manage agent providers", "Change the agent providers and network settings of a local install, and their secrets.", true, false, false},
 
 	{"audit:read", "Audit", "Read the audit trail", "See who did what and when.", true, true, false},
 	{CapWorkerTraceRead, "Audit", "Read worker traces", "Read the recorded sessions of workers, with secrets removed. Every read is recorded.", true, true, false},
-	{CapUsageRead, "Audit", "Read usage ranges", "See roughly how many work items were created and worked on in all of Flow, and how many step changes there were, as ranges. Shows no work items, people or exact counts.", true, false, false},
+	{CapUsageRead, "Audit", "Read usage ranges", "See roughly how many work items were created and worked on in all of Workflows, and how many step changes there were, as ranges. Shows no work items, people or exact counts.", true, false, false},
 
-	{CapSettingsRead, "Settings", "Read runtime settings", "See the settings of Flow that can be changed while it runs, and whether they are in effect.", true, false, false},
-	{CapSettingsWrite, "Settings", "Change runtime settings", "Change the settings of Flow while it runs, such as whether it starts sleeping agents. Needs the permission to read them too.", true, false, false},
+	{CapSettingsRead, "Settings", "Read runtime settings", "See the settings of Workflows that can be changed while it runs, and whether they are in effect.", true, false, false},
+	{CapSettingsWrite, "Settings", "Change runtime settings", "Change the settings of Workflows while it runs, such as whether it starts sleeping agents. Needs the permission to read them too.", true, false, false},
 
 	{CapPolicyRead, "Permissions", "Read permissions", "See the permission policy and its earlier revisions, and test what it allows.", true, false, false},
 	{CapPolicyOperate, "Permissions", "Onboard people and agents", "Make any change to the permission policy, except to grant or revoke super admin rights.", true, false, false},
@@ -142,7 +142,7 @@ func SharedCapabilities() *policyv1.ListCapabilitiesResponse {
 		Service: sharedService,
 		ScopeKeys: []*policyv1.ScopeKey{{
 			Key: scopeProject, Label: "Project", ValueSyntax: "project",
-			Description: "A project name or a pattern for names (\"app-*\"), an exact project ID (\"prj_...\"), \"self\" for the caller's own project, or \"*\" for all projects. For holds also one persistent agent (\"agent:<Hive agent ID>\"). For setting up projects for a person only one team (\"team:<Hive team ID>\"). " +
+			Description: "A project name or a pattern for names (\"app-*\"), an exact project ID (\"prj_...\"), \"self\" for the caller's own project, or \"*\" for all projects. For holds also one persistent agent (\"agent:<Teams agent ID>\"). For setting up projects for a person only one team (\"team:<Teams team ID>\"). " +
 				"The permission \"*\" includes privileged permissions only for all projects. For any other project value it gives only the ordinary permissions.",
 			Examples: []string{"flow", "app-*", "self", "*"},
 		}, {
