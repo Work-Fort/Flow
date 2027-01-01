@@ -73,7 +73,7 @@ func registerAgentNetworkRoutes(api huma.API, svc *workflow.Service, authz *Auth
 	put := op("set-agent-network", http.MethodPut, "Replace the proxy and extra certificates",
 		"An empty or missing field clears that setting. Workers started from then on and Flow's next GitHub request use the new settings.")
 	put.SkipValidateBody = true
-	put.MaxBodyBytes = maxNetworkBody + 1 // Huma refuses a body of exactly the limit
+	put.MaxBodyBytes = maxNetworkBody
 	huma.Register(api, put, func(ctx context.Context, in *agentNetworkInput) (*agentNetworkOutput, error) {
 		if err := requireAuthz(ctx, authz, policy.CapProviderManage, policy.ProjectRef{}); err != nil {
 			return nil, err

@@ -2926,7 +2926,7 @@ mentions one. Each `route` is relative to `/flow`.
 
 ### Prerequisites
 
-- [Go 1.26+](https://go.dev/)
+- [Go 1.27+](https://go.dev/)
 - [mise](https://mise.jdx.dev/) (`mise install` to set up tooling)
 
 ### Build and run

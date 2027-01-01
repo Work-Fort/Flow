@@ -163,7 +163,7 @@ func registerAgentProviderRoutes(api huma.API, svc *workflow.Service, authz *Aut
 	}
 	withBody := func(o huma.Operation) huma.Operation {
 		o.SkipValidateBody = true
-		o.MaxBodyBytes = maxProviderBody + 1 // Huma refuses a body of exactly the limit
+		o.MaxBodyBytes = maxProviderBody
 		return o
 	}
 	require := func(ctx context.Context, capability string) error {

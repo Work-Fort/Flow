@@ -45,10 +45,10 @@ guard "item.priority =="
  | item.priority ==
  | ................^
 guard "nope == 1"
-  validate invalid guard expression: ERROR: <input>:1:1: undeclared reference to 'nope' (in container '')
+  validate invalid guard expression: ERROR: <input>:1:1: undeclared reference to 'nope'
  | nope == 1
  | ^
-  evaluate invalid guard expression: ERROR: <input>:1:1: undeclared reference to 'nope' (in container '')
+  evaluate invalid guard expression: ERROR: <input>:1:1: undeclared reference to 'nope'
  | nope == 1
  | ^
 guard "1 == \"a\""
@@ -59,10 +59,10 @@ guard "1 == \"a\""
  | 1 == "a"
  | ..^
 guard "item.title.glob(\"T*\")"
-  validate invalid guard expression: ERROR: <input>:1:16: undeclared reference to 'glob' (in container '')
+  validate invalid guard expression: ERROR: <input>:1:16: undeclared reference to 'glob'
  | item.title.glob("T*")
  | ...............^
-  evaluate invalid guard expression: ERROR: <input>:1:16: undeclared reference to 'glob' (in container '')
+  evaluate invalid guard expression: ERROR: <input>:1:16: undeclared reference to 'glob'
  | item.title.glob("T*")
  | ...............^
 guard "item.title.matches(\"[\")"
@@ -132,10 +132,10 @@ filter "tag =="
  | tag ==
  | ......^
 filter "unknown_var == 1"
-  validate validation failed: when: ERROR: <input>:1:1: undeclared reference to 'unknown_var' (in container '')
+  validate validation failed: when: ERROR: <input>:1:1: undeclared reference to 'unknown_var'
  | unknown_var == 1
  | ^
-  evaluate false validation failed: when: ERROR: <input>:1:1: undeclared reference to 'unknown_var' (in container '')
+  evaluate false validation failed: when: ERROR: <input>:1:1: undeclared reference to 'unknown_var'
  | unknown_var == 1
  | ^
 filter "item.fields.kind == \"x\""
