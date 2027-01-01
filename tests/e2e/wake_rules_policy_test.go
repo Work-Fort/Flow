@@ -21,8 +21,9 @@ func TestWakeRules_NeedScheduleWrite(t *testing.T) {
 	if err := os.WriteFile(polPath, []byte(`{"flow": [
 		{"project": "*", "principals": ["editor", "waker"], "capabilities": [
 			"project:read", "project:write", "template:read", "template:write", "instance:read", "instance:write",
-			"vocabulary:read", "vocabulary:write", "policy:operate"]},
-		{"project": "*", "principals": ["waker"], "capabilities": ["schedule:write"]}
+			"vocabulary:read", "vocabulary:write"]},
+		{"project": "*", "principals": ["waker"], "capabilities": ["schedule:write"]},
+		{"project": "*", "principals": ["ops"], "capabilities": ["policy:operate"]}
 	]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func TestWakeRules_NeedScheduleWrite(t *testing.T) {
 	expect(t, waker, http.StatusOK, "PATCH", path, body(wake("two", false)), nil)
 	expect(t, waker, http.StatusNoContent, "DELETE", path, nil, nil)
 
-	// flow config apply.
+	// flow config apply is for admins only, who have schedule:write too.
 	run := func(who string, args ...string) (string, error) {
 		cmd := exec.Command(env.Daemon.Binary(), append([]string{"config"}, args...)...)
 		for _, kv := range os.Environ() {
@@ -66,7 +67,7 @@ func TestWakeRules_NeedScheduleWrite(t *testing.T) {
 		return string(out), err
 	}
 	base, app := filepath.Join(dir, "base.yaml"), filepath.Join(dir, "app.yaml")
-	if out, err := run("waker", "export", "--skip-policy", "--out", base); err != nil {
+	if out, err := run("ops", "export", "--skip-policy", "--out", base); err != nil {
 		t.Fatalf("export: %v\n%s", err, out)
 	}
 	apply := func(who string, ok bool, name, when, text, prompt string) {
@@ -100,14 +101,13 @@ instances:
 			t.Fatal(err)
 		}
 		out, err := run(who, "apply", "--yes", "--color", "never", "-f", base, "-f", app)
-		if (err == nil) != ok || !ok && (!strings.Contains(out, "403") || !strings.Contains(out, "schedule:write")) {
+		if (err == nil) != ok || !ok && (!strings.Contains(out, "403") || !strings.Contains(out, "policy:operate")) {
 			t.Fatalf("apply by %s: %v, want success %v\n%s", who, err, ok, out)
 		}
 	}
 	apply("editor", false, "One", "done", "x", "one")
-	apply("waker", true, "One", "done", "x", "one")
-	apply("editor", true, "Two", "done", "y", "one") // the name and the other rule
-	apply("editor", false, "Two", "done", "y", "two")
-	apply("editor", false, "Two", "todo", "y", "one")
-	apply("waker", true, "Two", "todo", "y", "two")
+	apply("waker", false, "One", "done", "x", "one")
+	apply("ops", true, "One", "done", "x", "one")
+	apply("ops", true, "Two", "done", "y", "one") // the name and the other rule
+	apply("ops", true, "Two", "todo", "y", "two")
 }

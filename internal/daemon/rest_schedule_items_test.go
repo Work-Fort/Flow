@@ -354,9 +354,9 @@ func TestOwnWorkItemSchedules(t *testing.T) {
 	e.do("own", 403, "PATCH", path+"/"+fast, obj{"interval": "5m"})
 	e.do("own", 403, "DELETE", path+"/"+fast, nil)
 
-	// policy:operate lifts only the protection.
+	// policy:operate lifts the protection, and the limits, since it includes schedule:write.
 	e.do("own-admin", 201, "POST", path, body(obj{"work_item": obj{"instance_id": "ins_prot", "title": "t"}}))
-	e.do("own-admin", 403, "POST", path, body(obj{"cron_expr": nil, "interval": "5s"}))
+	e.do("own-admin", 201, "POST", path, body(obj{"cron_expr": nil, "interval": "5s"}))
 
 	// "*" on one project gives neither schedule:write nor agent:schedule.
 	e.do("star-a", 201, "POST", path, body(nil))
