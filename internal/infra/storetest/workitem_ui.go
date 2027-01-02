@@ -27,6 +27,7 @@ func RunWorkItemPatchAndUIConfig(t *testing.T, open func(t *testing.T) domain.St
 	t.Run("PRRework", func(t *testing.T) { testPRRework(t, open(t)) })
 	t.Run("PRMerger", func(t *testing.T) { testPRMerger(t, open(t)) })
 	t.Run("Tags", func(t *testing.T) { testTags(t, open(t)) })
+	t.Run("CreateOnce", func(t *testing.T) { testCreateOnce(t, open(t)) })
 }
 
 func jsonEqual(t *testing.T, got json.RawMessage, want string) {

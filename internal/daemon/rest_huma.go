@@ -59,7 +59,7 @@ func mapDomainErr(err error) error {
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrCommitNotApproved), errors.Is(err, domain.ErrPullRequestChanged),
 		errors.Is(err, domain.ErrChecksNotPassed), errors.Is(err, domain.ErrGateSubjectMismatch), errors.Is(err, domain.ErrReleaseStale),
-		errors.Is(err, domain.ErrAttachmentInUse):
+		errors.Is(err, domain.ErrAttachmentInUse), errors.Is(err, domain.ErrIdempotencyConflict):
 		return huma.NewError(http.StatusConflict, err.Error())
 	case errors.Is(err, domain.ErrRevisionMismatch):
 		return &codedProblem{ErrorModel: huma.ErrorModel{Status: http.StatusConflict, Title: http.StatusText(http.StatusConflict), Detail: err.Error()}, Code: "revision_mismatch"}
@@ -983,13 +983,15 @@ func registerInstanceRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 
 func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Service, authz *AuthzService) {
 	huma.Register(api, huma.Operation{
-		OperationID:   "create-work-item",
-		Method:        http.MethodPost,
-		Path:          "/v1/instances/{id}/items",
-		Summary:       "Create a work item",
+		OperationID: "create-work-item",
+		Method:      http.MethodPost,
+		Path:        "/v1/instances/{id}/items",
+		Summary:     "Create a work item",
+		Description: "With an idempotency_key, a repeated request creates no second item: it answers 200 with the item as it is now. " +
+			"The same key with a different request is refused with 409, an invalid key with 400. Keys count per caller and instance.",
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"WorkItems"},
-	}, func(ctx context.Context, input *CreateWorkItemInput) (*WorkItemOutput, error) {
+	}, func(ctx context.Context, input *CreateWorkItemInput) (*CreateWorkItemOutput, error) {
 		input.ID = instanceIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, policy.CapWorkItemCreate, authz.ResolveInstanceProject(ctx, input.ID)); err != nil {
 			return nil, err
@@ -998,6 +1000,19 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		inst, err := store.GetInstance(ctx, input.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
+		}
+		once, before, err := createOnce(ctx, store, input.ID, input.Body.IdempotencyKey, domain.NewWorkItemRequest{
+			Title: input.Body.Title, Description: input.Body.Description, AssignedAgentID: input.Body.AssignedAgentID,
+			Priority: domain.Priority(input.Body.Priority), Fields: input.Body.Fields,
+			MilestoneID: input.Body.MilestoneID, Bucket: domain.Bucket(input.Body.Bucket),
+			Rank: input.Body.Rank, BeforeItemID: input.Body.BeforeItemID, AfterItemID: input.Body.AfterItemID,
+			Tags: input.Body.Tags, DependsOn: input.Body.DependsOn,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if before != nil {
+			return &CreateWorkItemOutput{Status: http.StatusOK, Body: workItemToResponse(before)}, nil
 		}
 		// Get template to find first step (lowest position)
 		tmpl, err := store.GetTemplate(ctx, inst.TemplateID)
@@ -1043,7 +1058,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			Bucket:          domain.Bucket(input.Body.Bucket),
 			Tags:            tags,
 		}
-		placement := &domain.WorkItemPlacement{Rank: input.Body.Rank, BeforeItemID: input.Body.BeforeItemID, AfterItemID: input.Body.AfterItemID, DependsOn: dependsOn}
+		placement := &domain.WorkItemPlacement{Rank: input.Body.Rank, BeforeItemID: input.Body.BeforeItemID, AfterItemID: input.Body.AfterItemID, DependsOn: dependsOn, Once: once}
 		if err := placement.Validate(); err != nil {
 			return nil, mapDomainErr(err)
 		}
@@ -1053,8 +1068,10 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err := workflow.CheckTimedWake(tmpl, w, w.CurrentStepID); err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
-		if err := store.CreatePlacedWorkItem(ctx, w, placement); err != nil {
+		if before, found, err := createItem(ctx, store, w, placement); err != nil {
 			return nil, mapDomainErr(err)
+		} else if found {
+			return &CreateWorkItemOutput{Status: http.StatusOK, Body: workItemToResponse(before)}, nil
 		}
 		svc.ItemCreated(ctx, w)
 		created, err := store.GetWorkItem(ctx, w.ID)
@@ -1063,7 +1080,7 @@ func registerWorkItemRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		}
 		resp := workItemToResponse(created)
 		resp.Warnings = warnings
-		return &WorkItemOutput{Body: resp}, nil
+		return &CreateWorkItemOutput{Status: http.StatusCreated, Body: resp}, nil
 	})
 
 	// It puts an item at a later step, so it takes more than creating one.

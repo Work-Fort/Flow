@@ -244,6 +244,7 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			mcp.WithString("after_item_id", mcp.Description("Place right after this item of the same milestone and bucket")),
 			mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Tags, such as docs or security: 1 to 32 letters, digits or hyphens each, at most 10 per item")),
 			mcp.WithArray("depends_on", mcp.WithStringItems(), mcp.Description("IDs of the work items this one waits for; each becomes a blocked_by link")),
+			mcp.WithString("idempotency_key", mcp.Description("Makes a retry safe: the same key with the same arguments returns the item created first, and with other arguments fails. At most 128 bytes, printable characters only; it counts per caller and instance")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			instanceID := instanceIDOf(ctx, deps.Store, req.GetString("instance_id", ""))
@@ -258,6 +259,29 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 			inst, err := deps.Store.GetInstance(ctx, instanceID)
 			if err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("get instance failed: %v", err)), nil
+			}
+			dependsOn, err := dependsOnArg(req, "depends_on")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			tags, err := stringsArg(req, "tags")
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			// The tool takes no fields, but agents send them anyway.
+			fields := jsonArg(req, "fields")
+			once, before, err := createOnce(ctx, deps.Store, instanceID, req.GetString("idempotency_key", ""), domain.NewWorkItemRequest{
+				Title: title, Description: description, AssignedAgentID: req.GetString("assigned_agent_id", ""),
+				Priority: domain.Priority(priorityStr), Fields: fields,
+				MilestoneID: req.GetString("milestone_id", ""), Bucket: domain.Bucket(req.GetString("bucket", "")),
+				BeforeItemID: req.GetString("before_item_id", ""), AfterItemID: req.GetString("after_item_id", ""),
+				Tags: tags, DependsOn: dependsOn,
+			})
+			if err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("create work item failed: %v", err)), nil
+			}
+			if before != nil {
+				return jsonResult(before)
 			}
 			tmpl, err := deps.Store.GetTemplate(ctx, inst.TemplateID)
 			if err != nil {
@@ -278,20 +302,11 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				priority = domain.PriorityNormal
 			}
 
-			dependsOn, err := dependsOnArg(req, "depends_on")
-			if err != nil {
-				return mcp.NewToolResultError(err.Error()), nil
-			}
-			// The tool takes no fields, but agents send them anyway.
-			_, dependsOn, warnings, err := newItemDependencies(ctx, deps.Store, deps.Authz, jsonArg(req, "fields"), dependsOn)
+			_, dependsOn, warnings, err := newItemDependencies(ctx, deps.Store, deps.Authz, fields, dependsOn)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			if err := checkNewItemMilestone(ctx, deps.Store, deps.Authz, instanceID, req.GetString("milestone_id", "")); err != nil {
-				return mcp.NewToolResultError(err.Error()), nil
-			}
-			tags, err := stringsArg(req, "tags")
-			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			if tags, err = domain.CheckedTags(tags); err != nil {
@@ -310,15 +325,17 @@ func RegisterTools(s *server.MCPServer, deps MCPDeps) {
 				Fields:          enrichRequesterField(ctx, inst, tmpl, nil),
 				Tags:            tags,
 			}
-			placement := &domain.WorkItemPlacement{BeforeItemID: req.GetString("before_item_id", ""), AfterItemID: req.GetString("after_item_id", ""), DependsOn: dependsOn}
+			placement := &domain.WorkItemPlacement{BeforeItemID: req.GetString("before_item_id", ""), AfterItemID: req.GetString("after_item_id", ""), DependsOn: dependsOn, Once: once}
 			if err := placement.Validate(); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			if err := workflow.CheckTimedWake(tmpl, w, w.CurrentStepID); err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
-			if err := deps.Store.CreatePlacedWorkItem(ctx, w, placement); err != nil {
+			if before, found, err := createItem(ctx, deps.Store, w, placement); err != nil {
 				return mcp.NewToolResultError(fmt.Sprintf("create work item failed: %v", err)), nil
+			} else if found {
+				return jsonResult(before)
 			}
 			if deps.Svc != nil {
 				deps.Svc.ItemCreated(ctx, w)

@@ -165,3 +165,16 @@ func TestCLI_ProjectsStorage(t *testing.T) {
 		t.Errorf("one project: %q, %v", out, err)
 	}
 }
+
+func TestCLI_ItemsCreateIdempotencyKey(t *testing.T) {
+	const path = "POST /v1/instances/web/items"
+	url, tok, requests := cliServer(t, map[string]string{path: `{"id":"wi_1","current_step_id":"stp_1"}`})
+	create := func(args ...string) []string {
+		return append([]string{"items", "create", "web", "--title", "t"}, args...)
+	}
+	runCases(t, url, tok, requests, []cliCase{
+		{args: create("--idempotency-key", "k 1"), requests: []string{path + ` {"idempotency_key":"k 1","priority":"normal","title":"t"}`}, out: []string{"wi_1"}},
+		{args: create(), requests: []string{path + ` {"priority":"normal","title":"t"}`}, out: []string{"wi_1"}},
+		{args: create("--idempotency-key", ""), out: []string{"--idempotency-key"}, fails: true},
+	})
+}

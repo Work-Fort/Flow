@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	cel.dev/cel-go v0.33.5
 	github.com/Work-Fort/Hive/client v0.81.0
-	github.com/Work-Fort/Proto v0.216.0
+	github.com/Work-Fort/Proto v0.220.0
 	github.com/Work-Fort/Pylon/client/go v0.1.0
 	github.com/charmbracelet/log v1.0.1
 	github.com/coder/websocket v1.8.17

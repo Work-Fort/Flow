@@ -302,3 +302,28 @@ func TestMCP_GetMyProject_NoClaimReturnsError(t *testing.T) {
 		t.Error("get_my_project with no claim: expected error, got nil")
 	}
 }
+
+func TestMCP_CreateWorkItemIdempotencyKey(t *testing.T) {
+	f := setupMCP(t)
+	var inst, first, again map[string]any
+	f.callDecode(t, "create_instance", map[string]any{"template_id": f.templateID, "team_id": "team-mcp", "name": "inst-once"}, &inst)
+	args := map[string]any{"instance_id": inst["id"], "title": "wi", "tags": []string{"docs"}, "idempotency_key": "k"}
+	f.callDecode(t, "create_work_item", args, &first)
+	f.callDecode(t, "create_work_item", args, &again)
+	if first["id"] == nil || first["id"] != again["id"] {
+		t.Errorf("repeat gave %v, want %v", again["id"], first["id"])
+	}
+	args["title"] = "other"
+	if text, err := f.mcp.Call("create_work_item", args); err == nil || !strings.Contains(err.Error(), "different request") {
+		t.Errorf("another request with the same key: %s, %v", text, err)
+	}
+	args["idempotency_key"] = strings.Repeat("k", 129)
+	if text, err := f.mcp.Call("create_work_item", args); err == nil || !strings.Contains(err.Error(), "at most 128") {
+		t.Errorf("oversized key: %s, %v", text, err)
+	}
+	var listed []map[string]any
+	f.callDecode(t, "list_work_items", map[string]any{"instance_id": inst["id"]}, &listed)
+	if len(listed) != 1 {
+		t.Errorf("%d items, want 1", len(listed))
+	}
+}

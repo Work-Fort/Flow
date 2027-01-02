@@ -147,6 +147,9 @@ type WorkItemPlacement struct {
 	// DependsOn names the items a new item is blocked by. Only for
 	// CreatePlacedWorkItem; an existing item takes WorkItemPatch.DependsOn.
 	DependsOn []string
+	// Once makes creating the item safe to repeat. Only for
+	// CreatePlacedWorkItem.
+	Once *CreateOnce
 }
 
 // Empty reports whether p moves nothing.
@@ -369,5 +372,13 @@ type MilestoneStore interface {
 	// milestone and bucket; p.MilestoneID and p.Bucket must be nil. The
 	// items in p.DependsOn are linked in that transaction too, so nobody
 	// sees the item without its blockers.
+	//
+	// With p.Once it creates nothing when the key was used before:
+	// *AlreadyCreatedError names the item if the request is the same, and
+	// ErrIdempotencyConflict means it is not. A failed create keeps no key.
 	CreatePlacedWorkItem(ctx context.Context, w *WorkItem, p *WorkItemPlacement) error
+	// WorkItemCreatedOnce returns the ID of the item that once created in the
+	// instance: ErrNotFound if the key is unused, ErrIdempotencyConflict if it
+	// was used for another request.
+	WorkItemCreatedOnce(ctx context.Context, instanceID string, once *CreateOnce) (string, error)
 }

@@ -1722,6 +1722,25 @@ duplicates, and refuses anything else, or more than 10 per item, with 422.
   one, a PR title already in commit form (not a breaking one, `feat!:`) is kept; otherwise the hand-in and the merge are
   refused with 422. The PR title itself never changes.
 
+### Safe retries
+
+A client that lost the answer to a create can send the same request again with the same idempotency key:
+
+```sh
+flow items create <instance> --title "Call back" --idempotency-key call-4711
+```
+
+REST (`POST /v1/instances/{id}/items`) and MCP (`create_work_item`) take it as `idempotency_key`. A key is at most 128
+bytes of printable characters (400 otherwise) and counts per authenticated caller and instance, so others can use the
+same one. Keys don't expire.
+
+- Same key, same request: no second item. REST answers 200 instead of 201, with the item as it is now.
+- Same key, different request: 409, and nothing is created or changed.
+- A create that failed doesn't use up its key.
+
+Requests are the same when they ask for the same item: key order in `fields`, the order of tags and dependencies, and
+defaults left out or written out make no difference.
+
 ### Dependencies
 
 An item that waits for other items has a `blocked_by` link to each of them:
@@ -1781,7 +1800,7 @@ blocker is left. Flow audits it as `required_approval_removed`; the blocker is n
 | `create_instance` | Start a workflow from a template |
 | `update_instance` | Move an instance to another team or project |
 | `list_instances` | List active workflow instances |
-| `create_work_item` | Add a work item to an instance; `depends_on` lists the items it waits for |
+| `create_work_item` | Add a work item to an instance; `depends_on` lists the items it waits for, `idempotency_key` makes a retry safe |
 | `update_work_item` | Change a work item's title, description, priority or fields, and add or remove dependencies (`depends_on`, `remove_depends_on`) |
 | `list_work_items` | List work items with filters |
 | `get_work_item` | Get work item details and history |

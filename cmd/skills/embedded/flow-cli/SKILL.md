@@ -41,6 +41,7 @@ flow items transition <item-id> --transition trn_df_merge --override-checks "<re
 flow items create <instance-id> --title "Use the new API" --depends-on <blocker-id>,<blocker-id>  # waits for these items (blocked_by links); never put depends_on in --fields
 flow items update <item-id> --depends-on <blocker-id> --no-depends-on <other-id>  # add and remove dependencies; "items get" lists them
 flow items create <instance-id> --title "Explain sign-in errors" --tag docs --tag security  # tags: see below
+flow items create <instance-id> --title "Call back" --idempotency-key <key>  # safe to retry: the same key and request give the same item, another request is refused (409)
 flow items update <item-id> --tag ga --untag beta   # add and remove; --set-tags a,b replaces all
 flow items list <instance-id> --tag docs --tag ga   # items with all of these tags; also "items search --tag docs,ga"
 flow instances get <instance-id>                    # lists the tags in use, with counts
