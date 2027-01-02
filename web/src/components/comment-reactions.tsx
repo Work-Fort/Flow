@@ -3,6 +3,7 @@
 // pills, people and picker as on the message in Chat.
 import { createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from 'solid-js';
 import type { CustomMediaAsset, CustomMediaRef, ReactionGroup } from '@workfort/proto';
+import { adoptStyles } from '../lib/adopt-styles';
 import { listen } from '../lib/events';
 import {
   formatReactors,
@@ -22,7 +23,48 @@ import {
 const SEARCH_DEBOUNCE_MS = 150;
 const GLYPH = { 'inline-size': '1.25em', 'block-size': '1.25em', 'object-fit': 'contain', 'vertical-align': 'middle' } as const;
 
-/** Pills and the picker are as high as a thumb wherever there is a touch screen, as in Chat. */
+/**
+ * The add button is the same pill as the small void-reactions beside it, as in
+ * Chat (`.sf-msg__react-add`): keep in step with Voidable's reaction.css.
+ */
+const CSS = `
+.flow-react-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-block-size: var(--void-control-height-sm);
+  margin: 0;
+  padding: 0 var(--void-control-padding-sm);
+  border: var(--void-control-border-width) solid var(--void-control-border);
+  border-radius: var(--void-radius-full);
+  background: var(--void-color-control-fill);
+  color: var(--void-color-text-secondary);
+  cursor: pointer;
+  transition: background var(--void-duration-fast) var(--void-ease-in-out);
+}
+.flow-react-add:hover { background: color-mix(in srgb, var(--void-color-accent) 22%, transparent); }
+.flow-react-add:focus-visible {
+  outline: var(--void-focus-ring-width) solid var(--void-focus-ring-color);
+  outline-offset: var(--void-focus-ring-offset);
+}
+.flow-react-add svg { flex-shrink: 0; inline-size: 20px; block-size: 20px; }
+@media (any-pointer: coarse) {
+  .flow-react-add { position: relative; min-block-size: var(--void-control-height, 2.25rem); }
+  /* The tap area Voidable gives a reaction in a bar, under the controls beside it. */
+  .flow-react-add::before {
+    content: '';
+    position: absolute;
+    z-index: -2;
+    inset: 50% auto auto 50%;
+    translate: -50% -50%;
+    min-inline-size: var(--void-hit-target);
+    min-block-size: var(--void-hit-target);
+  }
+}
+`;
+
+/** Pills are as high as a thumb wherever there is a touch screen, as in Chat. */
 const thumbSized = () =>
   typeof matchMedia === 'function' && matchMedia('(any-pointer: coarse)').matches
     ? { 'min-block-size': 'var(--void-control-height, 2.25rem)' }
@@ -142,6 +184,7 @@ export function CommentReactions(props: Props) {
 }
 
 function Reactions(props: Props & { reads: ReactionReads }) {
+  adoptStyles(CSS);
   const { reads, messageId } = untrack(() => ({ reads: props.reads, messageId: props.messageId }));
   const { base, api } = reads;
   const [groups, setGroups] = createSignal<readonly ReactionGroup[] | undefined>(undefined);
@@ -297,14 +340,17 @@ function Reactions(props: Props & { reads: ReactionReads }) {
             }}
           >
             <void-popover-trigger>
-              <void-button size="sm" variant="ghost" style={thumbSized()} aria-label="Add reaction" title="Add reaction" data-action="add-reaction">
-                <svg style={GLYPH} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="8" cy="8" r="6.25" />
-                  <circle cx="5.8" cy="6.6" r="0.65" fill="currentColor" stroke="none" />
-                  <circle cx="10.2" cy="6.6" r="0.65" fill="currentColor" stroke="none" />
-                  <path d="M5.4 9.7c.65 1 1.55 1.55 2.6 1.55s1.95-.55 2.6-1.55" />
+              <button type="button" class="flow-react-add" aria-label="Add reaction" title="Add reaction" data-action="add-reaction">
+                {/* Tabler "mood-plus" */}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20.985 12.528a9 9 0 1 0 -8.45 8.456" />
+                  <path d="M16 19h6" />
+                  <path d="M19 16v6" />
+                  <path d="M9 10h.01" />
+                  <path d="M15 10h.01" />
+                  <path d="M9.5 15c.658 .64 1.56 1 2.5 1s1.842 -.36 2.5 -1" />
                 </svg>
-              </void-button>
+              </button>
             </void-popover-trigger>
             <void-popover-content>
               <Show when={pickerOpen()}>
