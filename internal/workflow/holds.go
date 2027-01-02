@@ -291,7 +291,14 @@ func (s *Service) holdSpawn(ctx context.Context, inst *domain.WorkflowInstance, 
 // heldQueued reports whether a queued start must wait for a hold, and moves
 // q in or out of the hold wait. A leftover start (SpawnWaitStart) keeps its
 // state so that it can still adopt a running worker after the release.
+//
+// Until Hive was asked for its pauses after a restart, every start waits, but q
+// stays as it is: a hold would forget that q's notice was posted. firstPauseRead
+// tries q again.
 func (s *Service) heldQueued(ctx context.Context, q *domain.QueuedSpawn) bool {
+	if s.pausesUnread() {
+		return true
+	}
 	held, ok := s.startHeld(ctx, q.WorkItemID)
 	switch {
 	case ok && q.WaitingFor != domain.SpawnWaitHold && q.WaitingFor != domain.SpawnWaitStart:

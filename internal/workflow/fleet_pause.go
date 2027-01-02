@@ -107,6 +107,13 @@ func (s *Service) loadFleetPause(ctx context.Context) {
 	s.pause.cur, s.pause.done = last, last.StopsDone
 }
 
+// pausesUnread reports whether Hive was not asked for its pauses yet since Flow started.
+func (s *Service) pausesUnread() bool {
+	s.pause.mu.Lock()
+	defer s.pause.mu.Unlock()
+	return s.pause.reading != nil
+}
+
 // awaitFleetPause waits until Hive was asked for its pauses once.
 func (s *Service) awaitFleetPause(ctx context.Context) {
 	s.pause.mu.Lock()

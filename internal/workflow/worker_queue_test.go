@@ -357,6 +357,33 @@ func TestSpawnQueue_NotifiesOnce(t *testing.T) {
 	}
 }
 
+// After a restart nothing starts until Hive was asked for its pauses. That is not
+// a hold: the start keeps its wait, whose notice is not repeated.
+func TestSpawnQueue_NoticeNotRepeatedWhilePausesAreRead(t *testing.T) {
+	f := newQueueFixture(t, false)
+	f.start(t, "wi_a", domain.PriorityNormal)
+	before, err := f.store.GetQueuedSpawn(t.Context(), "wi_a")
+	if err != nil || !before.Notified {
+		t.Fatalf("queued start = %+v, %v; want it announced", before, err)
+	}
+
+	f.restartFlow(false)
+	f.svc.WithFleetPause(&fakePauses{}).PrepareFleetPause(t.Context())
+	f.ll.attempts = nil
+	f.svc.retryQueuedSpawns(spawnWake{all: true})
+	during, err := f.store.GetQueuedSpawn(t.Context(), "wi_a")
+	if err != nil || during.WaitingFor != before.WaitingFor || during.LastError != before.LastError || !during.Notified {
+		t.Errorf("while the pauses are read: %+v, %v; want %+v", during, err, before)
+	}
+	wantIDs(t, "attempts while the pauses are read", f.ll.attempts)
+
+	f.svc.firstPauseRead()
+	wantIDs(t, "attempts after the read", f.ll.attempts, "wi_a")
+	if msgs := f.chat.all(); len(msgs) != 1 {
+		t.Errorf("notices = %q, want one", msgs)
+	}
+}
+
 // Nodes do not hold each other up.
 func TestSpawnQueue_FullNodeDoesNotBlockOthers(t *testing.T) {
 	f := newQueueFixture(t, false)
