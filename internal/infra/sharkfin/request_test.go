@@ -97,6 +97,36 @@ func TestRequestBodies(t *testing.T) {
 			func(a *Adapter) error {
 				return a.ResolveQuestion(ctx, domain.ChatQuestionResolution{Channel: "flow", Seq: 7, Summary: "Superseded", ResolvedBy: "flow", Silent: true, Withdrawn: true, Source: "flow"})
 			}},
+		{"decision card", "POST /api/v1/channels/flow/ask",
+			`{"question":"Ship?","options":[{"id":"A","label":"Approve","allow_note":true},{"id":"B","label":"Send back","allow_note":true,"requires_note":true}],` +
+				`"attachment_ids":["att_1","att_2"],"media":"att_1",` +
+				`"header":{"title":"Fix it","subtitle":"Workflows · Design review · wi_1","icon":"workflow","action_label":"Open","action_url":"/flow/work-items/wi_1"},` +
+				`"steps":[{"label":"Draft","state":"done"},{"label":"Review","state":"current"},{"label":"Build","state":"upcoming"}]}`,
+			&sharkfinv1.AskQuestionRequest{Question: "Ship?", AttachmentIds: []string{"att_1", "att_2"}, Media: "att_1",
+				Options: []*sharkfinv1.QuestionOption{{Id: "A", Label: "Approve", AllowNote: true}, {Id: "B", Label: "Send back", AllowNote: true, RequiresNote: true}},
+				Header:  &sharkfinv1.PromptHeader{Title: "Fix it", Subtitle: "Workflows · Design review · wi_1", Icon: "workflow", ActionLabel: "Open", ActionUrl: "/flow/work-items/wi_1"},
+				Steps:   []*sharkfinv1.PromptStep{{Label: "Draft", State: "done"}, {Label: "Review", State: "current"}, {Label: "Build", State: "upcoming"}}},
+			func(a *Adapter) error {
+				_, _, err := a.AskQuestion(ctx, domain.ChatQuestion{Channel: "flow", Question: "Ship?", AttachmentIDs: []string{"att_1", "att_2"}, MediaID: "att_1",
+					Options: []domain.ChatQuestionOption{{ID: "A", Label: "Approve", AllowNote: true}, {ID: "B", Label: "Send back", AllowNote: true, RequiresNote: true}},
+					Header:  &domain.ChatQuestionHeader{Title: "Fix it", Subtitle: "Workflows · Design review · wi_1", Icon: "workflow", ActionLabel: "Open", ActionURL: "/flow/work-items/wi_1"},
+					Steps:   []domain.ChatQuestionStep{{Label: "Draft", State: "done"}, {Label: "Review", State: "current"}, {Label: "Build", State: "upcoming"}}})
+				return err
+			}},
+		{"resolve with an outcome", "POST /api/v1/channels/flow/messages/7/a2ui-resolve",
+			`{"summary":"Approved","resolved_by":"kaz","silent":true,"choices":["A"],"source":"flow","outcome":{"verb":"approved","detail":"The work moved to Build.","steps":[{"label":"Build","state":"current"}]}}`,
+			&sharkfinv1.ResolveQuestionRequest{Summary: "Approved", ResolvedBy: "kaz", Silent: proto.Bool(true), Choices: []string{"A"}, Source: "flow",
+				Outcome: &sharkfinv1.PromptOutcome{Verb: "approved", Detail: "The work moved to Build.", Steps: []*sharkfinv1.PromptStep{{Label: "Build", State: "current"}}}},
+			func(a *Adapter) error {
+				return a.ResolveQuestion(ctx, domain.ChatQuestionResolution{Channel: "flow", Seq: 7, Summary: "Approved", ResolvedBy: "kaz", Silent: true, Choices: []string{"A"}, Source: "flow",
+					Outcome: &domain.ChatQuestionOutcome{Verb: "approved", Detail: "The work moved to Build.", Steps: []domain.ChatQuestionStep{{Label: "Build", State: "current"}}}})
+			}},
+		{"outcome", "POST /api/v1/messages/9/a2ui-outcome",
+			`{"outcome":{"verb":"sent back","detail":"The work moved to Draft."},"response_id":"31"}`,
+			&sharkfinv1.UpdatePromptOutcomeRequest{ResponseId: 31, Outcome: &sharkfinv1.PromptOutcome{Verb: "sent back", Detail: "The work moved to Draft."}},
+			func(a *Adapter) error {
+				return a.UpdateQuestionOutcome(ctx, 9, 31, domain.ChatQuestionOutcome{Verb: "sent back", Detail: "The work moved to Draft."})
+			}},
 		// An omitted false would mean silent.
 		{"resolve with a reply", "POST /api/v1/messages/9/a2ui-resolve", `{"summary":"Approved","silent":false}`,
 			&sharkfinv1.ResolveQuestionRequest{Summary: "Approved", Silent: proto.Bool(false)},

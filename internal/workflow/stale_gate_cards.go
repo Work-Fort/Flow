@@ -43,9 +43,9 @@ func (s *Service) withdrawStaleGateCards(ctx context.Context, inst *domain.Workf
 		return
 	}
 	// The card being answered is withdrawn by its answer.
-	skip, _ := ctx.Value(answeringGateCardKey{}).(string)
+	answering := answeringGateCard(ctx)
 	for _, card := range cards {
-		if card.SubjectDigest == subject.Digest || card.ID == skip || !s.withdrawGateCard(ctx, inst, card, actor) {
+		if card.SubjectDigest == subject.Digest || answering.is(card) || !s.withdrawGateCard(ctx, inst, card, actor) {
 			continue
 		}
 		s.postGateCardNotice(ctx, inst, w, card, "edited:"+card.ID, nil,

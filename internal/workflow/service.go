@@ -732,12 +732,6 @@ func (s *Service) advanceApproved(ctx context.Context, g gateAdvance) error {
 		}
 
 		if shouldAdvance {
-			// Select the forward (approval) transition.
-			// Skip the designated rejection branch (if configured).
-			// Among remaining candidates, prefer the first one whose guard passes.
-			// Fall back to highest-position destination when no guards are set.
-			rejectionStepID := currentStep.Approval.RejectionStepID
-
 			// Build guard context for evaluating transition guards.
 			guardCtx := domain.GuardContext{
 				Item:  s.guardItem(ctx, w, itemFields(w)),
@@ -748,43 +742,14 @@ func (s *Service) advanceApproved(ctx context.Context, g gateAdvance) error {
 				},
 			}
 
-			// Build a step position index for fallback tie-breaking.
-			stepPos := make(map[string]int, len(tmpl.Steps))
-			for i := range tmpl.Steps {
-				stepPos[tmpl.Steps[i].ID] = tmpl.Steps[i].Position
-			}
-
 			var chosen *domain.Transition
 			if explicit != nil {
 				if err := s.evaluators.EvaluateGuard(explicit.Guard, guardCtx); err != nil {
 					return recordedBut("approval recorded but auto-advance blocked", err)
 				}
 				chosen = explicit
-			}
-			for i := range tmpl.Transitions {
-				if explicit != nil {
-					break
-				}
-				tr := &tmpl.Transitions[i]
-				if tr.FromStepID != w.CurrentStepID || closesWithoutPublishing(tmpl, tr.ID) || domain.IsSlotRef(tr.RequiredRoleID) {
-					continue
-				}
-				if rejectionStepID != "" && tr.ToStepID == rejectionStepID {
-					continue
-				}
-				if tr.Guard != "" {
-					if err := s.evaluators.EvaluateGuard(tr.Guard, guardCtx); err != nil {
-						// Guard fails or is invalid — skip this candidate.
-						continue
-					}
-					// Guard passes: prefer guard-matched transitions over unguarded ones.
-					chosen = tr
-					break
-				}
-				// Unguarded fallback: pick highest-position destination.
-				if chosen == nil || (chosen.Guard == "" && stepPos[tr.ToStepID] > stepPos[chosen.ToStepID]) {
-					chosen = tr
-				}
+			} else {
+				chosen = s.pickApproval(tmpl, currentStep, guardCtx)
 			}
 
 			var movedAt time.Time
@@ -1056,6 +1021,7 @@ func (s *Service) CheckRequesterKept(ctx context.Context, id string, patch *doma
 //   - domain.ErrNotFound if the work item does not exist
 //   - domain.ErrNotAtGateStep if the item is not currently at a gate step
 //   - domain.ErrSignatureRequired if the gate requires a signature and req has none
+//   - domain.ErrValidation without a comment while an open gate card needs one
 func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.WorkItem, error) {
 	// A rejection waits for an approval that is moving the item, so that it
 	// never sends back an item whose release is just going live.
@@ -1086,6 +1052,9 @@ func (s *Service) RejectItem(ctx context.Context, req RejectRequest) (*domain.Wo
 
 	rejTr, err := s.checkRejection(ctx, tmpl, currentStep, w, req)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireSendBackNote(ctx, w, req.Comment); err != nil {
 		return nil, err
 	}
 

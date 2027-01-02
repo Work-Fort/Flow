@@ -69,6 +69,8 @@ type sharkfinJSONPayload struct {
 	SelectedIDs       []string `json:"selected_ids"`
 	OtherText         *string  `json:"other_text"`
 	Source            string   `json:"source"`
+	Note              string   `json:"note"`
+	ResponseID        flexID   `json:"response_id"`
 }
 
 // sharkfinEnvelopePeek tells the two shapes apart.
@@ -105,6 +107,8 @@ func decodeSharkfinWebhook(body []byte) (sharkfinWebhookPayload, string, error) 
 		ResponderType:     raw.ResponderType,
 		SelectedIDs:       raw.SelectedIDs,
 		Source:            raw.Source,
+		Note:              raw.Note,
+		ResponseID:        int64(raw.ResponseID),
 	}
 	if raw.OtherText != nil {
 		p.OtherText = *raw.OtherText
@@ -140,6 +144,8 @@ func decodeSharkfinStandardWebhook(body []byte, eventType string) (sharkfinWebho
 			SelectedIDs:       m.GetChoices(),
 			OtherText:         m.GetOtherText(),
 			Source:            m.GetSource(),
+			Note:              m.GetNote(),
+			ResponseID:        m.GetResponseId(),
 		}, nil
 	case sharkfinEventMessagePosted:
 		var m sharkfinv1.MessagePosted

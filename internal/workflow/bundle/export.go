@@ -325,10 +325,9 @@ func (x *export) action(a *domain.RuleAction, out *flowv1.WorkflowBundleRuleActi
 		if len(g.For) > 0 || len(g.AttachmentIDs) > 0 || len(g.ItemAttachmentIDs) > 0 {
 			x.leave("rule "+rule+" gate_card", "whom the card is for and its attachments are of this fort; the gate still decides who may answer")
 		}
-		// A card with no options of its own takes a free text answer.
 		card := &flowv1.WorkflowBundleGateCard{
 			ChannelSlot: x.slotFor("channel", strings.TrimSpace(g.Channel), "Channel for updates"), Question: g.Question,
-			AllowOther: g.AllowOther == nil && len(g.Options) == 0 || g.AllowOther != nil && *g.AllowOther,
+			AllowOther: g.AllowOther != nil && *g.AllowOther,
 		}
 		for _, o := range g.Options {
 			if computed(o.Transition) {

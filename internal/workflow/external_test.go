@@ -112,7 +112,7 @@ func TestRules_CopiedOutsideTextIsMarked(t *testing.T) {
 	}
 
 	// A chat answer of an outside person becomes a field.
-	card, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: "wi_in", For: []string{"t-bob"}})
+	card, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: "wi_in", For: []string{"t-bob"}, AllowOther: new(true)})
 	if err != nil {
 		t.Fatal(err)
 	}

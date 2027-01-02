@@ -31,7 +31,7 @@ func TestRequireSignature_Decisions(t *testing.T) {
 	// The card was posted before the gate required signatures.
 	for i, selected := range [][]string{{"A"}, {"B"}} {
 		out, err := f.svc.AnswerGateCard(ctx, GateCardAnswer{QuestionMessageID: card.QuestionMessageID, ReplyMessageID: int64(i + 1),
-			Responder: "kaz", ResponderType: "user", SelectedIDs: selected})
+			Responder: "kaz", ResponderType: "user", SelectedIDs: selected, Note: "redo"})
 		if out != GateCardOutcomeDenied {
 			t.Errorf("card answer %v = %s, %v", selected, out, err)
 		}
@@ -40,7 +40,7 @@ func TestRequireSignature_Decisions(t *testing.T) {
 		t.Errorf("new card: %v", err)
 	}
 	approve := ApproveRequest{WorkItemID: "wi_open", CallerID: "kaz", TransitionID: "tr_publish"}
-	reject := RejectRequest{WorkItemID: "wi_open", CallerID: "kaz"}
+	reject := RejectRequest{WorkItemID: "wi_open", CallerID: "kaz", Comment: "redo"}
 	if _, err := f.svc.ApproveItem(ctx, approve); !errors.Is(err, domain.ErrSignatureRequired) {
 		t.Errorf("unsigned approval: %v", err)
 	}

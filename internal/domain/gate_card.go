@@ -33,6 +33,10 @@ type GateCardOption struct {
 	// AttachmentID is the chat attachment shown with the option. Flow
 	// owns it: it is uploaded from the work item's or the caller's attachment.
 	AttachmentID string `json:"attachment_id,omitempty"`
+	// AllowNote: the choice may come with a note, the comment of the decision.
+	// RequiresNote: it needs one.
+	AllowNote    bool `json:"allow_note,omitempty"`
+	RequiresNote bool `json:"requires_note,omitempty"`
 }
 
 // GateCard is a chat question card that approves or rejects a work item at
@@ -121,6 +125,45 @@ type ChatQuestion struct {
 	// MediaID, when not empty, is the one of AttachmentIDs, a video or a
 	// picture, shown inside the card. A provider that can't show it there posts the card without.
 	MediaID string
+	// Header names what the question is about, and Steps where that is now.
+	Header *ChatQuestionHeader
+	Steps  []ChatQuestionStep
+}
+
+// ChatQuestionHeader names the subject of a question. Its texts are one line of
+// plain text each.
+type ChatQuestionHeader struct {
+	Title    string
+	Subtitle string
+	// Icon is a name that the chat service knows.
+	Icon string
+	// ActionLabel names the link ActionURL: an https URL or a path in the Fort.
+	ActionLabel string
+	ActionURL   string
+}
+
+// States of a ChatQuestionStep.
+const (
+	ChatStepDone     = "done"
+	ChatStepCurrent  = "current"
+	ChatStepUpcoming = "upcoming"
+)
+
+// ChatQuestionStep is one step of a question's subject.
+type ChatQuestionStep struct {
+	Label string
+	State string
+}
+
+// ChatQuestionOutcome says what the answer to a question led to. It is only
+// shown, and is no part of the answer.
+type ChatQuestionOutcome struct {
+	// Verb follows "You" or a name, as in "You approved this."
+	Verb string
+	// Detail is one sentence.
+	Detail string
+	// Steps replace those of the question; empty keeps them.
+	Steps []ChatQuestionStep
 }
 
 // ChatQuestionOption is one option of a ChatQuestion.
@@ -132,6 +175,9 @@ type ChatQuestionOption struct {
 	// A provider that can't show it there shows it with the question.
 	AttachmentID string
 	Video        bool
+	// AllowNote: the choice may come with a note. RequiresNote: it needs one.
+	AllowNote    bool
+	RequiresNote bool
 }
 
 // ChatQuestions is implemented by a ChatProvider that can post question
@@ -196,10 +242,22 @@ type ChatQuestionResolution struct {
 	// Source names who resolved it ("flow"), so that the resulting
 	// a2ui.responded webhook can be told from a real answer.
 	Source string
+	// Outcome, if not nil, is what the decision led to.
+	Outcome *ChatQuestionOutcome
 }
 
 // ChatQuestionResolver is implemented by a ChatProvider that can close
 // question cards. Resolving a card that is already closed is no error.
 type ChatQuestionResolver interface {
 	ResolveQuestion(ctx context.Context, r ChatQuestionResolution) error
+}
+
+// ChatQuestionOutcomes is implemented by a ChatProvider that can show on a
+// question what its answer led to.
+type ChatQuestionOutcomes interface {
+	// UpdateQuestionOutcome sets the outcome shown for answer responseID of a
+	// question Flow asked. The answer itself stays as it is. Repeating it
+	// changes nothing. It returns ErrInvalidState when the question has
+	// another answer, or none.
+	UpdateQuestionOutcome(ctx context.Context, messageID, responseID int64, o ChatQuestionOutcome) error
 }
