@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// `/flow/boards/setup/<template>`: starts a board from an imported workflow.
+// `/flow/boards?setup=<template>`: starts a board from an imported workflow.
 // The workflow says what it needs (its slots, in its author's words) and the
 // person chooses who and what that is in this fort.
 import { createMemo, createSignal, flush, For, onCleanup, Show } from 'solid-js';

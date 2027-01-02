@@ -507,7 +507,7 @@ describe('AppShell action queue routing', () => {
   });
 
   it('sets up a template under Boards and leaves for all boards', async () => {
-    const el = mount('/forts/main/flow/boards/setup/purchases', { fort: 'main' });
+    const el = mount('/forts/main/flow/boards?setup=purchases', { fort: 'main' });
     await tick();
     expect(view(el).getAttribute('data-view')).toBe('setup');
     expect(view(el).getAttribute('data-template')).toBe('purchases');
@@ -521,7 +521,7 @@ describe('AppShell action queue routing', () => {
   });
 
   it('opens the started board in place of the setup page', async () => {
-    const el = mount('/forts/main/flow/boards/setup/purchases', { fort: 'main' });
+    const el = mount('/forts/main/flow/boards?setup=purchases', { fort: 'main' });
     await tick();
     push.mockClear();
     act(el, 'started');

@@ -16,9 +16,10 @@ describe('parseFlowRoute', () => {
 
   it('round-trips the page that sets up a template', () => {
     const target: FlowNavigationTarget = { screen: 'boards', setupTemplate: 'tpl a/b' };
-    expect(formatFlowRoute('/forts/main/flow', target)).toBe('/forts/main/flow/boards/setup/tpl%20a%2Fb');
-    expect(parseFlowRoute('/forts/main/flow/boards/setup/tpl%20a%2Fb')).toEqual(target);
-    expect(parseFlowRoute('/flow/boards/setup')).toEqual({ screen: 'boards' });
+    const url = formatFlowRoute('/forts/main/flow', target);
+    expect(url).toBe('/forts/main/flow/boards?setup=tpl+a%2Fb');
+    expect(parseFlowRoute(url)).toEqual(target);
+    expect(parseFlowRoute('/flow/boards?setup=')).toEqual({ screen: 'boards' });
   });
 
   it('parses canonical /v1/refs work item URLs and instance filters', () => {

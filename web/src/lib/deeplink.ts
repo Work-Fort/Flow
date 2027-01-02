@@ -109,8 +109,9 @@ export interface FlowNavigationTarget {
  *   - `/flow/projects/<id>`
  *   - `/flow/projects/<id>/work-items` (the project's board)
  *   - `/flow/boards` (all boards, optional `?q=<name>`)
- *   - `/flow/boards/setup/<template>` (sets up a board from a template, by ID
- *     or key; where the App Store's "Set up" leads)
+ *   - `/flow/boards?setup=<template>` (sets up a board from a template, by ID
+ *     or key; where the App Store's "Set up" leads. A Flow without this page
+ *     shows all boards)
  *   - `/flow/work-items` (cross-project issue queue: queue facets such as
  *     `?project_id=`, `?instance_id=`, `?assignee=`, `?q=`, plus `?item=<id>`;
  *     `?project=` / `?instance=` are accepted aliases)
@@ -175,7 +176,8 @@ export function parseFlowRoute(raw: string | undefined | null): FlowNavigationTa
       return { screen: 'projects', projectId };
     }
     case 'boards': {
-      if (segments[2] === 'setup' && segments[3]) return { screen: 'boards', setupTemplate: decodeURIComponent(segments[3]) };
+      const setupTemplate = params.get('setup')?.trim();
+      if (setupTemplate) return { screen: 'boards', setupTemplate };
       const q = params.get('q')?.trim();
       return q ? { screen: 'boards', boardQuery: q } : { screen: 'boards' };
     }
@@ -249,7 +251,7 @@ export function formatFlowRoute(base: string, target: FlowNavigationTarget): str
       if (target.newProject) return withQuery(`${base}/projects/new`, [['run', target.runId]]);
       return target.projectId ? `${base}/projects/${enc(target.projectId)}` : `${base}/projects`;
     case 'boards':
-      if (target.setupTemplate) return `${base}/boards/setup/${enc(target.setupTemplate)}`;
+      if (target.setupTemplate) return withQuery(`${base}/boards`, [['setup', target.setupTemplate]]);
       return withQuery(`${base}/boards`, [['q', target.boardQuery?.trim()]]);
     case 'work-items':
       if (target.workItemId) {

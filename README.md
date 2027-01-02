@@ -2510,7 +2510,7 @@ are `ImportTemplateRequest` and `ImportTemplateResponse` in Proto's
   workflow lets the fort choose: `key`, `kind`, `label`, `description`,
   `optional`) and `starter_rules` (the suggested rules, with `slot:<key>` for
   what has to be chosen). Lists of templates leave both out.
-- The web UI fills the slots at `/forts/<fort>/flow/boards/setup/<template>`
+- The web UI fills the slots at `/forts/<fort>/flow/boards?setup=<template>`
   (ID or key), which is where "Set up" in the App Store leads. "Start" saves the
   choices in the template, then adds an instance with the suggested rules and,
   for a workflow with `git-forge` hooks, its repository. An optional slot may
