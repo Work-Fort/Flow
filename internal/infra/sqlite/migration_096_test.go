@@ -11,7 +11,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/infra/storetest"
 )
 
-func TestMigration093_HumanActionBlocked(t *testing.T) {
+func TestMigration096_HumanActionBlocked(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "flow.db")
 	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)")
 	if err != nil {

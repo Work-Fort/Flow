@@ -14,7 +14,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
-// RunBlockedMigration checks migration 093: a database seeded before the
+// RunBlockedMigration checks migration 096: a database seeded before the
 // human-action template had its blocked step ends up with the same template as a
 // fresh one, also when the migration runs twice, with its items where they were,
 // and a step that has the key already stays the only one.
@@ -37,7 +37,7 @@ func RunBlockedMigration(t *testing.T, db *sql.DB, open func(t *testing.T) domai
 		return tmpl
 	}
 	const added = `('trn_ha_block', 'trn_ha_unblock', 'trn_ha_blocked_complete', 'trn_ha_blocked_decline')`
-	again := func() { exec(`DELETE FROM goose_db_version WHERE version_id >= 93`) }
+	again := func() { exec(`DELETE FROM goose_db_version WHERE version_id >= 96`) }
 	// A database seeded before the step existed.
 	forget := func() {
 		exec(`DELETE FROM integration_hooks WHERE transition_id IN ` + added)

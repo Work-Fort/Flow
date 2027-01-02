@@ -10,7 +10,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/infra/storetest"
 )
 
-func TestMigration093_HumanActionBlocked(t *testing.T) {
+func TestMigration096_HumanActionBlocked(t *testing.T) {
 	resetSchema(t, dsn(t))
 	db, err := sql.Open("pgx", dsn(t))
 	if err != nil {

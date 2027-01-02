@@ -215,7 +215,7 @@ const (
 
 // builtinHumanActionTemplate is a task assigned to someone (assigned_agent_id)
 // who completes or declines it, or blocks it while it waits for someone else.
-// Migration 093 gives databases seeded before it the blocked step. Its fields are schemaless; by convention:
+// Migration 096 gives databases seeded before it the blocked step. Its fields are schemaless; by convention:
 // instructions (markdown), action_urls ([{"label", "url"}]), requester (set
 // to the creator when empty), notify_channel, response and due_at.
 func builtinHumanActionTemplate() *domain.WorkflowTemplate {

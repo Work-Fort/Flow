@@ -1,5 +1,5 @@
 -- +goose Up
--- 093_human_action_blocked.sql (PostgreSQL)
+-- 096_human_action_blocked.sql (PostgreSQL)
 -- Adds the step Blocked after Open, with its transitions and their hooks, to an
 -- already-seeded builtin human-action template. Fresh databases get them from
 -- SeedBuiltinTemplates. Items stay where they are. Each part is skipped when its
