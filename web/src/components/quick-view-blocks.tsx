@@ -35,6 +35,8 @@ export interface BlockContext {
   disabled: boolean;
   canWrite: boolean;
   canComment: boolean;
+  /** The item is at an approval step, so its files are what to decide on. */
+  deciding: boolean;
   /** The item can still move, so an answer to it can be sent. */
   answerable: boolean;
   onAssign: (principal: string) => void;
@@ -127,9 +129,17 @@ export function StandardBlocks(props: { ctx: BlockContext }) {
   const hints = createMemo(() => mergeUIConfig(parseUIConfig(ctx().instance?.ui_config), parseUIConfig(ctx().template?.ui_config)).field_hints);
   const hasFields = () => Object.values(others()).some((v) => v !== null && v !== undefined && v !== '') || !!ctx().item.tags?.length;
   const files = () => !ctx().act.attachments() || ctx().act.attachments()!.length > 0 || !!ctx().act.refreshError();
+  const Files = () => (
+    <Show when={files()}>
+      <Block name="files" title="Files">
+        <ItemFiles act={ctx().act} itemId={ctx().item.id} readOnly={!ctx().canComment} keepFiles={!ctx().canWrite} />
+      </Block>
+    </Show>
+  );
   return (
     <>
       <Facts ctx={ctx()} link={links()[0]} />
+      <Show when={ctx().deciding}><Files /></Show>
       <Show when={hasGateSubject(ctx().gate)}>
         <Block name="gate-subject" title="What this gate approves">
           <GateSubject state={ctx().gate} />
@@ -156,11 +166,7 @@ export function StandardBlocks(props: { ctx: BlockContext }) {
           </Show>
         </Block>
       </Show>
-      <Show when={files()}>
-        <Block name="files" title="Files">
-          <ItemFiles act={ctx().act} itemId={ctx().item.id} readOnly={!ctx().canComment} keepFiles={!ctx().canWrite} />
-        </Block>
-      </Show>
+      <Show when={!ctx().deciding}><Files /></Show>
       <Show when={links().length > 1}>
         <Block name="links" title="Links">
           <ul class="flow-qv-links">

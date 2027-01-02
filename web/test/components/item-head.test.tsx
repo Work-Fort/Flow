@@ -52,7 +52,7 @@ async function open(o: Server = {}) {
 }
 
 const callout = (el: Element) => el.querySelector('[data-testid="callout"] void-banner-title')?.textContent;
-const headButtons = (el: Element) => Array.from(el.querySelectorAll('[data-testid="head-actions"] void-button')).map((b) => b.textContent!.trim());
+const headButtons = (el: Element) => Array.from(el.querySelectorAll('[data-testid="head-actions"] void-button')).map((b) => b.textContent!.trim() || b.getAttribute('aria-label'));
 const menu = (el: Element) => Array.from(el.querySelectorAll('[data-testid="head-actions"] void-dropdown-menu-item'));
 
 afterEach(() => vi.unstubAllGlobals());
@@ -132,7 +132,7 @@ describe('work item callout', () => {
 describe('work item head actions', () => {
   it('offers the nearest later step first and the destructive moves last', async () => {
     const { el, calls } = await open();
-    expect(headButtons(el)).toEqual(['Mark fixed', '⋯']);
+    expect(headButtons(el)).toEqual(['Mark fixed', 'More actions']);
     expect(el.querySelector('[data-action="more"]')!.getAttribute('aria-label')).toBe('More actions');
     expect(menu(el).map((i) => i.textContent)).toEqual([
       'Back to reported → reported',
@@ -150,13 +150,13 @@ describe('work item head actions', () => {
 
   it('shows Approve, Reject and the menu at a gate', async () => {
     const { el } = await open({ item: { current_step_id: 'stp_signoff' }, gate: { can_approve: true, can_reject: true } });
-    expect(headButtons(el)).toEqual(['Approve', 'Reject', '⋯']);
+    expect(headButtons(el)).toEqual(['Approve', 'Reject', 'More actions']);
     expect(menu(el).map((i) => i.getAttribute('data-action'))).toEqual(['transition', 'transition', 'add-note', 'edit']);
   });
 
   it('offers no decision at a gate to someone who may not take it', async () => {
     const { el } = await open({ item: { current_step_id: 'stp_signoff' }, gate: {} });
-    expect(headButtons(el)).toEqual(['⋯']);
+    expect(headButtons(el)).toEqual(['More actions']);
   });
 
   it('keeps every row to four controls, also while editing', async () => {

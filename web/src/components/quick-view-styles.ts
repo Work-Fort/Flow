@@ -17,6 +17,7 @@ void-dialog.flow-qv::part(surface) {
 void-dialog.flow-qv::part(close),
 void-drawer.flow-qv-drawer::part(close) { display: none; }
 
+.flow-qv-window { flex: 1; display: flex; flex-direction: column; min-block-size: 0; outline: none; }
 .flow-qv-head {
   flex: none;
   display: grid;
@@ -84,6 +85,8 @@ void-dialog-body.flow-qv-body[data-discussion="hidden"] { grid-template-columns:
   outline-offset: calc(var(--void-focus-ring-width) * -1);
 }
 .flow-qv-block { display: flex; flex-direction: column; gap: var(--void-space-3); min-inline-size: 0; overflow-wrap: anywhere; }
+/* Running text uses the middle, up to a line that still reads well. */
+.flow-qv-block [data-markdown] { --void-measure: 720px; }
 .flow-qv-block > h3 { font-size: var(--void-type-body-size); font-weight: var(--void-weight-semibold); }
 
 .flow-qv-facts {
@@ -96,7 +99,14 @@ void-dialog-body.flow-qv-body[data-discussion="hidden"] { grid-template-columns:
   border-radius: var(--void-radius-lg);
 }
 .flow-qv-facts > div { min-inline-size: 0; }
-.flow-qv-facts dt { color: var(--void-color-text-secondary); font-size: var(--void-text-sm); font-weight: var(--void-weight-normal); }
+.flow-qv-main dt {
+  color: var(--void-color-text-secondary);
+  font-family: inherit;
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-normal);
+  letter-spacing: normal;
+  text-transform: none;
+}
 .flow-qv-facts dd { display: flex; align-items: center; gap: var(--void-space-2); min-block-size: 1.75rem; margin: 0; }
 .flow-qv-facts dd > a, .flow-qv-facts dd > button, .flow-qv-ellipsis { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The picker reads as the name it shows; a press or the keyboard makes it a field. */

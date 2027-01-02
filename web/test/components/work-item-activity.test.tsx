@@ -217,13 +217,20 @@ describe('media gallery', () => {
     expect((mints[0].body as { ids: string[] }).ids).toEqual(['att_vid']);
   });
 
-  it('deletes an attachment after confirmation', async () => {
+  it('deletes an attachment from its menu, after a question', async () => {
     routes();
     mountActivity();
     await tick();
     flush();
-    click(q('[data-attachment="att_log"] [data-action="delete-attachment"]'));
+    const remove = () => q('[data-attachment="att_log"] void-dropdown-menu-item[data-action="delete-attachment"]');
+    expect(remove()!.hasAttribute('destructive')).toBe(true);
+    expect(q('[data-attachment="att_log"] [data-action="more"]')!.getAttribute('aria-label')).toMatch(/^More actions for .+/);
+    click(remove());
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+    expect(q('[data-attachment="att_log"] [data-delete-question]')!.textContent).toContain('Delete this file?');
+    click(q('[data-attachment="att_log"] [data-action="cancel-delete-attachment"]'));
+    expect(q('[data-delete-question]')).toBeNull();
+    click(remove());
     click(q('[data-attachment="att_log"] [data-action="confirm-delete-attachment"]'));
     await tick();
     flush();

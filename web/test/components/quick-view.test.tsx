@@ -87,6 +87,7 @@ interface Opts {
   comments?: ReturnType<typeof comment>[];
   history?: unknown[];
   approvals?: unknown[];
+  attachments?: unknown[];
   gate?: () => unknown;
   /** Answers a move instead of making it. */
   refuse?: (c: Call) => { status: number; body: unknown } | undefined;
@@ -96,7 +97,7 @@ function routes(opts: Opts = {}) {
   let current = opts.item ?? item();
   return mockFetch((c) => {
     const path = c.url.split('?')[0].replace(/^\/v1\//, '');
-    if (path === 'instances/ins_q') return { body: { id: 'ins_q', template_id: 'tpl_q', project_id: 'prj_1', name: 'flow-sdlc', status: 'active' } };
+    if (path === 'instances/ins_q') return { body: { id: 'ins_q', template_id: 'tpl_q', project_id: 'prj_1', name: 'Flow development', status: 'active' } };
     if (path === 'templates/tpl_q') return { body: template };
     const m = path.match(/^items\/(wi_\d)(?:\/(.+))?$/);
     if (!m) return undefined;
@@ -110,7 +111,7 @@ function routes(opts: Opts = {}) {
     if (m[2] === 'comments') return { body: opts.comments ?? [] };
     if (m[2] === 'history') return { body: opts.history ?? [] };
     if (m[2] === 'approvals') return { body: opts.approvals ?? [] };
-    if (m[2] === 'attachments') return { body: [] };
+    if (m[2] === 'attachments') return { body: opts.attachments ?? [] };
     if (m[2] === 'gate') return opts.gate ? { body: opts.gate() } : undefined;
     const refused = opts.refuse?.(c);
     if (refused) return refused;
@@ -198,6 +199,14 @@ describe('quick view window', () => {
     expect(QUICK_VIEW_CSS.split(`@media ${NARROW}`)[1]).toMatch(/inline-size: 100vw;[\s\S]*block-size: 100dvh;/);
   });
 
+  it('takes the focus itself, not its Close button', async () => {
+    routes();
+    await mount();
+    expect(all('[autofocus]')).toEqual([q('.flow-qv-window')]);
+    expect(q('.flow-qv-window')!.getAttribute('tabindex')).toBe('-1');
+    expect(q('.flow-qv-window')!.contains(q('void-dialog-title'))).toBe(true);
+  });
+
   it('closes from its button and with Escape', async () => {
     routes();
     await mount();
@@ -216,7 +225,7 @@ describe('quick view window', () => {
     await mount();
     expect(q('void-dialog-title')!.textContent).toBe('Rotate the key');
     expect(q('void-dialog-description [data-item-id]')!.textContent).toBe('wi_1');
-    expect(q('void-dialog-description')!.textContent).toContain(' · flow-sdlc');
+    expect(q('void-dialog-description')!.textContent).toContain(' · Flow development');
     expect(q('[data-testid="quick-view-step"]')!.textContent).toBe('In progress');
     expect(q('.flow-qv-state [data-priority]')!.textContent).toBe('high');
     const full = q('void-button > a[data-action="open-detail"]')!;
@@ -402,6 +411,45 @@ describe('quick view content', () => {
     expect(el.textContent).not.toContain('fields.response');
     expect(QUICK_VIEW_CSS).toMatch(/\.flow-qv :is\(a\[href\], \.flow-qv-link\), \.flow-qv-drawer a\[href\] \{ text-decoration: none; \}/);
     expect(QUICK_VIEW_CSS).not.toContain('underline');
+  });
+
+  it('shows the assignee by name alone, and the others with their ID in the list', async () => {
+    routes();
+    await mount();
+    const option = (id: string) => q(`void-option[value="${id}"]`)!;
+    expect(option('sub-kaz').getAttribute('label')).toBe('Kaz Walker');
+    expect(option('sub-kaz').textContent).toBe('Kaz Walker (@kaz)');
+    expect(option('agt_dev').hasAttribute('label')).toBe(false);
+    unmount();
+
+    // Assigned by username, which is no option's value.
+    routes({ item: item({ assigned_agent_id: 'flow-dev' }) });
+    await mount();
+    expect(option('flow-dev').getAttribute('label')).toBe('Flow Dev');
+  });
+
+  it('shows the files first at an approval step, and after the fields elsewhere', async () => {
+    const attachments = [
+      { id: 'att_1', work_item_id: 'wi_1', filename: 'window.png', content_type: 'image/png', size_bytes: 2000, source: 'upload', created_at: '2026-12-18T10:00:00Z', url: '/media/att_1' },
+    ];
+    const blocks = () => all('[data-block]').map((b) => b.dataset.block);
+    routes({ attachments });
+    await mount();
+    expect(blocks()).toEqual(['facts', 'instructions', 'description', 'fields', 'files', 'links', 'response']);
+    // Who uploaded it is no news; deleting it is in its menu.
+    expect(q('[data-attachment="att_1"] [data-source]')).toBeNull();
+    expect(q('[data-attachment="att_1"] void-button[color="error"]')).toBeNull();
+    expect(q('[data-attachment="att_1"] void-dropdown-menu-item')!.textContent!.trim()).toBe('Delete');
+    unmount();
+
+    routes({ attachments, item: item({ current_step_id: 'stp_review' }), gate: () => ({ can_approve: true, can_reject: true }) });
+    await mount();
+    expect(blocks()).toEqual(['facts', 'files', 'instructions', 'description', 'fields', 'links', 'response']);
+  });
+
+  it('writes field labels as normal text and lets text run to 720px', () => {
+    expect(QUICK_VIEW_CSS).toMatch(/\.flow-qv-main dt \{[^}]*text-transform: none;/);
+    expect(QUICK_VIEW_CSS).toContain('.flow-qv-block [data-markdown] { --void-measure: 720px; }');
   });
 
   it('reassigns through the picker', async () => {

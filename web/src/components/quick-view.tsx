@@ -325,6 +325,7 @@ function ItemWindow(props: WindowProps) {
     get disabled() { return props.busy || !canWrite(); },
     get canWrite() { return canWrite(); },
     get canComment() { return canComment(); },
+    get deciding() { return isGate(); },
     get answerable() { return canWrite() && !!template() && !terminal(); },
     act,
     gate,
@@ -339,7 +340,8 @@ function ItemWindow(props: WindowProps) {
   const discussion = () => <Discussion act={act} stepName={sName} stepColor={sColor} readOnly={!canComment()} />;
 
   return (
-    <>
+    // Takes the focus as the window opens: the ring then waits for the Tab key.
+    <div class="flow-qv-window" tabindex="-1" autofocus>
       <div class="flow-qv-head">
         <div class="flow-qv-title">
           <void-dialog-title title={title()}>{title()}</void-dialog-title>
@@ -363,7 +365,7 @@ function ItemWindow(props: WindowProps) {
               Open full page
             </a>
           </void-button>
-          <void-button variant="ghost" data-action="close" aria-label="Close" title="Close" autofocus onClick={() => props.close()}>
+          <void-button variant="ghost" data-action="close" aria-label="Close" title="Close" onClick={() => props.close()}>
             <CloseIcon />
           </void-button>
         </div>
@@ -498,7 +500,7 @@ function ItemWindow(props: WindowProps) {
           <void-drawer-body><Show when={drawer()}>{discussion()}</Show></void-drawer-body>
         </void-drawer>
       </Show>
-    </>
+    </div>
   );
 }
 
