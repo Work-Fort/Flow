@@ -2472,6 +2472,43 @@ var tmpl map[string]any
 _, err = c.DoJSON(ctx, http.MethodGet, "/v1/templates/flow-sdlc", nil, &tmpl)
 ```
 
+### Importing published workflows
+
+`POST /v1/templates/import` makes a template from a workflow in a catalog that
+the fort approves. It takes `template:write`, also for a dry run. The messages
+are `ImportTemplateRequest` and `ImportTemplateResponse` in Proto's
+`flow/v1/template_import.proto`, which also lists the reasons for a refusal;
+`workflow_bundle.proto` has the format of a workflow and its limits.
+
+```json
+{
+  "source_id": "cat_7f3a",
+  "entry_id": "release-approval",
+  "expected_digest": "sha256:…",
+  "dry_run": true
+}
+```
+
+- The caller names a catalog, an entry and the digest that they looked at,
+  never a workflow or an address. Flow asks Pylon (`GET /api/catalog-sources`)
+  for the approved catalogs and reads the entry and the workflow on every call,
+  without credentials and without following redirects. Without Pylon nothing
+  can be imported.
+- A dry run checks everything, answers with what the workflow can do and every
+  text that it would send, and adds no template. Import with the `entry_digest`
+  and `bundle_digest` of the dry run, and what is added is what was reviewed.
+- An import adds one template with new IDs and where it came from. It changes
+  no template that exists (`key_taken`; choose another key with
+  `key_override`), and the same import again gives the template it made. It
+  makes no instance, item, rule or grant.
+- Roles, agents, channels and jobs are empty slots, `slot:<key>` in the
+  template. Nobody passes a gate or takes a transition whose role is one, and a
+  hook with one doesn't run. Fill them with `PATCH /v1/templates/{id}`. For a
+  gate that only takes people, that takes a person who signed in.
+- Suggested rules are kept with the template and Flow runs none of them.
+- Texts of the hooks of an imported template take the placeholders of rules,
+  such as `{{item.title}}`, and no `text/template` syntax.
+
 ## Config as code
 
 `github.com/Work-Fort/Flow/pkg/config` is the declarative model of Flow's

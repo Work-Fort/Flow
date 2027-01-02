@@ -38,7 +38,7 @@ func (s *Service) authorizeClose(ctx context.Context, tmpl *domain.WorkflowTempl
 		// gate may let others end the item, but never move it on to a step
 		// that work goes on from.
 		if st.ID == item.CurrentStepID && st.Type == domain.StepTypeGate &&
-			st.Approval != nil && st.Approval.ApproverRoleID != "" && s.identity != nil &&
+			st.Approval != nil && st.Approval.ApproverRoleID != "" && (s.identity != nil || domain.IsSlotRef(st.Approval.ApproverRoleID)) &&
 			(!st.Approval.AllowNonApproverClose || !ends) {
 			if err := s.checkActorHasRole(ctx, caller, st.Approval.ApproverRoleID); err != nil {
 				return err

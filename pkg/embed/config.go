@@ -94,7 +94,7 @@ type Config struct {
 	MTLSSANSuffix string
 
 	// PylonURL is asked, once at the start, for Hive and Sharkfin if their URLs
-	// aren't set. Ceremonies need it.
+	// aren't set. Ceremonies need it, and so do imports of published workflows.
 	PylonURL    string
 	HiveURL     string
 	SharkfinURL string

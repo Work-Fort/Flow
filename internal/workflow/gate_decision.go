@@ -59,6 +59,11 @@ func (s *Service) checkRejection(ctx context.Context, tmpl *domain.WorkflowTempl
 			}
 		}
 	}
+	if rejTr != nil {
+		if err := domain.RequireFilled(rejTr.RequiredRoleID); err != nil {
+			return nil, err
+		}
+	}
 	if rejTr != nil && rejTr.Guard != "" {
 		approved, rejected, err := s.approvalCounts(ctx, tmpl, w, &domain.Approval{AgentID: rejecter, Decision: domain.ApprovalDecisionRejected,
 			ApproverKind: req.Approver.Kind, ApproverPrincipal: req.Approver.Principal})

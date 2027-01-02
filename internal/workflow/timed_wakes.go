@@ -67,6 +67,9 @@ func planTimedWake(tmpl *domain.WorkflowTemplate, item *domain.WorkItem, stepID 
 	if err != nil {
 		return nil, fmt.Errorf("step %q timed_wake: %w", step.Key, err)
 	}
+	if domain.IsSlotRef(tw.AgentID) {
+		return &timedWakePlan{step: step}, nil // nobody chose the agent yet, and the assignee isn't it
+	}
 	p := &timedWakePlan{step: step, At: at, AgentID: firstNonEmpty(tw.AgentID, item.AssignedAgentID)}
 	if at != nil && p.AgentID == "" {
 		return nil, fmt.Errorf("%w: step %q timed_wake: no agent to wake; set agent_id on the step's timed_wake or assign the work item", domain.ErrValidation, step.Key)

@@ -251,6 +251,26 @@ func (t *RuleTemplate) Render(scope map[string]any) string {
 	return b.String()
 }
 
+// Names returns the names that the template looks up, each split at its dots.
+func (t *RuleTemplate) Names() [][]string {
+	var out [][]string
+	for _, p := range t.parts {
+		if p.pipe == nil {
+			continue
+		}
+		args := []templateArg{p.pipe.value}
+		for _, f := range p.pipe.filters {
+			args = append(args, f.args...)
+		}
+		for _, a := range args {
+			if a.path != nil {
+				out = append(out, a.path)
+			}
+		}
+	}
+	return out
+}
+
 // runeCount parses a truncate argument: a non-negative decimal integer.
 func runeCount(s string) (int, bool) {
 	s = strings.TrimSpace(s)

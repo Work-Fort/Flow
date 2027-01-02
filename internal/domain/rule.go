@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // InstanceRule is an instance rule: when its trigger (On) happens and its filter
@@ -635,6 +636,9 @@ func validateAction(a *RuleAction, created bool) error {
 				return fmt.Errorf("post.instance: %w", err)
 			}
 		}
+		if err := refuseSlots("post", append([]string{p.Channel}, p.Mentions...)...); err != nil {
+			return err
+		}
 		for _, s := range append([]string{p.Text, p.Channel}, p.Mentions...) {
 			if err := checkTemplate("post", s); err != nil {
 				return err
@@ -662,11 +666,14 @@ func validateAction(a *RuleAction, created bool) error {
 		if strings.TrimSpace(a.Wake.AgentID) == "" || strings.TrimSpace(a.Wake.Prompt) == "" {
 			return fmt.Errorf("%w: wake needs agent_id and prompt", ErrValidation)
 		}
-		if len(a.Wake.Prompt) > MaxRuleTemplate {
+		if utf8.RuneCountInString(a.Wake.Prompt) > MaxRuleTemplate {
 			return fmt.Errorf("%w: wake.prompt is longer than %d characters", ErrValidation, MaxRuleTemplate)
 		}
 		if strings.Contains(a.Wake.Prompt, "{{") {
 			return fmt.Errorf("%w: wake.prompt is fixed text and takes no {{placeholders}}; the wake's context names the item", ErrValidation)
+		}
+		if err := refuseSlots("wake.agent_id", a.Wake.AgentID); err != nil {
+			return err
 		}
 		return checkTemplate("wake.agent_id", a.Wake.AgentID)
 	}
@@ -684,6 +691,9 @@ func validateRuleGateCard(g *RuleGateCard) error {
 	}
 	if len(g.Options) > maxRuleGateCardOptions {
 		return fmt.Errorf("%w: gate_card has at most %d options", ErrValidation, maxRuleGateCardOptions)
+	}
+	if err := refuseSlots("gate_card.channel", g.Channel); err != nil {
+		return err
 	}
 	templates := append([]string{g.Channel, g.Question}, g.For...)
 	templates = append(templates, g.AttachmentIDs...)
@@ -711,8 +721,19 @@ func validateRuleGateCard(g *RuleGateCard) error {
 	return nil
 }
 
+// refuseSlots refuses a suggested rule of an imported workflow whose channel or agent
+// nobody has chosen yet.
+func refuseSlots(name string, refs ...string) error {
+	for _, ref := range refs {
+		if IsSlotRef(ref) {
+			return fmt.Errorf("%w: %s: choose what %q stands for first", ErrValidation, name, SlotKey(ref))
+		}
+	}
+	return nil
+}
+
 func checkTemplate(name, s string) error {
-	if len(s) > MaxRuleTemplate {
+	if utf8.RuneCountInString(s) > MaxRuleTemplate {
 		return fmt.Errorf("%w: %s is longer than %d characters", ErrValidation, name, MaxRuleTemplate)
 	}
 	if _, err := ParseRuleTemplate(s); err != nil {

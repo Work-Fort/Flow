@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package catalogtest is a catalog of workflows, and the Pylon that approves it, for
+// tests. It works out the digests on its own, so a test doesn't check Flow against Flow.
+package catalogtest
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// Source is the ID of the one approved catalog.
+const Source = "cat_7f3a"
+
+// Catalog serves both at URL.
+type Catalog struct {
+	URL string
+
+	mu       sync.Mutex
+	approved bool
+	entries  map[string]map[string]any
+	bundles  map[string][]byte
+	// swapped are bytes to serve in place of the bundle with a digest.
+	swapped map[string][]byte
+	secrets []string
+}
+
+// New starts a catalog without workflows, which is approved.
+func New(t testing.TB) *Catalog {
+	c := &Catalog{approved: true, entries: map[string]map[string]any{}, bundles: map[string][]byte{}, swapped: map[string][]byte{}}
+	srv := httptest.NewServer(c)
+	t.Cleanup(srv.Close)
+	c.URL = srv.URL
+	return c
+}
+
+// Bundle returns the bytes of a bundle of Proto's contract tests.
+func Bundle(t testing.TB, id string) []byte {
+	t.Helper()
+	dir, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/Work-Fort/Proto").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "contract-tests", "flow_template_import_v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Bundles []struct{ ID, Canonical string }
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range v.Bundles {
+		if b.ID == id {
+			return []byte(b.Canonical)
+		}
+	}
+	t.Fatalf("no bundle %s", id)
+	return nil
+}
+
+// Edit changes a bundle and writes it in its canonical form.
+func Edit(t testing.TB, bundle []byte, change func(doc map[string]any)) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(bundle, &doc); err != nil {
+		t.Fatal(err)
+	}
+	change(doc)
+	return canonical(doc)
+}
+
+// canonical is RFC 8785 for what the tests use: ASCII keys and small integers.
+func canonical(v any) []byte {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+	return bytes.TrimSpace(b.Bytes())
+}
+
+// Digest returns "sha256:<hex>".
+func Digest(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// Publish publishes bundle as version of the workflow id and returns the digests of the
+// entry and the bundle. A key in extra replaces the one of the entry.
+func (c *Catalog) Publish(id, version string, bundle []byte, extra map[string]any) (entryDigest, bundleDigest string) {
+	bundleDigest = Digest(bundle)
+	entry := map[string]any{
+		"id": id, "name": id, "label": "Release approval", "version": version, "tagline": "Approve releases", "description": "Plan, review and release.",
+		"category": "productivity", "author": map[string]any{"name": "Example"}, "license": "Apache-2.0", "bundle_digest": bundleDigest, "bundle_size_bytes": len(bundle),
+	}
+	maps.Copy(entry, extra)
+	// Members that the digest doesn't cover.
+	hashed := maps.Clone(entry)
+	delete(hashed, "bundle_url")
+	entryDigest = Digest(canonical(hashed))
+	if entry["bundle_url"] == nil {
+		entry["bundle_url"] = "/bundles/" + strings.TrimPrefix(bundleDigest, "sha256:") + ".json"
+	}
+	entry["entry_digest"] = entryDigest
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[id], c.bundles[bundleDigest] = entry, bundle
+	return entryDigest, bundleDigest
+}
+
+// Withdraw takes the workflow id back. Its bundle stays where it is.
+func (c *Catalog) Withdraw(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, id)
+}
+
+// Approve changes whether Pylon lists the catalog.
+func (c *Catalog) Approve(yes bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.approved = yes
+}
+
+// Swap serves other bytes at the address of the bundle with digest; nil ends it.
+func (c *Catalog) Swap(digest string, other []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.swapped[digest] = other
+}
+
+// Credentials returns every credential that the catalog, not Pylon, was sent.
+func (c *Catalog) Credentials() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.secrets
+}
+
+// ServeHTTP answers as Pylon and as the catalog.
+func (c *Catalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	switch r.URL.Path {
+	case "/api/services":
+		fmt.Fprint(w, `{"services":[]}`)
+		return
+	case "/api/catalog-sources":
+		list := []any{}
+		if c.approved {
+			list = append(list, map[string]any{"id": Source, "name": "Armory", "url": c.URL + "/catalog.json"})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"catalog_sources": list})
+		return
+	}
+	for _, h := range []string{"Authorization", "Cookie", "X-Api-Key", "Proxy-Authorization"} {
+		if v := r.Header.Get(h); v != "" {
+			c.secrets = append(c.secrets, h+": "+v)
+		}
+	}
+	if id, ok := strings.CutPrefix(r.URL.Path, "/api/v1/workflows/"); ok && c.entries[id] != nil {
+		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": map[string]any{"workflow": c.entries[id]}})
+		return
+	}
+	if name, ok := strings.CutPrefix(r.URL.Path, "/bundles/"); ok {
+		digest := "sha256:" + strings.TrimSuffix(name, ".json")
+		if raw := c.swapped[digest]; raw != nil {
+			_, _ = w.Write(raw)
+			return
+		}
+		if raw := c.bundles[digest]; raw != nil {
+			_, _ = w.Write(raw)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNotFound)
+}

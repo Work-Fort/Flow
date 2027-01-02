@@ -21,6 +21,9 @@ const AuthMethodOIDC = "oidc"
 //     lists it among agentID's roles. Without Hive (no identity provider)
 //     nobody can be shown to hold it, so they don't.
 func (s *Service) checkApproverRole(ctx context.Context, authMethod string, groups []string, agentID, roleID string) error {
+	if err := domain.RequireFilled(roleID); err != nil {
+		return err
+	}
 	if slices.Contains(groups, roleID) {
 		return nil
 	}
@@ -77,7 +80,7 @@ func (s *Service) NewActionChecker(caller ActionCaller) *ActionChecker {
 // approval, it is strict: without Hive only groups count, so role-gated
 // steps never flood every agent's inbox.
 func (c *ActionChecker) HoldsRole(ctx context.Context, roleID string) bool {
-	if roleID == "" {
+	if roleID == "" || domain.IsSlotRef(roleID) {
 		return false
 	}
 	if slices.Contains(c.caller.Groups, roleID) {

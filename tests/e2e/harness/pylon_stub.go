@@ -22,16 +22,25 @@ type PylonService struct {
 // CeremonyOrigin is the one ceremony origin that the Pylon stub has.
 var CeremonyOrigin = map[string]any{"id": "keys", "origin": "https://keys.fort.example", "rp_id": "keys.fort.example", "revision": "7"}
 
-// StartPylonStub serves GET /api/services with the provided service list.
+// StartPylonStub serves GET /api/services with the provided service list, and
+// GET /api/catalog-sources with the catalogs.
 // The list is captured at start time; tests that need to vary the
 // registry must restart the stub.
-func StartPylonStub(services []PylonService) (addr string, stop func()) {
+func StartPylonStub(services []PylonService, catalogs ...*CatalogStub) (addr string, stop func()) {
 	body, _ := json.Marshal(map[string]any{"services": services, "ceremony_origins": []any{CeremonyOrigin}})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/services", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(body)
+	})
+
+	mux.HandleFunc("GET /api/catalog-sources", func(w http.ResponseWriter, _ *http.Request) {
+		list := []any{}
+		for _, c := range catalogs {
+			list = append(list, c.sources()...)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"catalog_sources": list})
 	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

@@ -13,6 +13,11 @@ import (
 )
 
 func (s *Store) CreateTemplate(ctx context.Context, t *domain.WorkflowTemplate) error {
+	return s.createTemplate(ctx, t, nil)
+}
+
+// createTemplate stores t and then runs also, if it isn't nil, in one transaction.
+func (s *Store) createTemplate(ctx context.Context, t *domain.WorkflowTemplate, also func(*sql.Tx) error) error {
 	// Validate that all RejectionStepIDs in gate steps refer to steps in this template.
 	stepIDs := make(map[string]struct{}, len(t.Steps))
 	for i := range t.Steps {
@@ -120,6 +125,11 @@ func (s *Store) CreateTemplate(ctx context.Context, t *domain.WorkflowTemplate) 
 		}
 	}
 
+	if also != nil {
+		if err := also(tx); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -127,8 +137,8 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 	var t domain.WorkflowTemplate
 	var uiCfg sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id, name, description, version, ui_config, created_at, updated_at, key, protected FROM workflow_templates WHERE id = $1", id,
-	).Scan(&t.ID, &t.Name, &t.Description, &t.Version, &uiCfg, &t.CreatedAt, &t.UpdatedAt, &t.Key, &t.Protected)
+		"SELECT id, name, description, version, ui_config, created_at, updated_at, key, protected, EXISTS (SELECT 1 FROM template_imports WHERE template_id = workflow_templates.id) FROM workflow_templates WHERE id = $1", id,
+	).Scan(&t.ID, &t.Name, &t.Description, &t.Version, &uiCfg, &t.CreatedAt, &t.UpdatedAt, &t.Key, &t.Protected, &t.Imported)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: template %q", domain.ErrNotFound, id)
 	}
@@ -239,7 +249,7 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.WorkflowTem
 		if err := hrows.Scan(&h.ID, &h.TemplateID, &h.TransitionID, &h.Event, &h.AdapterType, &h.Action, &cfgStr); err != nil {
 			return nil, fmt.Errorf("scan integration_hook: %w", err)
 		}
-		h.Config = json.RawMessage(cfgStr)
+		h.Config, h.Imported = json.RawMessage(cfgStr), t.Imported
 		t.IntegrationHooks = append(t.IntegrationHooks, h)
 	}
 	if err := hrows.Err(); err != nil {
