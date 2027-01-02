@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/log"
 
@@ -19,8 +21,9 @@ import (
 const (
 	maxCommentBody        = 20000
 	maxCommentAttachments = 20
-	// commentExcerpt is how much of a comment its chat notice shows.
-	commentExcerpt = 280
+	// maxCommentNotice is how many bytes of a comment its chat notice shows,
+	// far below the 1 MiB that Sharkfin accepts for a message.
+	maxCommentNotice = 8000
 	// maxCommentMentions caps the handles a comment's notice pings.
 	maxCommentMentions = 20
 )
@@ -216,6 +219,9 @@ func sameHandle(a, b string) bool {
 // part of an email address.
 var mentionPattern = regexp.MustCompile(`(?:^|[^\p{L}\p{N}\p{M}_…@/.])@([A-Za-z0-9][A-Za-z0-9._-]{0,63})`)
 
+// handlePattern finds every @handle, whatever precedes it.
+var handlePattern = regexp.MustCompile(`@([A-Za-z0-9][A-Za-z0-9._-]{0,63})`)
+
 // domainPattern matches a token that ends like a domain name
 // (`users.noreply.invalid`), which is no handle.
 var domainPattern = regexp.MustCompile(`\.[A-Za-z]+$`)
@@ -240,11 +246,17 @@ func bodyMentions(body string) []string {
 }
 
 // defuseMentions puts a zero-width space after the @ of every handle in s that
-// is not in keep, so that no reader of the text takes it for a mention.
+// is not in keep, so that no reader of the text takes it for a mention. It
+// leaves email addresses and paths alone, but not a handle after an underscore
+// (`_@flow_`), which Sharkfin takes for a mention.
 func defuseMentions(s string, keep []string) string {
 	var b strings.Builder
 	last := 0
-	for _, m := range mentionPattern.FindAllStringSubmatchIndex(s, -1) {
+	for _, m := range handlePattern.FindAllStringSubmatchIndex(s, -1) {
+		before, _ := utf8.DecodeLastRuneInString(s[:m[0]])
+		if m[0] > 0 && (unicode.In(before, unicode.L, unicode.N, unicode.M) || strings.ContainsRune("…@/.", before)) {
+			continue
+		}
 		if slices.Contains(keep, strings.ToLower(strings.TrimRight(s[m[2]:m[3]], "._-"))) {
 			continue
 		}
@@ -254,6 +266,33 @@ func defuseMentions(s string, keep []string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// cleanLines removes control and invisible formatting characters from
+// untrusted text like cleanText, but keeps its line breaks and indentation.
+func cleanLines(s string) string {
+	s = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s)
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n', r == '\t':
+			return r
+		case unicode.IsSpace(r):
+			return ' '
+		case unicode.IsControl(r), unicode.Is(unicode.Cf, r), r == unicode.ReplacementChar:
+			return -1
+		}
+		return r
+	}, s)
+	return strings.TrimRight(strings.TrimLeft(s, "\n"), " \t\n")
+}
+
+// quoteLines renders text as a Markdown blockquote.
+func quoteLines(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRight("> "+line, " \t")
+	}
+	return strings.Join(lines, "\n")
 }
 
 // stripCodeAndQuotes blanks out fenced code blocks, inline code spans and
@@ -399,10 +438,14 @@ func (s *Service) notifyComment(ctx context.Context, w *domain.WorkItem, c *doma
 	if c.Kind == domain.CommentKindReview {
 		text = fmt.Sprintf("📝 %s reviewed %s", mdCode(author, 100), itemLabel(w))
 	}
-	if excerpt := cleanText(c.Body, commentExcerpt); excerpt != "" {
-		// Quoted handles and ones the cut shortened stay in the excerpt, but
-		// only the handles this notice pings may look like mentions.
-		text += ":\n> " + defuseMentions(excerpt, n.Mentions)
+	if body := cleanLines(c.Body); body != "" {
+		// Quoted handles and ones the cut shortened stay in the text, but only
+		// the handles this notice pings may look like mentions.
+		text += ":\n" + quoteLines(defuseMentions(truncate(body, maxCommentNotice), n.Mentions))
+		if len(body) > maxCommentNotice {
+			// The blank line ends the quote, and a code block the cut left open.
+			text += "\n\n(truncated)"
+		}
 	}
 	if k := len(c.AttachmentIDs); k > 0 {
 		text += fmt.Sprintf("\n📎 %d attachment(s)", k)

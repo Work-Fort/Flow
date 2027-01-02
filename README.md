@@ -2148,9 +2148,10 @@ and `If-None-Match` (`304`), `X-Content-Type-Options: nosniff` and a sandboxing
 `Content-Security-Policy`, from disk or streamed from the bucket, so
 `<video src>` and `<img src>` can seek. The signing secret survives restarts.
 
-A comment with `notify_sharkfin` posts a compact notice to the item's linked
-Sharkfin channel (see Gate cards; else its notify channel): the `wi_*` ID, an
-excerpt and the attachment count, pinging an assigned agent and the
+A comment with `notify_sharkfin` posts a notice to the item's linked
+Sharkfin channel (see Gate cards; else its notify channel): the `wi_*` ID, the
+comment quoted with its line breaks (cut after 8,000 bytes, then marked
+"(truncated)") and the attachment count, pinging an assigned agent and the
 `@handles` in the body (not the author), so that agents wake. `@handles` in
 quoted lines (`> ...`) or code ping nobody, and neither does being the item's
 `requester`, or a person assigned to it, unless that person's

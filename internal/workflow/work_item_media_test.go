@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/media"
@@ -256,7 +257,7 @@ func TestComments(t *testing.T) {
 // Being the requester pings nobody; quoted and cut-off handles neither ping
 // nor look like mentions in the notice.
 func TestCommentNoticeMentions(t *testing.T) {
-	pad := strings.Repeat("x", commentExcerpt-6)
+	pad := strings.Repeat("x", maxCommentNotice-6)
 	for _, tc := range []struct {
 		name, kind, body string
 		want             []string
@@ -266,11 +267,13 @@ func TestCommentNoticeMentions(t *testing.T) {
 		{"review", domain.CommentKindReview, "Looks good", nil, "> Looks good"},
 		{"hand-in report", domain.CommentKindSystem, "## Hand-in report", nil, "> ## Hand-in report"},
 		{"explicit", "", "Please decide, @kazw", []string{"kazw"}, "decide, @kazw"},
-		{"quoted", "", "> @kazw wrote this\n\nDone, @flow-lead", []string{"flow-lead"}, "wrote this Done, @flow-lead"},
+		{"quoted", "", "> @kazw wrote this\n\nDone, @flow-lead", []string{"flow-lead"}, "wrote this\n>\n> Done, @flow-lead"},
 		{"quoted and explicit", "", "> @kazw wrote this\n\n@kazw done", []string{"kazw"}, "@kazw done"},
 		{"cut handle", "", pad + " @kazw-agent", []string{"kazw-agent"}, "@\u200bkazw…"},
 		{"cut npm scope", "", pad + " @kazw/auth", nil, "@\u200bkazw…"},
 		{"cut inline code", "", pad[1:] + " `@kazw x`", nil, "`@\u200bkazw…"},
+		{"italic quoted", "", "> _@kazw_ and @x_@kazw\n\nDone", nil, "> > _@\u200bkazw_ and @\u200bx_@\u200bkazw"},
+		{"email", "", "Mail me@kaz.codes", nil, "> Mail me@kaz.codes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGateCardFixture(t)
@@ -292,6 +295,64 @@ func TestCommentNoticeMentions(t *testing.T) {
 				if !slices.Contains(tc.want, h) {
 					t.Errorf("stray @%s in notice %q", h, text)
 				}
+			}
+		})
+	}
+}
+
+// postedComment returns the notice that a comment of flow-dev is posted as.
+func postedComment(t *testing.T, body string, attach bool) domain.ChatNotice {
+	t.Helper()
+	f := newGateCardFixture(t)
+	w := f.item(t, "wi_1", "")
+	c := &domain.WorkItemComment{ID: "cmt_1", WorkItemID: w.ID, AuthorPrincipal: "flow-dev", Body: body}
+	if attach {
+		c.AttachmentIDs = []string{"att_1", "att_2"}
+	}
+	f.svc.notifyComment(context.Background(), w, c)
+	if len(f.chat.notices) != 1 {
+		t.Fatalf("notices = %+v", f.chat.notices)
+	}
+	return f.chat.notices[0]
+}
+
+func TestCommentNoticeKeepsLines(t *testing.T) {
+	long := strings.Repeat("word ", 120) + "end"
+	got := postedComment(t, "Fix these, @flow-lead:\r\n\r\n- one\u202e\x07\n  - two\n\n```go\n\tx := \"@kazw\"\n```\n> @kazw asked\n\n"+long, true)
+	want := ":\n> Fix these, @flow-lead:\n>\n> - one\n>   - two\n>\n> ```go\n> \tx := \"@\u200bkazw\"\n> ```\n> > @\u200bkazw asked\n>\n> " +
+		long + "\n📎 2 attachment(s)"
+	if !strings.HasSuffix(got.Content, want) {
+		t.Errorf("notice = %q, want suffix %q", got.Content, want)
+	}
+	if !slices.Equal(got.Mentions, []string{"flow-lead"}) {
+		t.Errorf("mentions = %v", got.Mentions)
+	}
+	if got.IdempotencyKey != noticeKey("comment:cmt_1", got.Channel) {
+		t.Errorf("idempotency key = %q", got.IdempotencyKey)
+	}
+}
+
+func TestCommentNoticeTruncates(t *testing.T) {
+	const note = "\n\n(truncated)"
+	// A body of exactly the cap is posted whole.
+	full := strings.Repeat("x", maxCommentNotice)
+	if got := postedComment(t, full, false).Content; !strings.HasSuffix(got, "\n> "+full) {
+		t.Errorf("a comment of the cap's length was changed: ends %q", got[len(got)-80:])
+	}
+	for name, body := range map[string]string{
+		"prose":       strings.Repeat("x", maxCommentBody),
+		"multi-byte":  strings.Repeat("é", maxCommentBody/2),
+		"handles":     strings.Repeat("> @a\n", maxCommentBody/5),
+		"short lines": strings.Repeat("x\n", maxCommentBody/2),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := postedComment(t, body, true).Content
+			if !strings.HasSuffix(got, "…"+note+"\n📎 2 attachment(s)") {
+				t.Errorf("notice ends %q", got[len(got)-120:])
+			}
+			// Quote marks and defused handles add to the cap, but never much.
+			if !utf8.ValidString(got) || len(got) > 4*maxCommentNotice {
+				t.Errorf("notice is %d bytes, valid UTF-8: %v", len(got), utf8.ValidString(got))
 			}
 		})
 	}
