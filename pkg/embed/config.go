@@ -45,7 +45,8 @@ type Config struct {
 	// DSN is another name for DatabaseDSN. Set one of them, or both to the same.
 	DSN string
 	// DataDir, when set, is where BotKeysDir ("bot-keys") and MediaDir ("media") are
-	// by default.
+	// by default. With MediaS3 or MediaInDatabase it is not used: Flow then writes no
+	// files, but those that BotKeysDir and AuditSinkFile ask for.
 	DataDir string
 	// PublicURL is the default of WebhookBaseURL. It includes the prefix that the
 	// handler is mounted below, if any.
@@ -107,8 +108,8 @@ type Config struct {
 	// can be handled in the process. It must end a request with its context. It
 	// isn't used for OIDC issuers, GitHub, Nexus and outgoing webhooks.
 	HTTPTransport http.RoundTripper
-	// BotKeysDir is where the keys of bots are kept. Without it and DataDir bots get
-	// none.
+	// BotKeysDir also gets the key of each bot, as a file, for runners that mount it.
+	// Without it a key is only in the answer that creates or rotates it.
 	BotKeysDir string
 	// WebhookBaseURL is the address of the handler for the other services.
 	WebhookBaseURL string
@@ -123,13 +124,13 @@ type Config struct {
 	// MediaDir keeps the attachments of work items, unless MediaS3 or MediaInDatabase
 	// says where else. Without any of these and DataDir there are none.
 	MediaDir string
-	// MediaS3 keeps them in an S3-compatible bucket. Nothing is then written to
-	// MediaDir but the secret, and only without a MediaSigningSecret.
+	// MediaS3 keeps them in an S3-compatible bucket. MediaDir is then ignored.
 	MediaS3 *MediaS3Config
-	// MediaInDatabase keeps them in the database.
+	// MediaInDatabase keeps them in the database. MediaDir is then ignored.
 	MediaInDatabase bool
-	// MediaSigningSecret signs the URLs of attachments. Without it a secret is
-	// created in MediaDir at the first start.
+	// MediaSigningSecret signs the URLs of attachments. MediaS3 and MediaInDatabase
+	// need one. Otherwise, without it, a secret is created in MediaDir at the first
+	// start.
 	MediaSigningSecret string
 	// MediaMaxUploadBytes limits the size of one attachment. Default: 2 GiB.
 	MediaMaxUploadBytes int64
@@ -270,7 +271,11 @@ func (c Config) withDefaults() (Config, error) {
 	case c.DSN != "" && c.DSN != c.DatabaseDSN:
 		return c, errors.New("DatabaseDSN and DSN are both set, and differ")
 	}
-	if c.DataDir != "" {
+	elsewhere := c.MediaS3 != nil || c.MediaInDatabase
+	if elsewhere {
+		// Nothing may end up on a disk that nobody asked for.
+		c.MediaDir = ""
+	} else if c.DataDir != "" {
 		c.BotKeysDir = cmp.Or(c.BotKeysDir, filepath.Join(c.DataDir, "bot-keys"))
 		c.MediaDir = cmp.Or(c.MediaDir, filepath.Join(c.DataDir, "media"))
 	}
@@ -288,14 +293,13 @@ func (c Config) withDefaults() (Config, error) {
 			return c, errors.New("OIDCJWKSURL and OIDCAudience need an OIDCIssuer")
 		}
 	}
-	elsewhere := c.MediaS3 != nil || c.MediaInDatabase
 	switch {
 	case c.MediaS3 != nil && c.MediaInDatabase:
 		return c, errors.New("MediaS3 and MediaInDatabase are both set")
 	case c.MediaSigningSecret != "" && c.MediaDir == "" && !elsewhere:
 		return c, errors.New("MediaSigningSecret needs a MediaDir, DataDir, MediaS3 or MediaInDatabase")
-	case elsewhere && c.MediaSigningSecret == "" && c.MediaDir == "":
-		return c, errors.New("MediaS3 and MediaInDatabase need a MediaSigningSecret, or a MediaDir or DataDir to keep one in")
+	case elsewhere && strings.TrimSpace(c.MediaSigningSecret) == "":
+		return c, errors.New("MediaS3 and MediaInDatabase need a MediaSigningSecret")
 	case c.MediaMaxUploadBytes < 0:
 		return c, errors.New("MediaMaxUploadBytes must not be negative")
 	}

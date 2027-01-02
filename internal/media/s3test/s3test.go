@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,6 +39,8 @@ type Request struct {
 	Presigned bool
 	// Copy is whether it copied an object.
 	Copy bool
+	// Multipart is whether it was a step of a multipart upload.
+	Multipart bool
 	// Authorization and Cookie are whether it had these headers.
 	Authorization, Cookie bool
 	// Received and Sent are how many bytes the request and the answer had.
@@ -51,6 +54,7 @@ type Bucket struct {
 
 	mu      sync.Mutex
 	objects map[string]object
+	uploads map[string]*multipart
 	log     []Request
 	fail    func(Request) int
 	before  func(Request)
@@ -62,9 +66,18 @@ type object struct {
 	etag        string
 }
 
+// multipart is an upload in parts that is neither completed nor aborted.
+type multipart struct {
+	key, contentType string
+	parts            map[int]object
+}
+
+// minPartSize is the least that all parts but the last must have.
+const minPartSize = 5 << 20
+
 // New starts a bucket.
 func New(t testing.TB) *Bucket {
-	b := &Bucket{objects: map[string]object{}}
+	b := &Bucket{objects: map[string]object{}, uploads: map[string]*multipart{}}
 	srv := httptest.NewServer(b)
 	t.Cleanup(srv.Close)
 	b.URL = srv.URL
@@ -114,6 +127,13 @@ func (b *Bucket) Keys(prefix string) []string {
 	return out
 }
 
+// Unfinished returns how many multipart uploads were neither completed nor aborted.
+func (b *Bucket) Unfinished() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.uploads)
+}
+
 // Requests returns what the bucket got since the last call.
 func (b *Bucket) Requests() []Request {
 	b.mu.Lock()
@@ -161,6 +181,7 @@ func (c *counter) Write(p []byte) (int, error) {
 func (b *Bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key, ok := strings.CutPrefix(r.URL.Path, "/"+Name+"/")
 	req := Request{Method: r.Method, Key: key, Presigned: r.URL.Query().Has("X-Amz-Signature"), Copy: r.Header.Get("x-amz-copy-source") != "",
+		Multipart:     r.URL.Query().Has("uploads") || r.URL.Query().Has("uploadId"),
 		Authorization: r.Header.Get("Authorization") != "", Cookie: r.Header.Get("Cookie") != ""}
 	b.mu.Lock()
 	before, fail := b.before, b.fail
@@ -198,7 +219,7 @@ func refuse(w http.ResponseWriter, status int, code string) {
 
 func (b *Bucket) handle(w http.ResponseWriter, r *http.Request, key string) {
 	var body []byte
-	if r.Method == http.MethodPut {
+	if r.Method == http.MethodPut || r.Method == http.MethodPost {
 		var err error
 		if body, err = io.ReadAll(r.Body); err != nil {
 			return // the client went away
@@ -206,6 +227,10 @@ func (b *Bucket) handle(w http.ResponseWriter, r *http.Request, key string) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if q := r.URL.Query(); q.Has("uploads") || q.Has("uploadId") {
+		b.multipart(w, r, key, body)
+		return
+	}
 	old, exists := b.objects[key]
 	switch r.Method {
 	case http.MethodPut:
@@ -250,6 +275,69 @@ func (b *Bucket) handle(w http.ResponseWriter, r *http.Request, key string) {
 			h.Set("Content-Disposition", v)
 		}
 		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(string(old.data)))
+	default:
+		refuse(w, http.StatusMethodNotAllowed, "MethodNotAllowed")
+	}
+}
+
+// multipart handles a step of a multipart upload.
+func (b *Bucket) multipart(w http.ResponseWriter, r *http.Request, key string, body []byte) {
+	q := r.URL.Query()
+	id := q.Get("uploadId")
+	if r.Method == http.MethodPost && q.Has("uploads") {
+		id = fmt.Sprintf("upload %d+/=", len(b.log)) // needs escaping
+		b.uploads[id] = &multipart{key: key, contentType: r.Header.Get("Content-Type"), parts: map[int]object{}}
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0"?><InitiateMultipartUploadResult><UploadId>%s</UploadId></InitiateMultipartUploadResult>`, id)
+		return
+	}
+	up := b.uploads[id]
+	if up == nil || up.key != key {
+		refuse(w, http.StatusNotFound, "NoSuchUpload")
+		return
+	}
+	switch r.Method {
+	case http.MethodPut:
+		n, err := strconv.Atoi(q.Get("partNumber"))
+		if err != nil || n < 1 || n > 10_000 {
+			refuse(w, http.StatusBadRequest, "InvalidArgument")
+			return
+		}
+		up.parts[n] = newObject(body, "")
+		w.Header().Set("ETag", up.parts[n].etag)
+	case http.MethodDelete:
+		delete(b.uploads, id)
+		w.WriteHeader(http.StatusNoContent)
+	case http.MethodPost:
+		var in struct {
+			XMLName xml.Name `xml:"CompleteMultipartUpload"`
+			Part    []struct {
+				PartNumber int
+				ETag       string
+			}
+		}
+		if err := xml.Unmarshal(body, &in); err != nil || len(in.Part) == 0 {
+			refuse(w, http.StatusBadRequest, "MalformedXML")
+			return
+		}
+		var data []byte
+		for i, p := range in.Part {
+			got, ok := up.parts[p.PartNumber]
+			switch {
+			case !ok || got.etag != p.ETag:
+				refuse(w, http.StatusBadRequest, "InvalidPart")
+				return
+			case i > 0 && p.PartNumber <= in.Part[i-1].PartNumber:
+				refuse(w, http.StatusBadRequest, "InvalidPartOrder")
+				return
+			case i < len(in.Part)-1 && len(got.data) < minPartSize:
+				refuse(w, http.StatusBadRequest, "EntityTooSmall")
+				return
+			}
+			data = append(data, got.data...)
+		}
+		delete(b.uploads, id)
+		b.objects[key] = newObject(data, up.contentType)
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0"?><CompleteMultipartUploadResult><ETag>%s</ETag></CompleteMultipartUploadResult>`, b.objects[key].etag)
 	default:
 		refuse(w, http.StatusMethodNotAllowed, "MethodNotAllowed")
 	}

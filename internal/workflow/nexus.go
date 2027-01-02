@@ -2,17 +2,17 @@
 package workflow
 
 import (
+	"bufio"
+	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -1426,93 +1426,145 @@ type nexusArtifactCopyResult struct {
 	itemAttachment *domain.WorkItemAttachment
 }
 
-// copyNexusArtifact streams one artifact from Nexus to a temporary file,
-// checking its size and sha256, and, when the policy takes it, uploads it to
-// chat and stores it on the work item. It returns the chat attachment ID or
-// why it was not attached, and the work item attachment.
+// copyNexusArtifact streams one artifact from Nexus to the work item and to chat, as
+// far as the policy takes it. Flow keeps no copy of its own: each destination gets the
+// end of the file only once its size and sha256 are right (see verifiedReader), so
+// that a bad copy is never completed there. It returns the chat attachment ID or why
+// it was not attached, and the work item attachment.
 func (s *Service) copyNexusArtifact(ctx context.Context, cp nexusArtifactCopy) nexusArtifactCopyResult {
-	jobID, a, policy := cp.jobID, cp.artifact, cp.policy
 	ctx, cancel := context.WithTimeout(ctx, nexusArtifactTimeout)
 	defer cancel()
-	client, err := s.nexus.clientFor(cp.nexusURL)
-	if err != nil {
-		log.Warn("nexus artifact not copied", "job", jobID, "artifact", a.Name, "err", err)
-		return nexusArtifactCopyResult{why: "copy failed"}
-	}
-	rc, err := client.OpenArtifact(ctx, jobID, a.Name)
-	if err != nil {
-		log.Warn("nexus artifact not copied", "job", jobID, "artifact", a.Name, "err", err)
-		if errors.Is(err, domain.ErrNotFound) {
-			return nexusArtifactCopyResult{why: "no longer in Nexus"}
+	var res nexusArtifactCopyResult
+	failed := func(msg string, err error) nexusArtifactCopyResult {
+		log.Warn(msg, "job", cp.jobID, "artifact", cp.artifact.Name, "err", err)
+		switch {
+		case errors.Is(err, errArtifactMismatch):
+			res.why = "copy did not match its sha256"
+		case errors.Is(err, domain.ErrNotFound):
+			res.why = "no longer in Nexus"
+		default:
+			res.why = "copy failed"
 		}
-		return nexusArtifactCopyResult{why: "copy failed"}
+		return res
 	}
-	defer rc.Close()
-	f, err := os.CreateTemp("", "flow-nexus-artifact-*")
+	src, err := s.openNexusArtifact(ctx, cp)
 	if err != nil {
-		log.Warn("nexus artifact not copied", "job", jobID, "artifact", a.Name, "err", err)
-		return nexusArtifactCopyResult{why: "copy failed"}
+		return failed("nexus artifact not copied", err)
 	}
-	defer func() {
-		_ = f.Close()
-		_ = os.Remove(f.Name())
-	}()
-	sum := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, sum), io.LimitReader(rc, a.Bytes+1))
-	if err != nil {
-		log.Warn("nexus artifact not copied", "job", jobID, "artifact", a.Name, "err", err)
-		return nexusArtifactCopyResult{why: "copy failed"}
-	}
-	if n != a.Bytes || !strings.EqualFold(hex.EncodeToString(sum.Sum(nil)), a.SHA256) {
-		log.Warn("nexus artifact does not match its size or sha256; not attached", "job", jobID, "artifact", a.Name, "bytes", n)
-		return nexusArtifactCopyResult{why: "copy did not match its sha256"}
-	}
-	head := make([]byte, 512)
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nexusArtifactCopyResult{why: "copy failed"}
-	}
-	hn, _ := io.ReadFull(f, head)
-	ct := artifactContentType(a.Name, head[:hn])
+	defer func() { src.close() }()
 	// The defaults go by the sniffed content alone, so that a binary is
 	// not attached for its file name.
-	if !policy.MatchesAttach(a.Name) && !policy.MatchesAllowTypes(ct) &&
-		(!policy.IncludesDefaults() || !attachableType(http.DetectContentType(head[:hn]))) {
-		return nexusArtifactCopyResult{}
+	if !cp.policy.MatchesAttach(cp.artifact.Name) && !cp.policy.MatchesAllowTypes(src.contentType) &&
+		(!cp.policy.IncludesDefaults() || !attachableType(http.DetectContentType(src.head))) {
+		return res
 	}
-	var res nexusArtifactCopyResult
-	release, err := s.admitJob(&domain.NexusJob{NexusURL: cp.nexusURL})
-	if err != nil {
-		return nexusArtifactCopyResult{why: "copy failed"}
-	}
-	defer release()
 	if cp.item != nil {
-		if _, err := f.Seek(0, io.SeekStart); err == nil {
-			wa, err := s.AddAttachment(ctx, AddAttachmentRequest{
-				WorkItemID: cp.item.ID, Filename: a.Name, ContentType: ct, Body: f, Size: n,
-				CreatedBy: nexusAttachmentCreator(jobID), Source: domain.AttachmentSourceNexus,
-			})
-			if err != nil {
-				log.Warn("nexus artifact not attached to the work item", "job", jobID, "artifact", a.Name, "work_item", cp.item.ID, "err", err)
-			} else {
-				res.itemAttachment = wa
-			}
+		wa, err := s.AddAttachment(ctx, AddAttachmentRequest{
+			WorkItemID: cp.item.ID, Filename: cp.artifact.Name, ContentType: src.contentType, Body: src, Size: cp.artifact.Bytes,
+			CreatedBy: nexusAttachmentCreator(cp.jobID), Source: domain.AttachmentSourceNexus,
+		})
+		switch {
+		case err == nil:
+			res.itemAttachment = wa
+		case cp.att == nil || errors.Is(err, errArtifactMismatch):
+			return failed("nexus artifact not attached to the work item", err)
+		default:
+			log.Warn("nexus artifact not attached to the work item", "job", cp.jobID, "artifact", cp.artifact.Name, "work_item", cp.item.ID, "err", err)
 		}
 	}
 	if cp.att == nil {
 		return res
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		res.why = "copy failed"
-		return res
+	body := io.Reader(src)
+	switch {
+	case res.itemAttachment != nil:
+		// The stored copy was checked. src stays open: it keeps the server admitted.
+		stored, err := s.media.Store.Open(ctx, res.itemAttachment.StorageKey)
+		if err != nil {
+			return failed("nexus artifact not uploaded to chat", err)
+		}
+		defer stored.Close()
+		body = stored
+	case cp.item != nil:
+		// The work item took some of the stream.
+		src.close()
+		if src, err = s.openNexusArtifact(ctx, cp); err != nil {
+			src = &nexusArtifactStream{}
+			return failed("nexus artifact not uploaded to chat", err)
+		}
+		body = src
 	}
-	id, err := cp.att.UploadAttachment(ctx, cp.channel, path.Base(a.Name), ct, f, n)
+	id, err := cp.att.UploadAttachment(ctx, cp.channel, path.Base(cp.artifact.Name), src.contentType, body, cp.artifact.Bytes)
 	if err != nil {
-		log.Warn("nexus artifact not uploaded to chat", "job", jobID, "artifact", a.Name, "err", err)
-		res.why = "upload failed"
-		return res
+		return failed("nexus artifact not uploaded to chat", err)
 	}
 	res.chatID = id
 	return res
+}
+
+// nexusArtifactStream reads an artifact from its Nexus, which may be blocked until the
+// end of the file is reached. From then on it stays admitted until close.
+type nexusArtifactStream struct {
+	io.Reader
+	head        []byte
+	contentType string
+
+	// An HTTP client may still read a request's body after the server answered, so
+	// close can run at the same time as Read.
+	mu      sync.Mutex
+	closed  bool
+	closers []func()
+}
+
+func (a *nexusArtifactStream) close() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.closed = true
+	for _, c := range a.closers {
+		c()
+	}
+	a.closers = nil
+}
+
+// onClose has close call f. If the stream is closed already, it calls f and returns
+// an error.
+func (a *nexusArtifactStream) onClose(f func()) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		f()
+		return fs.ErrClosed
+	}
+	a.closers = append(a.closers, f)
+	return nil
+}
+
+func (s *Service) openNexusArtifact(ctx context.Context, cp nexusArtifactCopy) (*nexusArtifactStream, error) {
+	client, err := s.nexus.clientFor(cp.nexusURL)
+	if err != nil {
+		return nil, err
+	}
+	rc, err := client.OpenArtifact(ctx, cp.jobID, cp.artifact.Name)
+	if err != nil {
+		return nil, err
+	}
+	a := &nexusArtifactStream{closers: []func(){func() { _ = rc.Close() }}}
+	checked := newVerifiedReader(rc, cp.artifact.Bytes, cp.artifact.SHA256, func() error {
+		release, err := s.admitJob(&domain.NexusJob{NexusURL: cp.nexusURL})
+		if err != nil {
+			return err
+		}
+		return a.onClose(release)
+	})
+	br := bufio.NewReaderSize(checked, 512)
+	if a.head, err = br.Peek(512); err != nil && !errors.Is(err, io.EOF) {
+		a.close()
+		return nil, err
+	}
+	// The buffer is used again once br is read.
+	a.head = bytes.Clone(a.head)
+	a.Reader, a.contentType = br, artifactContentType(cp.artifact.Name, a.head)
+	return a, nil
 }
 
 // --- start and sync ---

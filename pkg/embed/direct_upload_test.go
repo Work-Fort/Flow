@@ -1135,7 +1135,7 @@ func TestUploadsWithoutDirectStorage(t *testing.T) {
 			t.Parallel()
 			f := &uploadFlow{dsn: filepath.Join(t.TempDir(), "flow.db"), bucket: s3test.New(t), quota: newQuota(uploadQuota)}
 			cfg := embed.Config{FortID: "fort", DatabaseDSN: f.dsn, RequireAuth: true, RequirePolicy: true, PolicyContent: uploadPolicy(),
-				DataDir: t.TempDir(), MediaQuota: f.quota, MediaSweepInterval: 50 * time.Millisecond}
+				DataDir: t.TempDir(), MediaSigningSecret: strings.Repeat("s", 32), MediaQuota: f.quota, MediaSweepInterval: 50 * time.Millisecond}
 			change(&cfg, f.bucket)
 			m, err := embed.Start(t.Context(), cfg)
 			if err != nil {
@@ -1163,7 +1163,7 @@ func TestUploadsWithoutDirectStorage(t *testing.T) {
 				}
 				_ = r.Close()
 				f.remove(t, f.item, a.ID)
-				f.wantQuota(t, 0, 0)
+				f.empty(t) // the sweeper may have taken the file first
 			}
 			if _, err := c.UploadAttachment(t.Context(), f.item, "big", "", strings.NewReader(strings.Repeat("x", uploadQuota+1)), uploadQuota+1); err == nil || !strings.Contains(err.Error(), "507") {
 				t.Errorf("upload above the quota: %v", err)

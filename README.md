@@ -4013,6 +4013,9 @@ err = errors.Join(srv.Shutdown(ctx), m.Close(ctx))
   (`?search_path=<schema>` in the DSN).
 - `DataDir` is the parent of the default directories for bot keys (`bot-keys`) and attachments (`media`). `PublicURL` is
   the address other services reach the handler at, including its prefix.
+- With Postgres and `MediaS3` or `MediaInDatabase`, Flow writes nothing to the local disk, not even temporary files, and
+  ignores `DataDir` and `MediaDir`. Only `BotKeysDir` and `AuditSinkFile` still name files to write, if you set them.
+- Without `BotKeysDir` (or a `DataDir` that it follows from), a bot's key is only in the answer that creates or rotates it.
 - `EnableMTLS` or `MTLSSANSuffix` turns on `MTLSHandler()`, for callers that sign in with a client certificate. Serve it
   only on a TLS listener that verifies those (`tls.RequireAndVerifyClientCert`). Otherwise it is nil.
 - `MetricsHandler()` serves the module's own Prometheus metrics, without sign-in. `ReloadPolicy` does what `SIGHUP` does
@@ -4021,7 +4024,9 @@ err = errors.Join(srv.Shutdown(ctx), m.Close(ctx))
 - Without `Nexus`, Flow starts no workers or jobs.
 - `MediaS3` keeps attachments in a bucket, below `Prefix`, which defaults to the `FortID`; with its `Direct`, files go
   [straight to and from the bucket](#direct-uploads-and-downloads). `MediaInDatabase` keeps them in the database. Both need
-  a `MediaSigningSecret`, or a `DataDir` or `MediaDir` to keep one in.
+  a `MediaSigningSecret`.
+- A file whose size isn't known beforehand goes to the bucket as a multipart upload. Flow aborts one that fails, but not
+  after a crash, so give the bucket a lifecycle rule that aborts incomplete multipart uploads.
 - `MediaQuota` accounts for the bytes of all attachments in a quota that other services of the fort can share. Flow
   reserves the size before an upload starts, commits it with the attachment, and releases it once the file is deleted. It
   repeats calls after errors, so each must be idempotent for its ID.

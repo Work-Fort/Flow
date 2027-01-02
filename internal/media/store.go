@@ -41,7 +41,8 @@ func (o Object) ETag() string { return `"` + o.ID + `"` }
 
 // Store keeps the bytes of attachments.
 type Store interface {
-	// Put stores size bytes of r under key.
+	// Put stores r under key: size bytes, or, if size is -1, all there are. If r fails,
+	// nothing is stored, and the error wraps that of r.
 	Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error
 	// Open returns the object's bytes; ErrNotFound when there is none.
 	Open(ctx context.Context, key string) (io.ReadCloser, error)
@@ -143,9 +144,6 @@ func (s *FSStore) Put(_ context.Context, key string, r io.Reader, size int64, _ 
 	}
 	return nil
 }
-
-// AcceptsUnknownSize reports that Put takes a body of unknown size (-1).
-func (s *FSStore) AcceptsUnknownSize() bool { return true }
 
 // Open opens the object's file.
 func (s *FSStore) Open(_ context.Context, key string) (io.ReadCloser, error) {

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -665,22 +664,13 @@ func (s *Service) copyChatAttachment(ctx context.Context, p domain.TokenPerson, 
 	defer f.Body.Close()
 	body, size := io.Reader(f.Body), f.Size
 	if size < 0 {
-		// The upload needs the size: spool the file first.
-		tmp, err := os.CreateTemp("", "flow-gate-card-*")
+		// The upload needs the size.
+		measured, n, done, err := s.measure(ctx, f.Body)
 		if err != nil {
 			return gateCardAttachment{}, err
 		}
-		defer func() {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}()
-		if size, err = io.Copy(tmp, f.Body); err != nil {
-			return gateCardAttachment{}, err
-		}
-		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-			return gateCardAttachment{}, err
-		}
-		body = tmp
+		defer done()
+		body, size = measured, n
 	}
 	newID, err := up.UploadAttachment(ctx, channel, f.Filename, f.ContentType, body, size)
 	if err != nil {
