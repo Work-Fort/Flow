@@ -29,6 +29,11 @@ func (s *Store) CreatePlacedWorkItem(ctx context.Context, w *domain.WorkItem, p 
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.Rollback()
+	if p != nil && p.Once != nil {
+		if err := takeCreateOnce(ctx, tx, w, p.Once); err != nil {
+			return err
+		}
+	}
 	if err := insertWorkItem(ctx, tx, w, p); err != nil {
 		return err
 	}

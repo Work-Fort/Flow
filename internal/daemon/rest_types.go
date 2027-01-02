@@ -413,7 +413,16 @@ type CreateWorkItemInput struct {
 		AfterItemID     string          `json:"after_item_id,omitempty" doc:"Place right after this item of the same milestone and bucket"`
 		Tags            []string        `json:"tags,omitempty" doc:"Tags, at most 10: 1 to 32 letters, digits or hyphens each; stored in lowercase"`
 		DependsOn       []string        `json:"depends_on,omitempty" doc:"IDs of the work items this one waits for; each becomes a blocked_by link. Needs work_item:read on them. A depends_on key in fields is taken the same way and not stored."`
+		// Checked by the handler, which answers 400.
+		IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Makes a retry safe: at most 128 bytes, printable characters only. It counts per caller and instance. The same key with the same request answers 200 with the item created first, and with another request 409; neither creates an item."`
 	}
+}
+
+// CreateWorkItemOutput has status 201 for a new work item and 200 when the same
+// request with the same idempotency key already created it.
+type CreateWorkItemOutput struct {
+	Status int
+	Body   workItemResponse
 }
 
 type PatchWorkItemInput struct {

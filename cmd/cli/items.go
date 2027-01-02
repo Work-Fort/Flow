@@ -283,7 +283,7 @@ func reviewFlagSummary(fields json.RawMessage) string {
 }
 
 func newItemsCreateCmd(opts *cliOptions) *cobra.Command {
-	var title, desc, descFile, agentID, priority, fieldsInline, fieldsFile string
+	var title, desc, descFile, agentID, priority, fieldsInline, fieldsFile, idempotencyKey string
 	var dependsOn, tags []string
 	var plan planFlags
 	cmd := &cobra.Command{
@@ -330,6 +330,12 @@ its job names as {{field.NAME}} must be strings: write "90", not 90. See
 			if ids := domain.SplitItemIDs(dependsOn); len(ids) > 0 {
 				payload["depends_on"] = ids
 			}
+			if c.Flags().Changed("idempotency-key") {
+				if idempotencyKey == "" {
+					return errors.New("--idempotency-key must not be empty")
+				}
+				payload["idempotency_key"] = idempotencyKey
+			}
 			if err := plan.placePayload(c, payload); err != nil {
 				return err
 			}
@@ -359,6 +365,7 @@ its job names as {{field.NAME}} must be strings: write "90", not 90. See
 	cmd.Flags().StringVar(&fieldsFile, "fields-file", "", "Read JSON fields from file (or - for stdin)")
 	cmd.Flags().StringSliceVar(&tags, "tag", nil, "Tag, such as docs or security: letters, digits and hyphens, at most 10; repeat it or separate tags with commas")
 	cmd.Flags().StringSliceVar(&dependsOn, "depends-on", nil, "ID of a work item this one waits for; repeat it or separate IDs with commas")
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Makes a retry safe: the same key with the same request prints the item created first, and with another request fails (at most 128 bytes, per caller and instance)")
 	plan.bindPlace(cmd, false)
 	_ = cmd.MarkFlagRequired("title")
 	return cmd
