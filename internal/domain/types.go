@@ -56,9 +56,12 @@ type WorkflowTemplate struct {
 	// SetProtected changes Protected on UpdateTemplate, which ignores that
 	// field itself, so that a writer holding a stale template cannot clear the
 	// mark. It is never stored or returned.
-	SetProtected *bool     `json:"-"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	SetProtected *bool `json:"-"`
+	// Imported: the template came from a catalog, so its texts are never rendered
+	// with text/template. Only GetTemplate sets it.
+	Imported  bool      `json:"-"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type Step struct {
@@ -130,6 +133,8 @@ type IntegrationHook struct {
 	AdapterType  string          `json:"adapter_type"`
 	Action       string          `json:"action"`
 	Config       json.RawMessage `json:"config,omitempty"`
+	// Imported: see WorkflowTemplate.Imported.
+	Imported bool `json:"-"`
 }
 
 type WorkflowInstance struct {
@@ -387,6 +392,7 @@ const (
 	AuditEventForgeCommitApproved   AuditEventType = "forge_commit_approved"
 	AuditEventForgeUnapprovedMerge  AuditEventType = "forge_unapproved_merge"
 	AuditEventForgeHookFailed       AuditEventType = "forge_hook_failed"
+	AuditEventTemplateImported      AuditEventType = "template_imported"
 	AuditEventReleasePromoted       AuditEventType = "release_promoted"
 	AuditEventGitHubWebhookReceived AuditEventType = "github_webhook_received"
 	AuditEventGitHubPRSynced        AuditEventType = "github_pr_synced"

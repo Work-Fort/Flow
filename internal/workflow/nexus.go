@@ -208,6 +208,19 @@ type nexusHookConfig struct {
 	Artifacts *domain.NexusArtifactPolicy `json:"artifacts,omitempty"`
 }
 
+// emptyJobSlot returns the key of the slot that the config of a submit_job hook has in
+// place of its job, or "".
+func emptyJobSlot(config json.RawMessage) string {
+	var cfg struct {
+		Job any `json:"job"`
+	}
+	_ = json.Unmarshal(config, &cfg)
+	if ref, ok := cfg.Job.(string); ok && domain.IsSlotRef(ref) {
+		return domain.SlotKey(ref)
+	}
+	return ""
+}
+
 // nexusInstanceConfig is an instance's "nexus" integration config.
 type nexusInstanceConfig struct {
 	// Owner is the job owner when the job document has none. Jobs with an
@@ -362,6 +375,10 @@ func nexusJobID(itemID string, seq int) string {
 // recorded on the item (last_hook_error) and in the audit log; `flow items
 // sync` submits a job that failed to submit again.
 func (s *Service) submitNexusJob(ctx context.Context, inst *domain.WorkflowInstance, h domain.IntegrationHook, item *domain.WorkItem, rec *domain.TransitionHistory) {
+	if slot := emptyJobSlot(h.Config); slot != "" {
+		log.Info("nexus hook skipped: its job is not chosen yet", "work_item", item.ID, "slot", slot)
+		return
+	}
 	if s.nexus == nil {
 		err := errors.New("nexus submit_job: Nexus is not configured (--nexus-jobs-url)")
 		log.Warn("nexus hook skipped", "work_item", item.ID, "err", err)

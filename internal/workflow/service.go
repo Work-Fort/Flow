@@ -356,6 +356,9 @@ func (s *Service) TransitionItem(ctx context.Context, req TransitionRequest) (*d
 	if w.CurrentStepID != tr.FromStepID {
 		return nil, domain.ErrInvalidTransition
 	}
+	if err := domain.RequireFilled(tr.RequiredRoleID); err != nil {
+		return nil, err
+	}
 
 	if req.Authorize != nil && transitionHasAction(tmpl, tr.ID, "merge_pr") {
 		if err := req.Authorize(ctx, MergeCapability); err != nil {
@@ -759,7 +762,7 @@ func (s *Service) advanceApproved(ctx context.Context, g gateAdvance) error {
 					break
 				}
 				tr := &tmpl.Transitions[i]
-				if tr.FromStepID != w.CurrentStepID || closesWithoutPublishing(tmpl, tr.ID) {
+				if tr.FromStepID != w.CurrentStepID || closesWithoutPublishing(tmpl, tr.ID) || domain.IsSlotRef(tr.RequiredRoleID) {
 					continue
 				}
 				if rejectionStepID != "" && tr.ToStepID == rejectionStepID {
@@ -920,6 +923,17 @@ func (s *Service) checkApprover(ctx context.Context, tmpl *domain.WorkflowTempla
 		}
 		if explicit == nil {
 			return nil, fmt.Errorf("%w: %s is not an approval transition of step %s", domain.ErrInvalidTransition, transitionID, step.Key)
+		}
+	}
+	if explicit != nil {
+		if err := domain.RequireFilled(explicit.RequiredRoleID); err != nil {
+			return nil, err
+		}
+	} else if len(candidates) > 0 {
+		first := candidates[0]
+		candidates = slices.DeleteFunc(candidates, func(tr *domain.Transition) bool { return domain.IsSlotRef(tr.RequiredRoleID) })
+		if len(candidates) == 0 {
+			return nil, domain.RequireFilled(first.RequiredRoleID)
 		}
 	}
 	approved, rejected, err := s.approvalCounts(ctx, tmpl, w, &domain.Approval{AgentID: actor.AgentID, Decision: domain.ApprovalDecisionApproved,
@@ -1415,6 +1429,9 @@ func (s *Service) loadCurrentContext(ctx context.Context, w *domain.WorkItem) (*
 // checkActorHasRole returns nil if agentID has roleID, domain.ErrPermissionDenied
 // if they do not, or a wrapped error if Hive is unreachable.
 func (s *Service) checkActorHasRole(ctx context.Context, agentID, roleID string) error {
+	if err := domain.RequireFilled(roleID); err != nil {
+		return err
+	}
 	roles, err := s.identity.GetAgentRoles(ctx, agentID)
 	if err != nil {
 		return fmt.Errorf("resolve actor roles: %w", err)

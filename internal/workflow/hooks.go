@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/workflow/bundle"
 )
 
 type hookConfig struct {
@@ -125,6 +126,11 @@ type hookOverrides struct {
 func (s *Service) runPreCommitHooks(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, item *domain.WorkItem, transitionID string, ov hookOverrides) error {
 	if tmpl == nil || item == nil {
 		return nil
+	}
+	if tr := findTransition(tmpl, transitionID); tr != nil {
+		if err := domain.RequireFilled(tr.RequiredRoleID); err != nil {
+			return err
+		}
 	}
 	if transitionPublishes(tmpl, transitionID) {
 		if err := s.pinPeerPublish(ctx, tmpl, inst, item, transitionID, &ov); err != nil {
@@ -252,12 +258,16 @@ func (s *Service) fireChatPostMessage(ctx context.Context, inst *domain.Workflow
 	if err := json.Unmarshal(h.Config, &cfg); err != nil {
 		return
 	}
+	if domain.IsSlotRef(cfg.Channel) {
+		log.Info("chat hook skipped: its channel is not chosen yet", "work_item", item.ID, "hook", h.ID, "slot", domain.SlotKey(cfg.Channel))
+		return
+	}
 	channel := firstNonEmpty(strings.TrimSpace(cfg.Channel), stringField(item.Fields, "notify_channel"),
 		stringField(item.Fields, "reply_channel"), instanceConfig(inst, "chat").Channel)
 	if channel == "" || cfg.Template == "" {
 		return
 	}
-	content := renderTemplate(cfg.Template, item)
+	content := s.renderHookText(ctx, h, cfg.Template, item)
 	mentions := hookMentions(cfg.MentionField, item)
 	if len(mentions) > 0 && strings.TrimSpace(cfg.MentionField) == "requester" {
 		dir := s.listPrincipals(ctx)
@@ -501,7 +511,7 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if msg == "" {
 			msg = fmt.Sprintf("Flow update for %s", item.Title)
 		} else {
-			msg = renderTemplate(msg, item)
+			msg = s.renderHookText(ctx, h, msg, item)
 		}
 		return forge.AddComment(ctx, repo, num, msg)
 
@@ -801,6 +811,41 @@ func mustMarshalJSON(v any) json.RawMessage {
 		return json.RawMessage("{}")
 	}
 	return b
+}
+
+// renderHookText renders the text of h. The text of an imported template came from
+// someone else, so it never reaches text/template: only Flow's own grammar, over the
+// item alone.
+func (s *Service) renderHookText(ctx context.Context, h domain.IntegrationHook, text string, item *domain.WorkItem) string {
+	if !h.Imported {
+		return renderTemplate(text, item)
+	}
+	return domain.RenderRuleTemplate(text, map[string]any{"item": s.itemScope(ctx, item)})
+}
+
+// CheckImportedHooks refuses, for a template that came from a catalog, a hook text that
+// isn't in the grammar in which renderHookText renders it.
+func CheckImportedHooks(t *domain.WorkflowTemplate) error {
+	if !t.Imported {
+		return nil
+	}
+	for i, h := range t.IntegrationHooks {
+		var cfg hookConfig
+		if len(h.Config) > 0 {
+			_ = json.Unmarshal(h.Config, &cfg)
+		}
+		for _, text := range []string{cfg.Template, cfg.Comment} {
+			parsed, err := domain.ParseRuleTemplate(text)
+			if err == nil {
+				err = bundle.ItemTemplate(parsed)
+			}
+			if err != nil {
+				return fmt.Errorf("%w: integration_hooks[%d] (%s %s): the text of an imported template only takes placeholders such as {{item.title}}: %v",
+					domain.ErrValidation, i, h.AdapterType, h.Action, err)
+			}
+		}
+	}
+	return nil
 }
 
 // renderTemplate replaces {{item.title}} and {{item.priority}} placeholders

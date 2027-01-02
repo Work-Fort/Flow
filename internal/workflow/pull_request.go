@@ -274,9 +274,6 @@ func (s *Service) linkedPullRequest(ctx context.Context, workItemID, adapter str
 // checkPublishRole requires the role the template demands for publishing: that
 // of the transition carrying the open_pr hook, or of the gate in front of it.
 func (s *Service) checkPublishRole(ctx context.Context, tmpl *domain.WorkflowTemplate, actorID string) error {
-	if s.identity == nil {
-		return nil
-	}
 	for _, tr := range tmpl.Transitions {
 		if !transitionHasAction(tmpl, tr.ID, "open_pr") {
 			continue
@@ -291,7 +288,7 @@ func (s *Service) checkPublishRole(ctx context.Context, tmpl *domain.WorkflowTem
 				}
 			}
 		}
-		if role == "" {
+		if role == "" || s.identity == nil && !domain.IsSlotRef(role) {
 			continue
 		}
 		if err := s.checkActorHasRole(ctx, actorID, role); err != nil {

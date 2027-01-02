@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	flowDaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/infra/catalog"
 	hiveinfra "github.com/Work-Fort/Flow/internal/infra/hive"
 	"github.com/Work-Fort/Flow/internal/infra/provisioncaller"
 	pyloninfra "github.com/Work-Fort/Flow/internal/infra/pylon"
@@ -78,7 +79,7 @@ func (p Config) Connect(cfg *flowDaemon.ServerConfig) error {
 		if found := p.discover(cfg); found.BaseURL != "" {
 			hive = found
 		}
-		p.setCeremonyOrigins(cfg)
+		p.setPylonReaders(cfg)
 	}
 	if hive.BaseURL != "" {
 		setHiveReaders(cfg, hive)
@@ -204,17 +205,19 @@ func setHiveReaders(cfg *flowDaemon.ServerConfig, hive svcclient.Config) {
 	}
 }
 
-func (p Config) setCeremonyOrigins(cfg *flowDaemon.ServerConfig) {
+// setPylonReaders sets what Flow asks Pylon for on every use: the origins of ceremonies
+// and the approved catalogs.
+func (p Config) setPylonReaders(cfg *flowDaemon.ServerConfig) {
 	pc := p.Pylon
 	if pc.BaseURL = p.PylonURL; pc.ClientCert == "" && pc.Token == "" {
 		pc.Token = p.ServiceToken
 	}
 	origins, err := pyloninfra.NewOrigins(pc)
 	if err != nil {
-		log.Error("hardware-key ceremonies are off: Pylon can't be addressed", "err", err)
+		log.Error("hardware-key ceremonies and imports of workflows are off: Pylon can't be addressed", "err", err)
 		return
 	}
-	cfg.CeremonyOrigins = origins
+	cfg.CeremonyOrigins, cfg.CatalogSources, cfg.WorkflowCatalog = origins, origins, catalog.New()
 }
 
 // reportNoSharkfin shows in the health why chat is off. Flow asks Pylon only

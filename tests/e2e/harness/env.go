@@ -16,6 +16,7 @@ import (
 type EnvOption func(*envCfg)
 
 type envCfg struct {
+	catalogs    []*CatalogStub
 	backend     string // "sqlite" (default) or "postgres"
 	ownDB       bool
 	stubRuntime bool
@@ -52,6 +53,11 @@ func WithNexusURL(url string) EnvOption {
 // WithEnvPolicyFile passes --policy-file to the daemon.
 func WithEnvPolicyFile(path string) EnvOption {
 	return func(c *envCfg) { c.policyFile = path }
+}
+
+// WithEnvCatalog makes c a catalog that the fort approves.
+func WithEnvCatalog(c *CatalogStub) EnvOption {
+	return func(cfg *envCfg) { cfg.catalogs = append(cfg.catalogs, c) }
 }
 
 // WithEnvMTLS enables the dedicated TLS 1.3 mTLS listener on the daemon.
@@ -160,7 +166,7 @@ func NewEnv(t testing.TB, opts ...EnvOption) *Env {
 		{Name: "hive", BaseURL: hiveBase, Label: "Hive", Route: "/hive"},
 		{Name: "sharkfin", BaseURL: sharkfinBase, Label: "Sharkfin", Route: "/sharkfin"},
 	}
-	pylonAddr, stopPylon := StartPylonStub(pylonServices)
+	pylonAddr, stopPylon := StartPylonStub(pylonServices, cfg.catalogs...)
 
 	var daemonOpts []DaemonOption
 	if cfg.stubRuntime {

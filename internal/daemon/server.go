@@ -102,6 +102,10 @@ type ServerConfig struct {
 	// CeremonyOrigins reads the origins that ceremonies may use; nil turns
 	// ceremonies off.
 	CeremonyOrigins ceremony.Origins
+	// CatalogSources reads the approved catalogs, and WorkflowCatalog the workflows in
+	// them; nil refuses to import any.
+	CatalogSources  domain.CatalogSources
+	WorkflowCatalog domain.WorkflowCatalog
 	Hive            Hive
 	// Sharkfin is nil without chat.
 	Sharkfin Sharkfin
@@ -514,6 +518,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	})
 
 	registerTemplateRoutes(api, cfg.Store, svc, authz)
+	registerTemplateImportRoute(mux, workflow.TemplateImporter{
+		Store: cfg.Store, Sources: cfg.CatalogSources, Catalog: cfg.WorkflowCatalog, Evaluators: cfg.Evaluators, Version: cfg.Version,
+	}, authz)
 	registerInstanceRoutes(api, cfg.Store, svc, authz)
 	registerBoardRoutes(api, cfg.Store, authz)
 	registerWorkItemRoutes(api, cfg.Store, svc, authz)
@@ -734,6 +741,8 @@ func NewServer(cfg ServerConfig) (*http.Server, *scheduler.Scheduler) {
 		Evaluators:              cfg.Evaluators,
 		OIDCIssuer:              cfg.OIDCIssuer,
 		CeremonyOrigins:         cfg.CeremonyOrigins,
+		CatalogSources:          cfg.CatalogSources,
+		WorkflowCatalog:         cfg.WorkflowCatalog,
 		Provisioning:            cfg.Provisioning,
 		ExternalNamespaces:      cfg.ExternalNamespaces,
 		ExternalIssuers:         cfg.ExternalIssuers,

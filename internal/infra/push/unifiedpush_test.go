@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/infra/publicnet"
 )
 
 func TestPublicAddr(t *testing.T) {
@@ -26,8 +27,8 @@ func TestPublicAddr(t *testing.T) {
 		},
 	} {
 		for _, a := range addrs {
-			if publicAddr(netip.MustParseAddr(a)) != want {
-				t.Errorf("publicAddr(%s) = %v", a, !want)
+			if publicnet.Public(netip.MustParseAddr(a)) != want {
+				t.Errorf("Public(%s) = %v", a, !want)
 			}
 		}
 	}

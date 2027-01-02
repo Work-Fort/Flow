@@ -34,8 +34,26 @@ type ExpressionEngine interface {
 	// CheckExpression returns the type of the expression's result, or why it
 	// doesn't compile.
 	CheckExpression(env ExpressionEnv, expression string) (ExpressionType, error)
-	// CompileExpression prepares the expression for evaluation.
+	// CompileExpression prepares the expression for evaluation, which fails when
+	// it costs too much.
 	CompileExpression(env ExpressionEnv, expression string) (Expression, error)
+	// InspectExpression says what the expression is made of, or why it doesn't
+	// compile.
+	InspectExpression(env ExpressionEnv, expression string) (ExpressionInfo, error)
+}
+
+// ExpressionInfo is what an expression is made of.
+type ExpressionInfo struct {
+	Type ExpressionType
+	// Nodes counts its parts, with macros expanded, and Depth how deep they nest.
+	Nodes, Depth int
+	// Reads are the variables of the environment that it uses, each followed by the
+	// constant names of the fields it takes from it, such as [item fields risk].
+	Reads [][]string
+	// Names are all field names and string constants in it.
+	Names []string
+	// ComputedKey: it looks up a map or list with a key that is no constant.
+	ComputedKey bool
 }
 
 // Expression is a compiled expression.
