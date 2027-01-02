@@ -452,6 +452,9 @@ func newTwoForts(t *testing.T) *twoForts {
 // quiet checks that, of all items of the target, only those that this fort created
 // got a worker or ran a rule. It creates one more in each instance and waits for
 // its worker and rule, so whatever an earlier event started has started too.
+// It waits until the workers run: Flow replaces a worker that it stopped in the
+// middle of starting (TestWorkerStart_SurvivesFlowRestart), so a restart right
+// after quiet would count as one more worker created.
 func (f *twoForts) quiet(when string) {
 	f.Helper()
 	for _, inst := range []string{f.board, f.fixes} {
@@ -459,15 +462,15 @@ func (f *twoForts) quiet(when string) {
 			"fields": map[string]any{"combine_repo": "app", "combine_branch": "main"}}), http.StatusCreated, "").str("id"))
 	}
 	slices.Sort(f.locals)
-	workers := func() []string {
-		vms, _, _ := f.nexus.snapshot()
-		return slices.Sorted(maps.Keys(vms))
-	}
 	var want []string
 	for _, id := range f.locals {
 		want = append(want, "worker-"+strings.ReplaceAll(id, "_", "-"))
 	}
 	slices.Sort(want)
+	running := func() bool {
+		vms, _, _ := f.nexus.snapshot()
+		return !slices.ContainsFunc(want, func(name string) bool { return vms[name] != "running" })
+	}
 	announced := func() []string {
 		var out []string
 		for _, m := range f.targetFlow.Sharkfin.Messages() {
@@ -478,9 +481,9 @@ func (f *twoForts) quiet(when string) {
 		slices.Sort(out)
 		return out
 	}
-	eventually(f.T, when+": workers and rules of the local items", func() bool { return len(workers()) >= len(want) && len(announced()) >= len(f.locals) })
-	_, _, created := f.nexus.snapshot()
-	if got := workers(); !slices.Equal(got, want) || created != len(want) {
+	eventually(f.T, when+": workers and rules of the local items", func() bool { return running() && len(announced()) >= len(f.locals) })
+	vms, _, created := f.nexus.snapshot()
+	if got := slices.Sorted(maps.Keys(vms)); !slices.Equal(got, want) || created != len(want) {
 		f.Fatalf("%s: workers %v (%d created), want only %v", when, got, created, want)
 	}
 	if got := announced(); !slices.Equal(got, f.locals) {
