@@ -33,6 +33,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/wakecontroller"
 	"github.com/Work-Fort/Flow/internal/webhookout"
 	"github.com/Work-Fort/Flow/internal/workflow"
+	"github.com/Work-Fort/Flow/internal/workflow/bundle"
 	flowweb "github.com/Work-Fort/Flow/web"
 )
 
@@ -532,6 +533,9 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		Store: cfg.Store, Sources: cfg.CatalogSources, Catalog: cfg.WorkflowCatalog, Evaluators: cfg.Evaluators, Version: cfg.Version,
 	}, authz)
 	registerTemplateAdvisoriesRoute(mux, advisories, authz)
+	registerTemplateSharingRoutes(mux, templateSharing{
+		store: cfg.Store, checker: bundle.Checker{Evaluators: cfg.Evaluators}, svc: svc, sources: cfg.CatalogSources, authz: authz,
+	})
 	registerInstanceRoutes(api, cfg.Store, svc, authz)
 	registerBoardRoutes(api, cfg.Store, authz)
 	registerWorkItemRoutes(api, cfg.Store, svc, authz)

@@ -49,10 +49,11 @@ func localTemplate() (*domain.WorkflowTemplate, []domain.InstanceRule) {
 
 func TestExportHasNothingOfTheFort(t *testing.T) {
 	tmpl, rules := localTemplate()
-	b, left, err := checker().Export(tmpl, rules)
+	x, err := checker().Export(tmpl, rules)
 	if err != nil {
 		t.Fatal(err)
 	}
+	b, left := x.Bundle, x.Left
 	raw, err := bundle.Encode(b)
 	if err != nil {
 		t.Fatal(err)
@@ -88,8 +89,8 @@ func TestExportHasNothingOfTheFort(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"role_mappings", "protected", "step review-gate allowed_approvers", "hook promote_release on release", "hook post on release",
-		"hook post_message on release", "ui_config", "rule hand-over", "rule target", "hook submit_job on submit settings",
+		"role_mappings", "protected", "steps[1].approval.allowed_approvers", "steps[0].timed_wake.agent_id", "transitions[0].required_role_id",
+		"integration_hooks[0].config", "integration_hooks[3]", "integration_hooks[4]", "integration_hooks[5]", "ui_config", "rules[2]", "rules[3]",
 	} {
 		if !parts[want] {
 			t.Errorf("%q is not reported as left out: %v", want, left)
@@ -100,8 +101,8 @@ func TestExportHasNothingOfTheFort(t *testing.T) {
 func TestExportRefusesWhatItCannotKeep(t *testing.T) {
 	tmpl, _ := localTemplate()
 	tmpl.Transitions[0].Guard = `actor.agent_id == "agt_local"`
-	if b, _, err := checker().Export(tmpl, nil); err == nil {
-		t.Errorf("exported without the guard: %v", b)
+	if x, err := checker().Export(tmpl, nil); err == nil {
+		t.Errorf("exported without the guard: %v", x.Bundle)
 	}
 }
 
@@ -110,10 +111,11 @@ func TestExportOfAnImport(t *testing.T) {
 	contract(t, "flow_template_import_v1.json", &v)
 	b := decode(t, v.Bundles[1].Canonical)
 	tmpl := bundle.Template(b, func(prefix string) string { return prefix + "_" })
-	again, _, err := checker().Export(tmpl, nil)
+	x, err := checker().Export(tmpl, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	again := x.Bundle
 	if len(again.Hooks) != len(b.Hooks) || len(again.PreviewScreens) != 0 || again.Steps[2].Approval.ApproverRoleSlot != again.Transitions[2].RequiredRoleSlot {
 		t.Errorf("exported %v", again)
 	}

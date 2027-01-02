@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-export type Screen = 'inbox' | 'projects' | 'boards' | 'work-items' | 'milestones' | 'agents' | 'audit' | 'settings';
+export type Screen = 'inbox' | 'projects' | 'boards' | 'work-items' | 'milestones' | 'agents' | 'audit' | 'settings' | 'share';
 
 /**
  * Facets of the cross-project issue queue (`/flow/inbox`, `/flow/work-items`),
@@ -71,6 +71,10 @@ export interface DeepLinkDetail {
   hash?: string;
 }
 
+/** The pages to share a workflow, by their path after `/share`. */
+export const SHARE_PAGES = ['names', 'screens', 'steps', 'effects', 'connections'] as const;
+export type SharePage = (typeof SHARE_PAGES)[number];
+
 export interface FlowNavigationTarget {
   screen: Screen;
   projectId?: string;
@@ -86,6 +90,12 @@ export interface FlowNavigationTarget {
   scopeId?: string;
   /** Work items: the per-instance board instead of the cross-project queue. */
   board?: boolean;
+  /** Share: the workflow, by ID or key. */
+  templateId?: string;
+  /** Share: a page of it; the first one without. */
+  sharePage?: SharePage;
+  /** Share, names and screens: the group of texts or the example that is open. */
+  shareText?: string;
   /** Boards list: search by name. */
   boardQuery?: string;
   /** Boards: the page that sets up a new board from this template (ID or key). */
@@ -112,6 +122,10 @@ export interface FlowNavigationTarget {
  *   - `/flow/boards?setup=<template>` (sets up a board from a template, by ID
  *     or key; where the App Store's "Set up" leads. A Flow without this page
  *     shows all boards)
+ *   - `/flow/templates/<id>/share[/names|screens|steps|effects|connections]`
+ *     (share a workflow to the store, optional `?instance_id=<id>` for the
+ *     board whose rules go along, and `?text=<texts>` under `names`
+ *     and `screens`)
  *   - `/flow/work-items` (cross-project issue queue: queue facets such as
  *     `?project_id=`, `?instance_id=`, `?assignee=`, `?q=`, plus `?item=<id>`;
  *     `?project=` / `?instance=` are accepted aliases)
@@ -180,6 +194,16 @@ export function parseFlowRoute(raw: string | undefined | null): FlowNavigationTa
       if (setupTemplate) return { screen: 'boards', setupTemplate };
       const q = params.get('q')?.trim();
       return q ? { screen: 'boards', boardQuery: q } : { screen: 'boards' };
+    }
+    case 'templates': {
+      if (!segments[2] || segments[3] !== 'share') return null;
+      const target: FlowNavigationTarget = { screen: 'share', templateId: decodeURIComponent(segments[2]) };
+      const page = SHARE_PAGES.find((p) => p === segments[4]);
+      if (page) target.sharePage = page;
+      const text = params.get('text');
+      if ((page === 'names' || page === 'screens') && text) target.shareText = text;
+      if (queryInstance) target.instanceId = queryInstance;
+      return target;
     }
     case 'work-items': {
       if (segments[2]) {
@@ -253,6 +277,12 @@ export function formatFlowRoute(base: string, target: FlowNavigationTarget): str
     case 'boards':
       if (target.setupTemplate) return withQuery(`${base}/boards`, [['setup', target.setupTemplate]]);
       return withQuery(`${base}/boards`, [['q', target.boardQuery?.trim()]]);
+    case 'share':
+      if (!target.templateId) return `${base}/boards`;
+      return withQuery(`${base}/templates/${enc(target.templateId)}/share${target.sharePage ? `/${target.sharePage}` : ''}`, [
+        ['instance_id', target.instanceId],
+        ['text', target.sharePage === 'names' || target.sharePage === 'screens' ? target.shareText : undefined],
+      ]);
     case 'work-items':
       if (target.workItemId) {
         return withQuery(`${base}/work-items/${enc(target.workItemId)}`, [['project_id', target.projectId]]);

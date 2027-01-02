@@ -24,6 +24,7 @@ type minimalBotStore struct {
 	domain.RuntimeSettingsStore
 	domain.SetupGrantStore
 	domain.FleetPauseStore
+	domain.ShareDraftStore
 	domain.NexusOriginsStore // unused
 	domain.ProvisionedStore
 	domain.PushStore // unused
