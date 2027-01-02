@@ -19,12 +19,18 @@ import (
 	"github.com/Work-Fort/Flow/internal/infra/sharkfin"
 )
 
+// templateStore is both template stores. They share GetTemplateImport, so a fake that
+// embedded each of them on its own would have it twice.
+type templateStore interface {
+	domain.TemplateImportStore
+	domain.TemplateAdvisoryStore
+}
+
 // minimalFakeStore satisfies domain.Store for project tests.
 // Only the methods exercised by registerProjectRoutes are implemented;
 // others panic so tests fail loudly if unexpected methods are called.
 type minimalFakeStore struct {
-	domain.TemplateImportStore
-	domain.TemplateAdvisoryStore
+	templateStore
 	domain.RuntimeSettingsStore
 	domain.SetupGrantStore
 	domain.FleetPauseStore
