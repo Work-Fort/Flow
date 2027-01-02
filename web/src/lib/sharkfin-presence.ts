@@ -8,8 +8,6 @@ import { GetSessionResponseSchema, HandleSchema, UserPresenceSchema, type Handle
 import { getAPIBase } from '../client';
 import { decodeWire } from './wire';
 
-export type PresenceStatus = 'online' | 'away' | 'offline';
-
 export interface PersonProfile {
   kind: 'person';
   username: string;
@@ -17,7 +15,9 @@ export interface PersonProfile {
   type: string;
   /** The role handle that led to this person. */
   heldHandle?: string;
-  status: PresenceStatus;
+  online: boolean;
+  /** As Chat sends it: "working", "active", "idle", "waking" or empty. Open. */
+  state: string;
   workItem?: string;
   lastSeen?: Date;
   /** Not in Chat's answer yet (UserPresence has no such fields). */
@@ -112,7 +112,8 @@ function person(p: UserPresence): MentionProfile {
     username: p.username,
     type: p.type,
     heldHandle: p.resolvedHandle || undefined,
-    status: !p.online ? 'offline' : p.state === 'idle' ? 'away' : 'online',
+    online: p.online,
+    state: p.state,
     workItem: p.workItem || undefined,
     lastSeen: p.lastSeen && timestampDate(p.lastSeen),
   };

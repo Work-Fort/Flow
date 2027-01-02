@@ -175,6 +175,9 @@ describe('TestMarkdownMentionJourney', () => {
   const people: [string, string, Chat, string[], string[]][] = [
     ['a person', 'sam', { '/api/v1/presence/sam': { body: { username: 'sam', type: 'user', online: true, state: 'idle', last_seen: SEEN } } }, ['sam', 'user', 'Away', 'Last seen'], ['Holds', 'Model', 'Harness']],
     ['an agent', 'dev', { '/api/v1/presence/dev': { body: { username: 'dev', type: 'agent', online: true, state: 'working', work_item: 'wi_9' } } }, ['dev', 'Agent', 'Working', 'wi_9'], ['Online', 'Last seen']],
+    ['an agent without a state', 'dev', { '/api/v1/presence/dev': { body: { username: 'dev', type: 'agent', online: true } } }, ['Agent', 'Idle'], ['Online', 'Working']],
+    ['an agent that starts', 'dev', { '/api/v1/presence/dev': { body: { username: 'dev', type: 'agent', state: 'waking' } } }, ['Agent', 'Waking'], ['Offline']],
+    ['an idle service', 'ci', { '/api/v1/presence/ci': { body: { username: 'ci', type: 'service', online: true, state: 'idle' } } }, ['bot', 'Online'], ['Away', 'Idle']],
     ['a held role', 'hive', { '/api/v1/presence/hive': { body: { username: 'hive-lead', type: 'agent', resolved_handle: 'hive' } } }, ['hive-lead', 'Agent', 'Holds @hive', 'Offline'], []],
     ['a role nobody holds', 'design', { '/api/v1/handles/design': { body: { slug: 'design', mode: 'exclusive' } } }, ['@design', 'Nobody holds this role right now'], ['Offline']],
     ['a group', 'team', { '/api/v1/handles/team': { body: { slug: 'team', mode: 'broadcast', members: ['ann', 'bob'] } } }, ['@team', 'Group', '2 members'], ['ann', 'Offline']],
@@ -236,7 +239,7 @@ describe('TestMarkdownMentionJourney', () => {
       flush();
       return [...host.querySelectorAll('dt, dd')].map((d) => d.textContent);
     };
-    const dev = { kind: 'person', username: 'dev', type: 'agent', status: 'online' } as const;
+    const dev = { kind: 'person', username: 'dev', type: 'agent', online: true, state: 'working' } as const;
     expect(rows(dev)).toEqual([]);
     expect(rows({ ...dev, model: 'claude-opus-5-6' })).toEqual(['Model', 'claude-opus-5-6']);
   });
