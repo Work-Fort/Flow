@@ -4,6 +4,7 @@ package schedules
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -138,7 +139,7 @@ func (s *Service) resumeStarts(ctx context.Context) error {
 		s.starts.mu.Lock()
 		after := s.starts.served[id]
 		s.starts.mu.Unlock()
-		wakes, err := s.PendingWakes(ctx, id, after, now)
+		wakes, err := s.startingWakes(ctx, id, after, now)
 		if err != nil {
 			return fmt.Errorf("read waiting wakes: %w", err)
 		}
@@ -266,7 +267,7 @@ func (s *Service) start(ctx context.Context, agentID string, st *agentStart) {
 		settled(0)
 		return
 	}
-	wakes, err := s.PendingWakes(ctx, agentID, 0, s.now())
+	wakes, err := s.startingWakes(ctx, agentID, 0, s.now())
 	if err != nil {
 		log.Warn("schedules: waiting wakes not read", "agent", agentID, "err", err, "retry_in", retry(0))
 		return
@@ -321,12 +322,18 @@ func (s *Service) start(ctx context.Context, agentID string, st *agentStart) {
 	}
 }
 
+// startingWakes is PendingWakes without the wakes that start no agent.
+func (s *Service) startingWakes(ctx context.Context, agentID string, afterSeq int64, now time.Time) ([]*domain.AgentWake, error) {
+	wakes, err := s.PendingWakes(ctx, agentID, afterSeq, now)
+	return slices.DeleteFunc(wakes, func(w *domain.AgentWake) bool { return w.OnlineOnly }), err
+}
+
 // StartNeeded reports whether agentID still has to be started for a wake that
 // waits here, and whether that may happen now: not while Hive is switching the
 // agent on or off. An agent that is switched off needs no start; Hive starts it
 // when it is switched on again. It is a pendingwakes.Needed.
 func (s *Service) StartNeeded(ctx context.Context, agentID string) (needed, now bool, err error) {
-	wakes, err := s.PendingWakes(ctx, agentID, 0, s.now())
+	wakes, err := s.startingWakes(ctx, agentID, 0, s.now())
 	if err != nil {
 		return true, false, err
 	}

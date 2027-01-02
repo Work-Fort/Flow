@@ -8,4 +8,5 @@ import (
 )
 
 func TestSchedules(t *testing.T)         { storetest.RunSchedules(t, openTestStore) }
+func TestResourceShares(t *testing.T)    { storetest.RunResourceShares(t, openTestStore) }
 func TestScheduleWorkItems(t *testing.T) { storetest.RunScheduleWorkItems(t, openTestStore) }

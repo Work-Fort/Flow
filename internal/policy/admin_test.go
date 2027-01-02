@@ -29,7 +29,7 @@ func TestAdminImpliesAllNonSuperAdminCapabilities(t *testing.T) {
 	}
 	for _, c := range []string{
 		CapSettingsRead, CapSettingsWrite, "project:write", "instance:write", "template:write", CapWorkItemWrite,
-		"forge:merge", "bot:manage", "audit:read", CapPolicyRead, CapPolicyOperate, future,
+		"forge:merge", "bot:manage", "audit:read", CapPolicyRead, CapPolicyOperate, CapWakeResourceShare, future,
 	} {
 		if _, known := KnownCapabilities[c]; !known || mustBeNamed(c) {
 			t.Errorf("%s is not a capability that an admin gets", c)

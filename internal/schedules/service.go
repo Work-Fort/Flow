@@ -271,7 +271,8 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-// Purge deletes the expired wakes and the old acknowledged ones.
+// Purge deletes the expired wakes, the old acknowledged ones and the old
+// records of shared resources.
 func (s *Service) Purge(ctx context.Context) {
 	now := s.now()
 	n, err := s.cfg.Store.PurgeAgentWakes(ctx, now, now.Add(-s.cfg.AckedRetention))
@@ -279,6 +280,9 @@ func (s *Service) Purge(ctx context.Context) {
 		log.Warn("schedules: purge wakes", "err", err)
 	} else if n > 0 {
 		log.Debug("schedules: purged wakes", "count", n)
+	}
+	if _, err := s.cfg.Store.PurgeResourceShares(ctx, now.Add(-resourceShareRetention)); err != nil {
+		log.Warn("schedules: purge resource shares", "err", err)
 	}
 }
 

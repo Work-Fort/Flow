@@ -26,6 +26,8 @@ func (s *purgeStore) PurgeAgentWakes(context.Context, time.Time, time.Time) (int
 	return 0, nil
 }
 
+func (*purgeStore) PurgeResourceShares(context.Context, time.Time) (int64, error) { return 0, nil }
+
 // The first purge comes after PurgeInterval, not while the daemon starts.
 func TestRunPurgesAfterInterval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
