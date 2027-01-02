@@ -2155,9 +2155,10 @@ and comments from before this was recorded have no `sharkfin_notice`.
 The reactions to a comment are those of that message: one set, which Sharkfin keeps and both show. The web UI and
 `flow items react` call Sharkfin themselves (`/api/v1/messages/{message_id}/reactions`), signed in as the person or agent
 who uses them. Flow has no endpoint for reactions and never reads or changes them with its own Sharkfin identity, so
-whoever may not read the channel sees none. The web UI reads them for the comments in view, and again when its window gets
-the focus. It finds Sharkfin next to Flow behind the same gateway (`.../api/flow` and `.../api/sharkfin`) and shows no
-reactions without one. The CLI takes:
+whoever may not read the channel sees none. The web UI reads them for all comments of an item together
+(`POST /api/v1/messages/reactions/batch`, up to 100 messages each), and again when its window gets the focus; from a
+Sharkfin without that endpoint it reads them one by one, for the comments in view. It finds Sharkfin next to Flow behind
+the same gateway (`.../api/flow` and `.../api/sharkfin`) and shows no reactions without one. The CLI takes:
 
 | Variable | |
 |---|---|

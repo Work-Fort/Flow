@@ -191,7 +191,7 @@ export function CommentContent(p: { act: ItemActivity; c: Comment; row: () => HT
           </For>
         </void-actions>
       </Show>
-      <Show when={reactionMessage(c())}>{(id) => <CommentReactions messageId={untrack(id)} row={p.row} />}</Show>
+      <Show when={reactionMessage(c())}>{(id) => <CommentReactions reads={act().reactionReads()} messageId={untrack(id)} row={p.row} />}</Show>
     </Show>
   );
 }

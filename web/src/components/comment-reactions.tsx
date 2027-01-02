@@ -8,15 +8,16 @@ import {
   formatReactors,
   groupSelector,
   isDenied,
+  NotReadError,
   pickerEntries,
   QUICK_REACTIONS,
   reactionKey,
-  sharkfinReactionsAPI,
   SharkfinAPIError,
+  type ReactionReads,
+  type ReactionRow,
   type ReactionSelector,
   type SharkfinReactionsAPI,
 } from '../lib/sharkfin-reactions';
-import { sharkfinBase } from '../lib/sharkfin-presence';
 
 const SEARCH_DEBOUNCE_MS = 150;
 const GLYPH = { 'inline-size': '1.25em', 'block-size': '1.25em', 'object-fit': 'contain', 'vertical-align': 'middle' } as const;
@@ -124,8 +125,10 @@ function EmojiPicker(props: { base: string; api: SharkfinReactionsAPI; onSelect:
 }
 
 interface Props {
+  /** Shared by the item's comments; undefined without Chat. */
+  reads: ReactionReads | undefined;
   messageId: number;
-  /** The comment's row: its reactions are read once it is in view. */
+  /** The comment's row: once one is in view, the item's reactions are read. */
   row: () => Element | undefined;
 }
 
@@ -134,13 +137,13 @@ interface Props {
  * viewer may not read the message.
  */
 export function CommentReactions(props: Props) {
-  const base = sharkfinBase();
-  return <Show when={base}>{(b) => <Reactions base={untrack(b)} messageId={props.messageId} row={props.row} />}</Show>;
+  const reads = untrack(() => props.reads);
+  return <Show when={reads}>{(r) => <Reactions reads={untrack(r)} messageId={props.messageId} row={props.row} />}</Show>;
 }
 
-function Reactions(props: Props & { base: string }) {
-  const { base, messageId } = untrack(() => ({ base: props.base, messageId: props.messageId }));
-  const api = sharkfinReactionsAPI(base);
+function Reactions(props: Props & { reads: ReactionReads }) {
+  const { reads, messageId } = untrack(() => ({ reads: props.reads, messageId: props.messageId }));
+  const { base, api } = reads;
   const [groups, setGroups] = createSignal<readonly ReactionGroup[] | undefined>(undefined);
   const [me, setMe] = createSignal('');
   /** Chat let the viewer read, but not react. */
@@ -149,24 +152,31 @@ function Reactions(props: Props & { base: string }) {
 
   let gone = false;
   let inView = false;
+  let loaded = false;
   let reading = false;
   let changes = 0;
   const changing = new Set<string>();
   let queue: Promise<void> = Promise.resolve();
 
-  async function read() {
+  /** `wanted`: whether to ask for it even if Chat has no batches. */
+  async function read(wanted = () => inView) {
     if (reading || gone) return;
     reading = true;
     const before = changes;
     try {
-      const [name, list] = await Promise.all([api.viewer(), api.list(messageId)]);
+      const [name, list] = await Promise.all([api.viewer(), reads.list(messageId, wanted)]);
+      loaded = true;
       // A change since then has brought newer reactions.
       if (gone || changes !== before) return;
       setMe(name);
       setGroups(list);
     } catch (err) {
       // While Chat is away, what was read before stays.
-      if (!gone && isDenied(err)) setGroups(undefined);
+      if (err instanceof NotReadError) loaded = false;
+      else if (isDenied(err)) {
+        loaded = true;
+        if (!gone) setGroups(undefined);
+      }
     } finally {
       reading = false;
     }
@@ -183,7 +193,7 @@ function Reactions(props: Props & { base: string }) {
       if (err instanceof SharkfinAPIError && (err.status === 403 || err.status === 409)) setReadOnly(true);
       // Show what Chat has, or nothing if the viewer lost access.
       reading = false;
-      await read();
+      await read(() => true);
     }
   }
 
@@ -199,34 +209,26 @@ function Reactions(props: Props & { base: string }) {
     queue = queue.then(() => change(selector, !mine)).finally(() => changing.delete(key));
   }
 
-  const refresh = () => {
-    if (inView && document.visibilityState === 'visible') void read();
-  };
+  const self: ReactionRow = { inView: () => inView, loaded: () => loaded, read: () => void read() };
+  const leave = reads.join(self);
   let observer: IntersectionObserver | undefined;
   onSettled(() => {
     const row = props.row();
     if (!row || typeof IntersectionObserver !== 'function') {
       inView = true;
-      void read();
+      reads.show(self);
     } else {
-      let first = true;
       observer = new IntersectionObserver((entries) => {
         inView = entries[entries.length - 1]!.isIntersecting;
-        if (inView && first) {
-          first = false;
-          void read();
-        }
+        if (inView) reads.show(self);
       });
       observer.observe(row);
     }
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
   });
   onCleanup(() => {
     gone = true;
     observer?.disconnect();
-    window.removeEventListener('focus', refresh);
-    document.removeEventListener('visibilitychange', refresh);
+    leave();
   });
 
   /** Hidden emojis have neither an ID nor a name of their own, only a place. */
