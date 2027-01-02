@@ -490,7 +490,7 @@ function ItemWindow(props: WindowProps) {
           side="bottom"
           open={drawer() || undefined}
           data-drawer="discussion"
-          ref={[listen('void-close', () => setDrawer(false)), followKeyboard]}
+          ref={[listen('void-close', () => setDrawer(false)), followKeyboard()]}
         >
           <void-drawer-title>
             Discussion
@@ -506,19 +506,24 @@ function ItemWindow(props: WindowProps) {
 }
 
 /** Ref directive: keeps the drawer above the on-screen keyboard, which covers the page without resizing it. */
-function followKeyboard(el: HTMLElement) {
+function followKeyboard() {
+  // Setup phase, as in `listen`: runs under the component's owner, which the ref callback itself does not have.
   const view = window.visualViewport;
-  if (!view) return;
+  let target: HTMLElement | undefined;
   const update = () => {
+    if (!view) return;
     // Zoomed in, the visual viewport is smaller without any keyboard.
     const covered = view.scale > 1 ? 0 : Math.max(0, window.innerHeight - view.height - view.offsetTop);
-    el.style.setProperty('--flow-qv-keyboard', `${covered}px`);
+    target?.style.setProperty('--flow-qv-keyboard', `${covered}px`);
   };
-  update();
-  view.addEventListener('resize', update);
-  view.addEventListener('scroll', update);
   onCleanup(() => {
-    view.removeEventListener('resize', update);
-    view.removeEventListener('scroll', update);
+    view?.removeEventListener('resize', update);
+    view?.removeEventListener('scroll', update);
   });
+  return (el: HTMLElement) => {
+    target = el;
+    update();
+    view?.addEventListener('resize', update);
+    view?.addEventListener('scroll', update);
+  };
 }
