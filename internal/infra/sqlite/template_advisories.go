@@ -11,27 +11,10 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
-// GetTemplateImport implements domain.TemplateAdvisoryStore.
-func (s *Store) GetTemplateImport(ctx context.Context, templateID string) (*domain.TemplateImport, error) {
-	list, err := s.templateImports(ctx, ` WHERE template_id = ?`, templateID)
-	if err == nil && len(list) == 0 {
-		return nil, fmt.Errorf("%w: provenance of template %q", domain.ErrNotFound, templateID)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return list[0], nil
-}
-
-// ListTemplateImports implements domain.TemplateAdvisoryStore.
+// ListTemplateImports implements domain.TemplateAdvisoryStore. It leaves Kept out.
 func (s *Store) ListTemplateImports(ctx context.Context) ([]*domain.TemplateImport, error) {
-	return s.templateImports(ctx, ` ORDER BY template_id`)
-}
-
-// templateImports reads the provenance that where selects, without Kept.
-func (s *Store) templateImports(ctx context.Context, where string, args ...any) ([]*domain.TemplateImport, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT template_id, source_id, source_name, entry_id, entry_label, entry_version, entry_digest, bundle_digest, template_key, imported_at
-		FROM template_imports`+where, args...)
+		FROM template_imports ORDER BY template_id`)
 	if err != nil {
 		return nil, fmt.Errorf("list template imports: %w", err)
 	}

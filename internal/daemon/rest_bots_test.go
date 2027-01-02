@@ -20,8 +20,7 @@ import (
 
 // minimalBotStore extends minimalFakeStore with bot operations.
 type minimalBotStore struct {
-	domain.TemplateImportStore
-	domain.TemplateAdvisoryStore
+	templateStore
 	domain.RuntimeSettingsStore
 	domain.SetupGrantStore
 	domain.FleetPauseStore

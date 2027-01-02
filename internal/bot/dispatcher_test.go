@@ -13,11 +13,17 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
+// templateStore is both template stores. They share GetTemplateImport, so a fake that
+// embedded each of them on its own would have it twice.
+type templateStore interface {
+	domain.TemplateImportStore
+	domain.TemplateAdvisoryStore
+}
+
 // fakeStore is a minimal in-memory store for dispatcher tests.
 // Only Project + Vocabulary queries are implemented; everything else panics.
 type fakeStore struct {
-	domain.TemplateImportStore
-	domain.TemplateAdvisoryStore
+	templateStore
 	domain.RuntimeSettingsStore
 	domain.SetupGrantStore
 	domain.FleetPauseStore
