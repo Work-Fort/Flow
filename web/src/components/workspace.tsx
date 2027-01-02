@@ -16,6 +16,8 @@ import { compareRank } from '../lib/planning';
 import { createResource } from '../lib/resource';
 import { mergeUIConfig, parseUIConfig, resolveView } from '../lib/ui-config';
 import type { ViewRegistry } from '../lib/view-registry';
+import { createBlockReasons } from '../lib/blocked';
+import { isBlockedStep } from '../lib/blocked-step';
 import { blockedBy, boardsAPI } from '../stores/boards';
 import { fetchInstances, type Instance } from '../stores/instances';
 import { fetchInstanceMilestones, milestoneLabel } from '../stores/milestones';
@@ -116,6 +118,9 @@ export function Workspace(props: Props) {
     mutateItems((prev) => (prev ?? []).map((i) => (i.id === next.id ? { ...next, horizon: undefined } : i)));
     await refetchItems();
   }
+
+  const blockedItems = () => (items() ?? []).filter((i) => isBlockedStep(i.current_step_id));
+  const blockReason = createBlockReasons(() => blockedItems().map((i) => i.id), () => blockedItems().map((i) => i.updated_at).join());
 
   const steps = createMemo(() => orderedSteps(template()));
   const instanceConfig = createMemo(() => parseUIConfig(instance()?.ui_config));
@@ -338,6 +343,7 @@ export function Workspace(props: Props) {
           itemHref={props.itemHref}
           planning={{ milestones: milestones() ?? [], scope: scope(), milestoneId: pickedMilestone()?.id, place }}
           blocked={blocked()}
+          blockReason={blockReason}
           ownerName={ownerName}
         />
       </Show>

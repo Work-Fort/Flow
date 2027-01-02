@@ -5,6 +5,7 @@
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import { FlowAPIError } from '../client';
 import { adoptStyles } from '../lib/adopt-styles';
+import { isBlockMove } from '../lib/blocked-step';
 import { useBusy } from '../lib/busy';
 import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
@@ -32,6 +33,7 @@ import {
   type Transition,
 } from '../stores/templates';
 import { workItemsAPI, type WorkItem } from '../stores/work-items';
+import { BlockDialog } from './block-dialog';
 import { Discussion } from './discussion';
 import { PriorityLabel } from './priority-label';
 import { ItemID } from './primitives/item-id';
@@ -64,6 +66,8 @@ interface Move {
   destructive: boolean;
   /** Asked for before the move is made. */
   reason: boolean;
+  /** Asks for its reason in a window of its own. */
+  blocks?: boolean;
   disabled: boolean;
   transition?: Transition;
   run: () => void;
@@ -276,10 +280,11 @@ function ItemWindow(props: WindowProps) {
     const forward = forwardTransition(t, stepId());
     const of = (tr: Transition): Move => ({
       id: tr.id,
-      label: tr.name || tr.key,
+      label: `${tr.name || tr.key}${isBlockMove(tr) ? '…' : ''}`,
       forward: tr.id === forward?.id,
       destructive: isDestructiveTransition(t, tr),
-      reason: asksReason(t, tr.id),
+      reason: asksReason(t, tr.id) || isBlockMove(tr),
+      blocks: isBlockMove(tr),
       disabled: props.busy,
       transition: tr,
       run: () => void transition(tr),
@@ -302,6 +307,8 @@ function ItemWindow(props: WindowProps) {
   const folded = createMemo(() => moves().filter((m) => !shown().includes(m)));
   /** The move whose reason is being written. */
   const asking = createMemo(() => moves().find((m) => m.reason && m.id === draft.move()));
+  const blocking = () => !!asking()?.blocks;
+  const askingHere = () => (blocking() ? undefined : asking());
   const terminal = () => !!template() && !isGate() && outgoingTransitions(template(), stepId()).length === 0;
 
   let reasonInput: HTMLElement | undefined;
@@ -316,7 +323,7 @@ function ItemWindow(props: WindowProps) {
       return;
     }
     draft.setMove(m.id);
-    focusReason();
+    if (!m.blocks) focusReason();
   }
   function confirm() {
     const m = untrack(asking);
@@ -400,7 +407,7 @@ function ItemWindow(props: WindowProps) {
           <Show when={priorityColor(priority())}><PriorityLabel priority={priority()} /></Show>
         </div>
         <div class="flow-qv-moves" data-testid="quick-view-moves" ref={(el: HTMLElement) => (movesRow = el)}>
-          <Show when={!asking()}>
+          <Show when={!askingHere()}>
             <For each={shown()} keyed={(m) => m.id}>
               {(m) => (
                 <void-button
@@ -428,7 +435,7 @@ function ItemWindow(props: WindowProps) {
             />
           </Show>
         </div>
-        <Show when={asking()}>
+        <Show when={askingHere()}>
           {(m) => (
             <div class="flow-qv-reason" role="group" aria-label={m().label} data-testid="reason-box" ref={releaseFocusOnCleanup()}>
               <void-field label={reasonQuestion(m().label)}>
@@ -455,10 +462,20 @@ function ItemWindow(props: WindowProps) {
             </div>
           )}
         </Show>
-        <Show when={error()}>
+        <Show when={error() && !blocking()}>
           <void-banner color="error"><void-banner-description>{error()}</void-banner-description></void-banner>
         </Show>
       </div>
+
+      <BlockDialog
+        open={blocking()}
+        reason={draft.reason()}
+        busy={props.busy}
+        error={error()}
+        onReason={draft.setReason}
+        onBlock={confirm}
+        onCancel={cancelReason}
+      />
 
       <void-dialog-body class="flow-qv-body" data-discussion={hidden() ? 'hidden' : 'shown'}>
         <div class="flow-qv-main" tabindex="0" role="region" aria-label={title()}>

@@ -321,10 +321,70 @@ func TestStepTone_HumanAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	tpl := newRefTemplate(tmpl)
-	for id, want := range map[string]string{"stp_ha_open": toneWarning, "stp_ha_done": toneSuccess, "stp_ha_declined": toneDanger} {
+	for id, want := range map[string]string{"stp_ha_open": toneWarning, "stp_ha_blocked": toneDanger, "stp_ha_done": toneSuccess, "stp_ha_declined": toneDanger} {
 		if got := tpl.stepTone(tpl.steps[id]); got != want {
 			t.Errorf("%s tone = %s, want %s", id, got, want)
 		}
+	}
+}
+
+// A blocked item leaves the inbox and the counts of its assignee until it is
+// unblocked or due within a day, and stays in every other list.
+func TestSearchWorkItems_Blocked(t *testing.T) {
+	e := newActionEnv(t, nil)
+	count := func() int {
+		t.Helper()
+		status, body := e.do(&annIdentity, http.MethodGet, "/v1/me/action-summary", "")
+		var sum struct {
+			Total int `json:"total_count"`
+		}
+		if err := json.Unmarshal(body, &sum); err != nil || status != http.StatusOK {
+			t.Fatalf("action summary: %d %s %v", status, body, err)
+		}
+		return sum.Total
+	}
+	ctx := context.Background()
+	baseline := count()
+	in := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(time.RFC3339) }
+	for id, due := range map[string]string{"never": "", "later": in(72 * time.Hour), "soon": in(5 * time.Hour), "overdue": in(-time.Hour)} {
+		if err := e.store.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi_bl_" + id, InstanceID: "ins_ha", Title: id, CurrentStepID: "stp_ha_open",
+			AssignedAgentID: "ann", Priority: domain.PriorityNormal, Fields: json.RawMessage(`{"requester":"bob","due_at":"` + due + `"}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := count(); got != baseline+4 {
+		t.Fatalf("open: count = %d, want %d", got, baseline+4)
+	}
+	for _, id := range []string{"never", "later", "soon", "overdue"} {
+		if _, err := e.svc.TransitionItem(ctx, workflow.TransitionRequest{WorkItemID: "wi_bl_" + id, TransitionID: "block", Reason: "waits"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := count(); got != baseline+2 {
+		t.Errorf("blocked: count = %d, want %d", got, baseline+2)
+	}
+	if items, _ := e.search(annIdentity, "needs_my_action=true&step_id=blocked"); !slices.Equal(sortedIDs(items), []string{"wi_bl_overdue", "wi_bl_soon"}) {
+		t.Errorf("inbox = %v", entryIDs(items))
+	}
+	items, total := e.search(annIdentity, "assignee=me&step_id=blocked&state=open")
+	if total != 4 {
+		t.Errorf("all blocked = %v", entryIDs(items))
+	}
+	for _, it := range items {
+		want := ""
+		if it.ID == "wi_bl_soon" || it.ID == "wi_bl_overdue" {
+			want = "assigned"
+		}
+		if it.ActionKind != want || it.Status != "Blocked" || it.Tone != toneDanger || it.IsTerminal {
+			t.Errorf("row = %+v, want action kind %q", it, want)
+		}
+	}
+
+	if _, err := e.svc.TransitionItem(ctx, workflow.TransitionRequest{WorkItemID: "wi_bl_never", TransitionID: "unblock"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(); got != baseline+3 {
+		t.Errorf("unblocked: count = %d, want %d", got, baseline+3)
 	}
 }
 

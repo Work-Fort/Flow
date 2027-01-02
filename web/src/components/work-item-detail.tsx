@@ -7,6 +7,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from 'solid-js';
 import { PriorityLabel } from './priority-label';
 import { StepState } from './step-state';
+import { BlockDialog } from './block-dialog';
 import { FieldEditor } from './primitives/field-editor';
 import { ItemID } from './primitives/item-id';
 import { isPlainClick, ItemLink } from './primitives/item-link';
@@ -19,6 +20,7 @@ import { FlowAPIError } from '../client';
 import { errorText } from '../lib/errors';
 import { compareRank, isBelowCutlineStarted, isStartTransition, itemHorizon } from '../lib/planning';
 import { fetchInstanceMilestones, milestoneLabel } from '../stores/milestones';
+import { isBlockMove } from '../lib/blocked-step';
 import { useBusy } from '../lib/busy';
 import { buildCombineLinks, openCombineRoute } from '../lib/combine-links';
 import { diffFields } from '../lib/fields';
@@ -422,7 +424,7 @@ export function WorkItemDetail(props: Props) {
     if (fresh) setDraft(toDraft(fresh));
   }
 
-  /** Runs a change. `explained` tells whether a refusal already shows elsewhere. */
+  /** Runs a change and reports whether it was made. `explained` tells whether a refusal already shows elsewhere. */
   async function act(fn: () => Promise<WorkItem>, explained?: (err: unknown) => Promise<boolean>) {
     let failed = false;
     setBusy(true);
@@ -438,6 +440,7 @@ export function WorkItemDetail(props: Props) {
     }
     // It may have been refused because the item has moved on.
     if (failed) void refresh();
+    return !failed;
   }
 
   function openItem(id: string) {
@@ -460,6 +463,19 @@ export function WorkItemDetail(props: Props) {
   }
   let panel: HTMLElement | undefined;
 
+  /** The move that blocks the item, while it asks what the item waits for. */
+  const [block, setBlock] = createSignal<Transition | null>(null);
+  const [blockedOn, setBlockedOn] = createSignal('');
+  function closeBlock() {
+    setBlock(null);
+    setBlockedOn('');
+  }
+  async function confirmBlock() {
+    const tr = block();
+    if (!tr) return;
+    if (await act(() => workItemsAPI.transition(item()!.id, tr.id, blockedOn().trim()))) closeBlock();
+  }
+
   const reasonNeeded = (tr: Transition) => requiresReason(template(), tr.id);
   const transition = (tr: Transition) => act(() => workItemsAPI.transition(item()!.id, tr.id, comment()));
   function startApprove() {
@@ -468,7 +484,10 @@ export function WorkItemDetail(props: Props) {
   }
   /** Moves the item now, or first asks for the reason the move needs. */
   function choose(tr: Transition) {
-    if (reasonNeeded(tr)) prepare({ kind: 'transition', tr });
+    if (isBlockMove(tr)) {
+      setError('');
+      setBlock(tr);
+    } else if (reasonNeeded(tr)) prepare({ kind: 'transition', tr });
     else void transition(tr);
   }
   function confirmMove() {
@@ -546,7 +565,7 @@ export function WorkItemDetail(props: Props) {
       .map((tr) => ({
         id: 'transition',
         transition: tr.id,
-        label: `${tr.name || tr.key} → ${sName(tr.to_step_id)}`,
+        label: isBlockMove(tr) ? `${tr.name || tr.key}…` : `${tr.name || tr.key} → ${sName(tr.to_step_id)}`,
         disabled: locked || guarded(tr),
         title: guarded(tr) ? 'Un-icebox this item before starting it' : undefined,
         destructive: isDestructiveTransition(template(), tr),
@@ -671,7 +690,7 @@ export function WorkItemDetail(props: Props) {
             </void-banner-actions>
           </void-banner>
         </Show>
-        <Show when={error()}>
+        <Show when={error() && !block()}>
           <void-banner color="error">
             <void-banner-description>{error()}</void-banner-description>
           </void-banner>
@@ -842,6 +861,7 @@ export function WorkItemDetail(props: Props) {
             <void-button variant="filled" color="error" data-action="discard-edits" onClick={stopEdit}>Discard changes</void-button>
           </void-dialog-actions>
         </void-dialog>
+        <BlockDialog open={!!block()} reason={blockedOn()} busy={busy()} error={error()} onReason={setBlockedOn} onBlock={() => void confirmBlock()} onCancel={closeBlock} />
 
         <Show when={hasGateSubject(gate)}>
           <void-section divided aria-label="Approval subject">

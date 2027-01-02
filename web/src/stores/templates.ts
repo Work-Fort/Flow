@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { flowAPI } from '../client';
+import { isBlockMove } from '../lib/blocked-step';
 import type { TemplatePatch } from '../lib/template-setup';
 
 export interface StepApproval {
@@ -131,7 +132,7 @@ export function isDestructiveTransition(t: Template | null | undefined, tr: Tran
 
 /**
  * The move to offer first from a step: the one to the nearest later step,
- * else the first that is not destructive. A step whose moves are all
+ * else the first that is not destructive. Blocking the item is never it. A step whose moves are all
  * destructive has none, unless there is only one move at all.
  */
 export function primaryTransition(t: Template | null | undefined, stepId: string): Transition | undefined {
@@ -139,7 +140,7 @@ export function primaryTransition(t: Template | null | undefined, stepId: string
   if (all.length === 1) return all[0];
   const position = (id: string) => t?.steps?.find((s) => s.id === id)?.position ?? 0;
   const from = position(stepId);
-  const candidates = all.filter((tr) => !isDestructiveTransition(t, tr));
+  const candidates = all.filter((tr) => !isDestructiveTransition(t, tr) && !isBlockMove(tr));
   const ahead = candidates
     .filter((tr) => position(tr.to_step_id) > from)
     .sort((a, b) => position(a.to_step_id) - position(b.to_step_id));

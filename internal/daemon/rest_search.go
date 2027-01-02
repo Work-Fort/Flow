@@ -50,7 +50,7 @@ type SearchWorkItemsInput struct {
 	InstanceID    string   `query:"instance_id" doc:"Only items of these instances (comma-separated IDs or keys)"`
 	TemplateID    string   `query:"template_id" doc:"Only items of instances of these templates (comma-separated IDs or keys)"`
 	Assignee      string   `query:"assignee" doc:"Only items assigned to one of these (comma-separated): me (the caller), unassigned, or a principal or username"`
-	NeedsMyAction bool     `query:"needs_my_action" doc:"Only open items waiting for the caller: assigned to them, or at a gate that explicitly targets them (approver role they hold, or assigned to them) which they may still approve"`
+	NeedsMyAction bool     `query:"needs_my_action" doc:"Only open items waiting for the caller: assigned to them, or at a gate that explicitly targets them (approver role they hold, or assigned to them) which they may still approve. An item assigned to them at the blocked step of a human-action only matches when it is due within a day or overdue"`
 	ActionKind    string   `query:"action_kind" doc:"Narrows needs_my_action (implied) to items assigned to the caller or waiting for their approval"`
 	DueWithin     string   `query:"due_within" doc:"Narrows needs_my_action (required) to items due within this time from now, such as 24h or 86400s. Overdue items and items without a readable due_at always match."`
 	Priority      string   `query:"priority" doc:"Only items of these priorities (comma-separated: critical, high, normal, low)"`
@@ -255,6 +255,9 @@ type itemSearcher struct {
 	r      *refResolver
 	caller workflow.ActionCaller
 	check  *workflow.ActionChecker
+	// blockedUntil is when the first blocked item that match left out needs
+	// its assignee again (zero when there is none).
+	blockedUntil time.Time
 }
 
 func newItemSearcher(store domain.Store, svc *workflow.Service, authz *AuthzService) *itemSearcher {
@@ -811,7 +814,7 @@ func (x *itemSearcher) match(ctx context.Context, sc *searchScope, wi *domain.Wo
 	if !tpl.hasOutgoing[wi.CurrentStepID] {
 		return m, nil
 	}
-	m.assigned = x.check.IsAssigned(wi)
+	m.assigned = x.check.IsAssigned(wi) && !x.waitsBlocked(wi)
 	if !sc.writable[inst.ID] {
 		return m, nil
 	}
@@ -820,6 +823,22 @@ func (x *itemSearcher) match(ctx context.Context, sc *searchScope, wi *domain.Wo
 	}
 	m.approval, err = x.check.AwaitsApproval(ctx, tpl.full, wi)
 	return m, err
+}
+
+// waitsBlocked reports whether wi is blocked and not nearly due, so that its
+// assignee has nothing to do yet.
+func (x *itemSearcher) waitsBlocked(wi *domain.WorkItem) bool {
+	if !domain.IsBlockedStep(wi.CurrentStepID) {
+		return false
+	}
+	until, ok := domain.BlockedUntil(wi.Fields)
+	if ok && !until.After(time.Now()) {
+		return false
+	}
+	if ok && (x.blockedUntil.IsZero() || until.Before(x.blockedUntil)) {
+		x.blockedUntil = until
+	}
+	return true
 }
 
 // actionKind is what wi waits for from the caller ("" for nothing). Items at
@@ -832,9 +851,10 @@ func (x *itemSearcher) actionKind(ctx context.Context, sc *searchScope, wi *doma
 	return m.kind(), nil
 }
 
-// actionSummary counts the caller's open items needing action. While the caller
-// has a due window, next is when the first item not yet due soon enters it (zero
-// when there is none).
+// actionSummary counts the caller's open items needing action. next is when the
+// counts change by themselves (zero when they don't): the first blocked item
+// is nearly due or, while the caller has a due window, the first item not yet
+// due soon enters it.
 func (x *itemSearcher) actionSummary(ctx context.Context) (sum *flowv1.ActionSummary, next time.Time, err error) {
 	prefs, err := callerPreferences(ctx, x.store)
 	if err != nil {
@@ -846,6 +866,7 @@ func (x *itemSearcher) actionSummary(ctx context.Context) (sum *flowv1.ActionSum
 	}
 	var assigned, approval, dueSoon int32
 	now := time.Now()
+	next = x.blockedUntil
 	for _, m := range matches {
 		if m.assigned {
 			assigned++

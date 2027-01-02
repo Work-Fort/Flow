@@ -202,8 +202,8 @@ type notifyStream struct {
 	person provisioning.Person
 	// badge is the last badge count sent (-1: none yet).
 	badge int32
-	// windowed is set while the subscriber has a due window; dueSoon then
-	// fires when the next item enters it.
+	// windowed is set while the subscriber has a due window. dueSoon fires
+	// when the next item enters it, or a blocked item is nearly due.
 	windowed bool
 	dueSoon  *time.Timer
 	// activity is the UnixNano time of the last message from the client.
@@ -404,7 +404,8 @@ func (s *notifyStream) refreshes(n *domain.Notification) bool {
 	if n.RecipientPrincipal != "" {
 		return s.caller.Is(n.RecipientPrincipal)
 	}
-	return s.windowed
+	// A blocked item comes and goes with its due time in every badge.
+	return s.windowed || domain.IsBlockedStep(n.StepID)
 }
 
 // sendBadge sends the caller's action count (as GET /v1/me/action-summary

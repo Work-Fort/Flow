@@ -10,7 +10,7 @@ import (
 )
 
 // An instance's max_wip limits its active items: those past the template's
-// first step and not at a final one, gates included. Only starting an item is
+// first step and not at a final or blocked one, gates included. Only starting an item is
 // refused; active items move freely. The store checks the limit in the
 // transaction that moves the item (see domain.MaxWIPCheck); refuseOverMaxWIP
 // only refuses early, before the transition's hooks have done anything.
@@ -20,6 +20,11 @@ func inactiveSteps(tmpl *domain.WorkflowTemplate) []string {
 	ids := finalSteps(tmpl)
 	if first := firstStep(tmpl); first != nil {
 		ids[first.ID] = true
+	}
+	for _, st := range tmpl.Steps {
+		if domain.IsBlockedStep(st.ID) {
+			ids[st.ID] = true
+		}
 	}
 	return slices.Sorted(maps.Keys(ids))
 }

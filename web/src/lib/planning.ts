@@ -4,6 +4,7 @@
 // below-cutline cue and the icebox start guard.
 import type { Milestone } from '../stores/milestones';
 import type { Template, Transition } from '../stores/templates';
+import { isBlockedStep } from './blocked-step';
 import type { Horizon, PlacementBody, WorkItem } from '../stores/work-items';
 
 /** Mirrors the server's icebox start guard (internal/workflow/milestones.go). */
@@ -36,14 +37,15 @@ export function isStartTransition(template: Template | null | undefined, tr: Pic
 
 /**
  * Whether work on the item has started: it has left the template's first
- * step and is not in a terminal step (one without outgoing transitions).
+ * step and is not in a terminal step (one without outgoing transitions) or
+ * blocked.
  */
 export function isStarted(template: Template | null | undefined, item: Pick<WorkItem, 'current_step_id'>): boolean {
   const steps = template?.steps ?? [];
   if (steps.length === 0) return false;
   if (isStartStep(template, item.current_step_id)) return true;
   const first = steps.reduce((a, b) => (b.position < a.position ? b : a));
-  if (item.current_step_id === first.id) return false;
+  if (item.current_step_id === first.id || isBlockedStep(item.current_step_id)) return false;
   return (template?.transitions ?? []).some((tr) => tr.from_step_id === item.current_step_id);
 }
 

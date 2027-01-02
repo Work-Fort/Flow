@@ -209,10 +209,13 @@ func builtinDualForgeSDLCTemplate() *domain.WorkflowTemplate {
 const (
 	humanActionCompleteNotice = `{"mention_field":"requester","template":"Human action {{item.id}} completed: {{item.title}}{{if item.fields.response}}\n\nResponse: {{item.fields.response}}{{end}}"}`
 	humanActionDeclineNotice  = `{"mention_field":"requester","template":"Human action {{item.id}} declined: {{item.title}}{{if item.fields.response}}\n\nResponse: {{item.fields.response}}{{end}}"}`
+	humanActionBlockNotice    = `{"mention_field":"requester","template":"Human action {{item.id}} blocked: {{item.title}}\n\nReason: {{transition.reason}}"}`
+	humanActionUnblockNotice  = `{"mention_field":"assigned_agent_id","template":"Human action {{item.id}} unblocked: {{item.title}}"}`
 )
 
 // builtinHumanActionTemplate is a task assigned to someone (assigned_agent_id)
-// who completes or declines it. Its fields are schemaless; by convention:
+// who completes or declines it, or blocks it while it waits for someone else.
+// Migration 096 gives databases seeded before it the blocked step. Its fields are schemaless; by convention:
 // instructions (markdown), action_urls ([{"label", "url"}]), requester (set
 // to the creator when empty), notify_channel, response and due_at.
 func builtinHumanActionTemplate() *domain.WorkflowTemplate {
@@ -225,12 +228,17 @@ func builtinHumanActionTemplate() *domain.WorkflowTemplate {
 		Version:     1,
 		Steps: []domain.Step{
 			{ID: "stp_ha_open", TemplateID: id, Key: "open", Name: "Open", Type: domain.StepTypeTask, Position: 0},
-			{ID: "stp_ha_done", TemplateID: id, Key: "done", Name: "Done", Type: domain.StepTypeTask, Position: 1},
-			{ID: "stp_ha_declined", TemplateID: id, Key: "declined", Name: "Declined", Type: domain.StepTypeTask, Position: 2},
+			{ID: domain.HumanActionBlockedStepID, TemplateID: id, Key: "blocked", Name: "Blocked", Type: domain.StepTypeTask, Position: 1},
+			{ID: "stp_ha_done", TemplateID: id, Key: "done", Name: "Done", Type: domain.StepTypeTask, Position: 2},
+			{ID: "stp_ha_declined", TemplateID: id, Key: "declined", Name: "Declined", Type: domain.StepTypeTask, Position: 3},
 		},
 		Transitions: []domain.Transition{
 			{ID: "trn_ha_complete", TemplateID: id, Key: "complete", Name: "Complete", FromStepID: "stp_ha_open", ToStepID: "stp_ha_done"},
 			{ID: "trn_ha_decline", TemplateID: id, Key: "decline", Name: "Decline", FromStepID: "stp_ha_open", ToStepID: "stp_ha_declined"},
+			{ID: "trn_ha_block", TemplateID: id, Key: "block", Name: "Block", FromStepID: "stp_ha_open", ToStepID: domain.HumanActionBlockedStepID},
+			{ID: "trn_ha_unblock", TemplateID: id, Key: "unblock", Name: "Unblock", FromStepID: domain.HumanActionBlockedStepID, ToStepID: "stp_ha_open"},
+			{ID: "trn_ha_blocked_complete", TemplateID: id, Key: "complete_blocked", Name: "Complete", FromStepID: domain.HumanActionBlockedStepID, ToStepID: "stp_ha_done"},
+			{ID: "trn_ha_blocked_decline", TemplateID: id, Key: "decline_blocked", Name: "Decline", FromStepID: domain.HumanActionBlockedStepID, ToStepID: "stp_ha_declined"},
 		},
 		IntegrationHooks: []domain.IntegrationHook{
 			{
@@ -240,6 +248,31 @@ func builtinHumanActionTemplate() *domain.WorkflowTemplate {
 			},
 			{
 				ID: "ih_ha_notify_decline", TemplateID: id, TransitionID: "trn_ha_decline",
+				Event: "on_transition", AdapterType: "chat", Action: "post_message",
+				Config: json.RawMessage(humanActionDeclineNotice),
+			},
+			{
+				ID: "ih_ha_block_reason", TemplateID: id, TransitionID: "trn_ha_block",
+				Event: "on_transition", AdapterType: "flow", Action: actionRequireReason,
+				Config: json.RawMessage(`{}`),
+			},
+			{
+				ID: "ih_ha_notify_blocked", TemplateID: id, TransitionID: "trn_ha_block",
+				Event: "on_transition", AdapterType: "chat", Action: "post_message",
+				Config: json.RawMessage(humanActionBlockNotice),
+			},
+			{
+				ID: "ih_ha_notify_unblocked", TemplateID: id, TransitionID: "trn_ha_unblock",
+				Event: "on_transition", AdapterType: "chat", Action: "post_message",
+				Config: json.RawMessage(humanActionUnblockNotice),
+			},
+			{
+				ID: "ih_ha_notify_blocked_complete", TemplateID: id, TransitionID: "trn_ha_blocked_complete",
+				Event: "on_transition", AdapterType: "chat", Action: "post_message",
+				Config: json.RawMessage(humanActionCompleteNotice),
+			},
+			{
+				ID: "ih_ha_notify_blocked_decline", TemplateID: id, TransitionID: "trn_ha_blocked_decline",
 				Event: "on_transition", AdapterType: "chat", Action: "post_message",
 				Config: json.RawMessage(humanActionDeclineNotice),
 			},

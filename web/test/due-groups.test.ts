@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import { fromDueWithin, horizons, toDueWithin } from '../src/lib/badge-window';
-import { dueShort, dueText, dueTitle, endOfDay, groupByDue, readDue, today } from '../src/lib/due-groups';
+import { dueDay, dueShort, dueText, dueTitle, endOfDay, groupByDue, readDue, today } from '../src/lib/due-groups';
 
 // Friday 18:00 in New York, already Friday 23:00 in UTC.
 const now = new Date('2027-01-01T23:00:00Z');
@@ -62,6 +62,7 @@ describe('due text', () => {
     expect(dueText(due, utc).replace(/\s/g, ' ')).toBe('4:59 AM');
     expect(dueShort(due, utc).replace(/\s/g, ' ')).toBe('Jan 4, 4:59 AM');
     expect(dueShort('2027-01-03', ny)).toBe('Jan 3');
+    expect([due, '2027-01-03', '', 'someday'].map((v) => dueDay(v, ny))).toEqual(['Jan 3', 'Jan 3', '', '']);
     expect(['', 'someday'].map((v) => dueShort(v, ny))).toEqual(['', 'someday']);
   });
 

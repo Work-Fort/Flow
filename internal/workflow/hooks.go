@@ -33,7 +33,8 @@ type hookConfig struct {
 	// handle(s) to @mention (a string or a list), so the notice wakes them.
 	// "requester" falls back to the requested_by field, and wakes agents
 	// only: a person is pinged for being the requester only if their
-	// preferences ask for it.
+	// preferences ask for it. "assigned_agent_id" falls back to the item's
+	// assignee.
 	MentionField string `json:"mention_field"`
 }
 
@@ -226,7 +227,7 @@ func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.Workflow
 		switch h.AdapterType {
 		case "chat":
 			if h.Action == "post_message" {
-				s.fireChatPostMessage(ctx, inst, h, item)
+				s.fireChatPostMessage(ctx, inst, h, item, rec.Reason)
 			}
 		case "nexus":
 			if h.Action == "submit_job" {
@@ -250,7 +251,7 @@ func (s *Service) fireTransitionHooks(ctx context.Context, tmpl *domain.Workflow
 	}
 }
 
-func (s *Service) fireChatPostMessage(ctx context.Context, inst *domain.WorkflowInstance, h domain.IntegrationHook, item *domain.WorkItem) {
+func (s *Service) fireChatPostMessage(ctx context.Context, inst *domain.WorkflowInstance, h domain.IntegrationHook, item *domain.WorkItem, reason string) {
 	if s.chat == nil {
 		return
 	}
@@ -267,11 +268,20 @@ func (s *Service) fireChatPostMessage(ctx context.Context, inst *domain.Workflow
 	if channel == "" || cfg.Template == "" {
 		return
 	}
-	content := s.renderHookText(ctx, h, cfg.Template, item)
+	content := s.renderHookText(ctx, h, cfg.Template, item, reason)
 	mentions := hookMentions(cfg.MentionField, item)
 	if len(mentions) > 0 && strings.TrimSpace(cfg.MentionField) == "requester" {
 		dir := s.listPrincipals(ctx)
 		mentions = slices.DeleteFunc(mentions, func(h string) bool { return directoryPerson(dir, h) != nil })
+	}
+	if strings.TrimSpace(cfg.MentionField) == "assigned_agent_id" {
+		// An assignee is stored as a principal, which is no handle.
+		dir := s.listPrincipals(ctx)
+		for i, m := range mentions {
+			if j := slices.IndexFunc(dir, func(p domain.Principal) bool { return p.Principal == m }); j >= 0 {
+				mentions[i] = personHandle(&dir[j])
+			}
+		}
 	}
 	mentions = s.noticeTags(ctx, domain.NoticeStatus, item, mentions)
 	if len(mentions) > 0 {
@@ -295,6 +305,9 @@ func hookMentions(field string, item *domain.WorkItem) []string {
 	mentions := toHandles(fields[field])
 	if len(mentions) == 0 && field == "requester" {
 		mentions = toHandles(fields["requested_by"])
+	}
+	if len(mentions) == 0 && field == "assigned_agent_id" {
+		mentions = toHandles(item.AssignedAgentID)
 	}
 	return mentions
 }
@@ -511,7 +524,7 @@ func (s *Service) fireForgeHook(ctx context.Context, inst *domain.WorkflowInstan
 		if msg == "" {
 			msg = fmt.Sprintf("Flow update for %s", item.Title)
 		} else {
-			msg = s.renderHookText(ctx, h, msg, item)
+			msg = s.renderHookText(ctx, h, msg, item, "")
 		}
 		return forge.AddComment(ctx, repo, num, msg)
 
@@ -816,9 +829,9 @@ func mustMarshalJSON(v any) json.RawMessage {
 // renderHookText renders the text of h. The text of an imported template came from
 // someone else, so it never reaches text/template: only Flow's own grammar, over the
 // item alone.
-func (s *Service) renderHookText(ctx context.Context, h domain.IntegrationHook, text string, item *domain.WorkItem) string {
+func (s *Service) renderHookText(ctx context.Context, h domain.IntegrationHook, text string, item *domain.WorkItem, reason string) string {
 	if !h.Imported {
-		return renderTemplate(text, item)
+		return renderTemplate(text, item, reason)
 	}
 	return domain.RenderRuleTemplate(text, map[string]any{"item": s.itemScope(ctx, item)})
 }
@@ -860,11 +873,11 @@ var templateFieldRef = regexp.MustCompile(`\bitem\.fields\.([A-Za-z0-9_\-]+)`)
 // understands item.id, item.title, item.priority and item.fields.<key> (empty
 // when the field is missing; non-string values render as JSON), alongside
 // text/template syntax such as {{if item.fields.response}}...{{end}}.
-func renderTemplate(tmplStr string, item *domain.WorkItem) string {
+func renderTemplate(tmplStr string, item *domain.WorkItem, reason string) string {
 	src := templateAction.ReplaceAllStringFunc(tmplStr, func(action string) string {
 		inner := action[2 : len(action)-2]
 		inner = templateFieldRef.ReplaceAllString(inner, `(index .Fields "$1")`)
-		inner = strings.NewReplacer("item.id", ".Item.ID", "item.title", ".Item.Title", "item.priority", ".Item.Priority").Replace(inner)
+		inner = strings.NewReplacer("item.id", ".Item.ID", "item.title", ".Item.Title", "item.priority", ".Item.Priority", "transition.reason", ".Reason").Replace(inner)
 		return "{{" + inner + "}}"
 	})
 
@@ -880,7 +893,8 @@ func renderTemplate(tmplStr string, item *domain.WorkItem) string {
 			Priority string
 		}
 		Fields map[string]string
-	}{Fields: map[string]string{}}
+		Reason string
+	}{Fields: map[string]string{}, Reason: defuseMentions(strings.TrimSpace(reason), nil)}
 	data.Item.ID = item.ID
 	data.Item.Title = item.Title
 	data.Item.Priority = string(item.Priority)

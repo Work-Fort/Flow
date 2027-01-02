@@ -67,7 +67,7 @@ func TestRenderTemplate_ItemFields(t *testing.T) {
 		"x{{if item.fields.missing}} — {{item.fields.missing}}{{end}}":                                          "x",
 		"plain {{.Broken": "plain {{.Broken",
 	} {
-		if got := renderTemplate(tmpl, item); got != want {
+		if got := renderTemplate(tmpl, item, ""); got != want {
 			t.Errorf("renderTemplate(%q) = %q, want %q", tmpl, got, want)
 		}
 	}
@@ -79,7 +79,7 @@ func TestHumanAction_BuiltinTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tpl.Key != "human-action" || tpl.Name != "human-action" || len(tpl.Steps) != 3 || len(tpl.Transitions) != 2 {
+	if tpl.Key != "human-action" || tpl.Name != "human-action" || len(tpl.Steps) != 4 || len(tpl.Transitions) != 6 {
 		t.Fatalf("template = %+v", tpl)
 	}
 	for _, st := range tpl.Steps {
@@ -146,6 +146,98 @@ func TestHumanAction_OutcomeNoticeMentionsRequester(t *testing.T) {
 				t.Errorf("notice = %+v", n)
 			}
 		})
+	}
+}
+
+// Blocking needs a reason, which the requester gets; unblocking tells the
+// assignee, also when they are a person.
+func TestHumanAction_BlockAndUnblock(t *testing.T) {
+	ctx := context.Background()
+	s := openHumanStore(t)
+	svc, chat, w := humanActionItem(t, s, "", `{"requester":"flow-dev","notify_channel":"ops"}`)
+	svc.WithPrincipals(testDirectory)
+	assignee := "sub-kaz"
+	if _, err := s.PatchWorkItem(ctx, w.ID, &domain.WorkItemPatch{AssignedAgentID: &assignee}); err != nil {
+		t.Fatal(err)
+	}
+	move := func(transition, reason, step string) domain.ChatNotice {
+		t.Helper()
+		before := len(chat.notices)
+		got, err := svc.TransitionItem(ctx, TransitionRequest{WorkItemID: w.ID, TransitionID: transition, Reason: reason, ActorAgentID: "kaz"})
+		if err != nil || got.CurrentStepID != step {
+			t.Fatalf("%s: item = %+v, err = %v", transition, got, err)
+		}
+		if len(chat.notices) != before+1 {
+			t.Fatalf("%s: notices = %+v msgs = %v", transition, chat.notices, chat.msgs)
+		}
+		return chat.notices[before]
+	}
+
+	for _, reason := range []string{"", "  \n"} {
+		if _, err := svc.TransitionItem(ctx, TransitionRequest{WorkItemID: w.ID, TransitionID: "block", Reason: reason}); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("block with reason %q: err = %v", reason, err)
+		}
+	}
+	if got, _ := s.GetWorkItem(ctx, w.ID); got.CurrentStepID != "stp_ha_open" || len(chat.notices)+len(chat.msgs) != 0 {
+		t.Fatalf("refused block: item = %+v, notices = %+v", got, chat.notices)
+	}
+
+	n := move("block", "Needs the webhook URL from @someone {{item.id}}", "stp_ha_blocked")
+	if want := "@flow-dev Human action wi_ha blocked: Approve the budget\n\nReason: Needs the webhook URL from @\u200bsomeone {{item.id}}"; n.Channel != "ops" || n.Content != want || !slices.Equal(n.Mentions, []string{"flow-dev"}) {
+		t.Errorf("block notice = %+v", n)
+	}
+	n = move("unblock", "", "stp_ha_open")
+	if n.Channel != "ops" || n.Content != "@kaz Human action wi_ha unblocked: Approve the budget" || !slices.Equal(n.Mentions, []string{"kaz"}) {
+		t.Errorf("unblock notice = %+v", n)
+	}
+	move("block", "Again", "stp_ha_blocked")
+	if n = move("complete_blocked", "", "stp_ha_done"); !strings.Contains(n.Content, "wi_ha completed") {
+		t.Errorf("complete notice = %+v", n)
+	}
+}
+
+func TestHumanAction_DeclineBlocked(t *testing.T) {
+	s := openHumanStore(t)
+	svc, chat, w := humanActionItem(t, s, "", `{"requester":"agent-x","notify_channel":"ops"}`)
+	for _, m := range []string{"block", "decline_blocked"} {
+		if _, err := svc.TransitionItem(context.Background(), TransitionRequest{WorkItemID: w.ID, TransitionID: m, Reason: "no"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := s.GetWorkItem(context.Background(), w.ID); got.CurrentStepID != "stp_ha_declined" || len(chat.notices) != 2 || !strings.Contains(chat.notices[1].Content, "wi_ha declined") {
+		t.Errorf("item = %+v, notices = %+v", got, chat.notices)
+	}
+}
+
+// An unassigned item has nobody to tell, so unblocking it only posts.
+func TestHumanAction_UnblockUnassigned(t *testing.T) {
+	s := openHumanStore(t)
+	svc, chat, w := humanActionItem(t, s, "", `{"notify_channel":"ops"}`)
+	for _, m := range []string{"block", "unblock"} {
+		if _, err := svc.TransitionItem(context.Background(), TransitionRequest{WorkItemID: w.ID, TransitionID: m, Reason: "x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(chat.notices) != 0 || len(chat.msgs) != 2 || !strings.Contains(chat.msgs[1], "wi_ha unblocked") {
+		t.Errorf("notices = %+v, msgs = %v", chat.notices, chat.msgs)
+	}
+}
+
+// Blocking is no progress: an instance at its max_wip doesn't refuse it, and
+// neither does a missing approval.
+func TestHumanAction_BlockedIsNotActive(t *testing.T) {
+	s := openHumanStore(t)
+	tpl, err := s.GetTemplate(context.Background(), BuiltinHumanActionTemplateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(inactiveSteps(tpl), "stp_ha_blocked") || startsActive(tpl, &domain.WorkItem{CurrentStepID: "stp_ha_open"}, "stp_ha_blocked") {
+		t.Error("blocked counts as active")
+	}
+	for id, want := range map[string]bool{"block": false, "unblock": false, "complete_blocked": true, "complete": true} {
+		if got := goesForward(tpl, findTransition(tpl, id)); got != want {
+			t.Errorf("goesForward(%s) = %v, want %v", id, got, want)
+		}
 	}
 }
 

@@ -10,9 +10,11 @@ import { AssigneeFilter, usePrincipals } from './assignee-picker';
 import { flowAPI } from '../client';
 import type { QueueFilters } from '../lib/deeplink';
 import { adoptStyles } from '../lib/adopt-styles';
+import { createBlockReasons } from '../lib/blocked';
+import { isBlockedStep } from '../lib/blocked-step';
 import { fromDueWithin, horizons, toDueWithin } from '../lib/badge-window';
 import { formatDateTime, formatShortDate, formatShortDateTime } from '../lib/datetime';
-import { dueText, dueTitle, groupByDue, readDue, type DueGroup } from '../lib/due-groups';
+import { dueDay, dueText, dueTitle, groupByDue, readDue, type DueGroup } from '../lib/due-groups';
 import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
 import { priorityName } from '../lib/item-columns';
@@ -22,6 +24,7 @@ import {
   ACTION_KINDS,
   actionBadge,
   applyQuickFilter,
+  blockedQuery,
   buildSearchQuery,
   clearFacets,
   defaultSort,
@@ -45,10 +48,11 @@ import type { Instance } from '../stores/instances';
 import { assigneeLabel } from '../stores/principals';
 import { preferencesAPI, type BadgeWindow } from '../stores/preferences';
 import type { Project } from '../stores/projects';
-import { searchAPI, timestampISO, type SearchEntry } from '../stores/search';
+import { searchAPI, timestampISO, type SearchEntry, type SearchQuery } from '../stores/search';
 import type { Template } from '../stores/templates';
 import { workItemsAPI, type WorkItem } from '../stores/work-items';
 import { AddDueDate } from './add-due-date';
+import { BlockedNote } from './blocked-note';
 import { FilterChips, FilterPopover } from './primitives/filter-popover';
 import { ItemID } from './primitives/item-id';
 import { ItemLink } from './primitives/item-link';
@@ -220,6 +224,29 @@ export function ActionQueue(props: Props) {
 
   const items = () => results()?.items ?? [];
   const total = () => results()?.total ?? 0;
+
+  // Blocked items that wait for someone else are below the queue. Those nearly
+  // due are in it: the server gives them an action kind.
+  const [blockedOpen, setBlockedOpen] = createSignal(false);
+  const [blocked] = createResource(
+    () => {
+      const q = props.mode === 'needs' && blockedQuery(props.filters);
+      return q && JSON.stringify([q, version()]);
+    },
+    async (key) => {
+      const found = await searchAPI.search((JSON.parse(key) as [SearchQuery])[0]).catch(() => undefined);
+      const rows = found?.items.filter((e) => isBlockedStep(e.currentStepId)) ?? [];
+      const waiting = rows.filter((e) => !e.actionKind);
+      return { waiting, count: waiting.length > 0 ? (found?.total ?? 0) - (rows.length - waiting.length) : 0 };
+    }
+  );
+  const reasonOf = createBlockReasons(
+    () => [...items(), ...(blockedOpen() ? blocked()?.waiting ?? [] : [])].filter((e) => isBlockedStep(e.currentStepId)).map((e) => e.id),
+    version
+  );
+  const note = (entry: SearchEntry) => (
+    <Show when={isBlockedStep(entry.currentStepId)}><BlockedNote reason={reasonOf(entry.id)} /></Show>
+  );
   const offset = () => pageOffset(props.filters);
   const pages = () => Math.max(1, Math.ceil(total() / QUEUE_PAGE_SIZE));
   const page = () => Math.floor(offset() / QUEUE_PAGE_SIZE) + 1;
@@ -256,7 +283,7 @@ export function ActionQueue(props: Props) {
 
   // The quick view's row, kept while the item drops out of the list after acting.
   const [drawerEntry, setDrawerEntry] = createSignal<SearchEntry | null>(null);
-  const shownEntry = () => items().find((i) => i.id === props.drawerItemId) ?? (drawerEntry()?.id === props.drawerItemId ? drawerEntry() : null);
+  const shownEntry = () => [...items(), ...(blocked()?.waiting ?? [])].find((i) => i.id === props.drawerItemId) ?? (drawerEntry()?.id === props.drawerItemId ? drawerEntry() : null);
 
   function setFilter(key: keyof QueueFilters, value: string | undefined, history: 'push' | 'replace' = 'replace') {
     props.onNavigate({ filters: setFacet(props.filters, key, value) }, history);
@@ -320,6 +347,7 @@ export function ActionQueue(props: Props) {
               <span class="flow-aq-title" title={entry.title || undefined}>{titleLink(entry)}</span>
             </Show>
           </void-row-text>
+          {note(entry)}
           <Show when={props.mode === 'all'}>
             <void-actions>
               <span data-void-type="caption" data-id-pill=""><ItemID id={entry.id} /></span>
@@ -384,8 +412,8 @@ export function ActionQueue(props: Props) {
     );
   }
 
-  /** One row of the phone's list: the title, and the rest in one line. */
-  const phoneRow = (entry: SearchEntry) => (
+  /** One row of a plain list, as on the phone: the title, and the rest in one line. */
+  const lineRow = (entry: SearchEntry, facts: () => string[]) => (
     <li
       data-item={entry.id}
       onClick={(e: MouseEvent) => {
@@ -395,14 +423,19 @@ export function ActionQueue(props: Props) {
       <div>
         <span class="flow-aq-title">{titleLink(entry)}</span>
         <span data-void-type="caption">
-          {[entry.projectName || entry.projectId, entry.status || entry.currentStepId, dated(entry) ? dueLabel(entry) : ''].filter(Boolean).join(', ')}
+          {facts().filter(Boolean).join(', ')}
         </span>
+        {note(entry)}
       </div>
       <svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M9 5l7 7l-7 7" />
       </svg>
     </li>
   );
+  const project = (entry: SearchEntry) => entry.projectName || entry.projectId;
+  const phoneRow = (entry: SearchEntry) => lineRow(entry, () => [project(entry), entry.status || entry.currentStepId, dated(entry) ? dueLabel(entry) : '']);
+  /** One row of the group "Blocked", whose heading says the step but no day. */
+  const blockedRow = (entry: SearchEntry) => lineRow(entry, () => [project(entry), dueDay(entry.dueAt)]);
 
   const heading = (s: Section) => (
     <>
@@ -603,6 +636,27 @@ export function ActionQueue(props: Props) {
             {later()} more {later() === 1 ? 'is' : 'are'} due later.
             <button type="button" data-action="show-all-due" onClick={() => lookAhead(null)}>Show all</button>
           </p>
+        </Show>
+        <Show when={blocked()?.count}>
+          {(count) => (
+            <div class="flow-aq-blocked" data-blocked="">
+              <button
+                type="button"
+                class="flow-aq-quiet"
+                data-action="toggle-blocked"
+                aria-expanded={blockedOpen() ? 'true' : 'false'}
+                onClick={() => setBlockedOpen(!blockedOpen())}
+              >
+                <svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d={blockedOpen() ? 'M5 9l7 7l7-7' : 'M9 5l7 7l-7 7'} />
+                </svg>
+                Blocked <span class="flow-aq-count">{count()}</span>
+              </button>
+              <Show when={blockedOpen()}>
+                <div class="flow-aq-list"><ul><For each={blocked()?.waiting}>{blockedRow}</For></ul></div>
+              </Show>
+            </div>
+          )}
         </Show>
         <Show when={total() > 0 && (props.mode === 'all' || pages() > 1)}>
           <void-actions>

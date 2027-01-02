@@ -6,6 +6,7 @@ import { toDueWithin } from './badge-window';
 import type { BadgeWindow } from '../stores/preferences';
 import type { SearchQuery } from '../stores/search';
 import { assigneeLabel, type Principal } from '../stores/principals';
+import { BLOCKED_STEP } from './blocked-step';
 import { priorityName } from './item-columns';
 import { PRIORITIES } from '../stores/work-items';
 
@@ -175,6 +176,20 @@ export function buildSearchQuery(mode: QueueMode, f: QueueFilters, window: Badge
   const offset = pageOffset(eff);
   if (offset > 0) q.offset = offset;
   return q;
+}
+
+/** The most blocked items the Action Queue lists below itself. */
+export const BLOCKED_LIMIT = 200;
+
+/**
+ * The query for the caller's blocked items under the queue's filters, or null
+ * when those leave none. It returns also those that are back in the queue because they are
+ * nearly due, which have an action kind.
+ */
+export function blockedQuery(f: QueueFilters): SearchQuery | null {
+  const { assignee, state, action_kind, sort: _sort, offset: _offset, due_within: _due, ...rest } = f;
+  if ((assignee && assignee !== 'me') || state === 'closed' || action_kind === 'approval') return null;
+  return { ...buildSearchQuery('all', rest, null, BLOCKED_LIMIT), assignee: 'me', step_id: BLOCKED_STEP, sort: 'due_asc' };
 }
 
 /** Label of an item's action-needed badge, or '' when it waits for nothing from the caller. */
