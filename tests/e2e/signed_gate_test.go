@@ -142,6 +142,7 @@ func TestSignedGate(t *testing.T) {
 		if err := json.Unmarshal(body, &made); err != nil || resp.StatusCode != http.StatusCreated {
 			t.Fatalf("upload: %d %s", resp.StatusCode, body)
 		}
+		next("attachment.created " + item)
 		moveItem(t, c, item, p("submit"))
 		next("item.entered_step " + item)
 		return item, made.ID

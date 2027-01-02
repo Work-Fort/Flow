@@ -181,6 +181,9 @@ function ItemWindow(props: WindowProps) {
 
   const act = createItemActivity({
     itemId: id,
+    get instanceId() {
+      return item()?.instance_id;
+    },
     get version() {
       return `${item()?.updated_at ?? ''}|${stepId()}`;
     },

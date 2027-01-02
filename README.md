@@ -1665,7 +1665,7 @@ With several Flow processes behind one address, each only knows the wake streams
 ### Instance events
 
 `GET /v1/instances/{id}/events` (`work_item:read` on the instance) streams server-sent events about the instance's
-items, so that a service that waits for a decision needs no polling:
+items, so that a service that waits for a decision, or a page that shows a discussion, needs no polling:
 
 ```
 : connected
@@ -1675,7 +1675,9 @@ data: {"item_id":"wi_1a2b3c4d","event":"gate.approved"}
 ```
 
 - `event` is `gate.approved` or `gate.rejected` for each recorded decision, and `item.entered_step` for each step
-  change, also when the item was closed. The body is Proto's `workfort.flow.v1.InstanceItemEvent`.
+  change, also when the item was closed. `comment.created`, `comment.updated`, `comment.deleted`,
+  `attachment.created` and `attachment.deleted` tell of an item's discussion and files; a comment is also updated when
+  its Chat notice was posted. Ignore events you don't know. The body is Proto's `workfort.flow.v1.InstanceItemEvent`.
 - Events are hints: they carry no state, are not stored and are not replayed. Act on what `GET /v1/items/{id}` and
   `GET /v1/items/{id}/approvals` answer. After every connect, once `: connected` arrived, read the open items again.
 - Flow ends the stream when the client falls behind, loses `work_item:read` or Flow stops. Connect again.

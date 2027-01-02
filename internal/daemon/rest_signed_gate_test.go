@@ -12,9 +12,12 @@ import (
 
 	flowv1 "github.com/Work-Fort/Proto/gen/go/workfort/flow/v1"
 	"github.com/Work-Fort/Proto/wire"
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/media"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
@@ -103,6 +106,18 @@ func TestInstanceEvents(t *testing.T) {
 	ctx := context.Background()
 	e := newActionEnv(t, nil)
 	registerInstanceEventRoute(e.mux, e.store, e.svc, e.authz, 50*time.Millisecond)
+	files, err := media.NewFSStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := media.NewSigner([]byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.svc.WithMedia(workflow.MediaConfig{Store: files, Signer: signer, MaxUploadBytes: 1 << 10})
+	docs := huma.DefaultConfig("media", "1")
+	docs.OpenAPIPath, docs.DocsPath, docs.SchemasPath = "", "", "" // the mux has them
+	registerMediaRoutes(humago.New(e.mux, docs), e.mux, e.svc, e.authz)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if user := r.Header.Get("X-Test-User"); user != "" {
 			r = r.WithContext(flowauth.ContextWithIdentity(r.Context(), flowauth.Identity{Subject: "sub-" + user, Username: user, AuthMethod: "oidc"}))
@@ -164,6 +179,38 @@ func TestInstanceEvents(t *testing.T) {
 	hint(alpha, "wi_rev", domain.TriggerGateApproved)
 	hint(alpha, "wi_rev", domain.TriggerItemEnteredStep)
 	beta.none(t)
+
+	// The discussion and files, only to who follows the item's instance.
+	att, err := e.svc.AddAttachment(ctx, workflow.AddAttachmentRequest{WorkItemID: "wi_rev", Filename: "a.txt", Body: strings.NewReader("hi"), Size: 2, CreatedBy: "ann"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hint(alpha, "wi_rev", workflow.HintAttachmentCreated)
+	if status, body := e.do(&annIdentity, http.MethodDelete, "/v1/items/wi_rev/attachments/"+att.ID, ""); status != http.StatusNoContent {
+		t.Fatalf("delete attachment: %d %s", status, body)
+	}
+	hint(alpha, "wi_rev", workflow.HintAttachmentDeleted)
+	var made struct{ ID string }
+	if status, body := e.do(&annIdentity, http.MethodPost, "/v1/items/wi_rev/comments", `{"body":"Hello"}`); status != http.StatusCreated {
+		t.Fatalf("comment: %d %s", status, body)
+	} else if err := json.Unmarshal(body, &made); err != nil {
+		t.Fatal(err)
+	}
+	hint(alpha, "wi_rev", workflow.HintCommentCreated)
+	if status, body := e.do(&annIdentity, http.MethodPatch, "/v1/items/wi_rev/comments/"+made.ID, `{"body":"Hello again"}`); status != http.StatusOK {
+		t.Fatalf("edit: %d %s", status, body)
+	}
+	hint(alpha, "wi_rev", workflow.HintCommentUpdated)
+	if status, body := e.do(&annIdentity, http.MethodDelete, "/v1/items/wi_rev/comments/"+made.ID, ""); status != http.StatusOK {
+		t.Fatalf("delete: %d %s", status, body)
+	}
+	hint(alpha, "wi_rev", workflow.HintCommentDeleted)
+	beta.none(t)
+	if _, _, err := e.svc.CreateComment(ctx, workflow.CreateCommentRequest{WorkItemID: "wi_rev_beta", AuthorPrincipal: "ann", Body: "Beta"}); err != nil {
+		t.Fatal(err)
+	}
+	hint(beta, "wi_rev_beta", workflow.HintCommentCreated)
+	alpha.none(t)
 
 	// The caller loses the instance: the open stream tells nothing more.
 	inst, err := e.store.GetInstance(ctx, "ins_rev")

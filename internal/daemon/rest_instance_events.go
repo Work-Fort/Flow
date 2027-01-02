@@ -32,11 +32,12 @@ func registerInstanceEventRoute(mux *http.ServeMux, store domain.Store, svc *wor
 	mux.HandleFunc("GET /v1/instances/{id}/events", a.stream)
 }
 
-// stream sends a flowv1.InstanceItemEvent for every decision at a gate and
-// every step change of the instance's items, as server-sent events. They are
-// hints: nothing is stored or replayed, and a client reads the open items after
-// each connect. The stream ends when the client falls behind or loses
-// work_item:read, so that it never misses hints unnoticed.
+// stream sends a flowv1.InstanceItemEvent for every decision at a gate, step
+// change, and change of a comment or attachment of the instance's items, as
+// server-sent events. They are hints: nothing is stored or replayed, and a
+// client reads the open items after each connect. The stream ends when the
+// client falls behind or loses work_item:read, so that it never misses hints
+// unnoticed.
 func (a *instanceEventAPI) stream(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := instanceIDOf(ctx, a.store, r.PathValue("id"))
