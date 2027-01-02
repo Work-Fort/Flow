@@ -380,7 +380,8 @@ func (s *Service) commentMentions(ctx context.Context, w *domain.WorkItem, c *do
 	return out
 }
 
-// notifyComment posts the notice of a new comment to the item's channel.
+// notifyComment posts the notice of a new comment to the item's channel, and
+// records on the comment which message it became.
 func (s *Service) notifyComment(ctx context.Context, w *domain.WorkItem, c *domain.WorkItemComment) *CommentNotice {
 	inst, _ := s.store.GetInstance(ctx, w.InstanceID)
 	n := &CommentNotice{Channel: s.commentChannel(ctx, inst, w), Mentions: s.commentMentions(ctx, w, c)}
@@ -415,6 +416,15 @@ func (s *Service) notifyComment(ctx context.Context, w *domain.WorkItem, c *doma
 		return n
 	}
 	n.MessageID = res.MessageID
+	if n.MessageID == 0 {
+		return n
+	}
+	// The notice is out: a lost link only costs the reactions shown with the comment.
+	if err := s.store.SetWorkItemCommentNotice(context.WithoutCancel(ctx), c.ID, n.Channel, n.MessageID); err != nil {
+		log.Warn("comment notice posted, but not recorded", "work_item", w.ID, "comment", c.ID, "channel", n.Channel, "err", err)
+		return n
+	}
+	c.SharkfinChannel, c.SharkfinMessageID = n.Channel, n.MessageID
 	return n
 }
 

@@ -134,6 +134,9 @@ func newItemsCommentsCmd(opts *cliOptions) *cobra.Command {
 				for _, line := range strings.Split(cm.Body, "\n") {
 					_, _ = fmt.Fprintln(w, "  "+line)
 				}
+				if n := cm.SharkfinNotice; n != nil && n.MessageID != 0 {
+					_, _ = fmt.Fprintf(w, "  (Sharkfin: #%s, message %d)\n", strings.TrimPrefix(n.Channel, "#"), n.MessageID)
+				}
 				for _, a := range cm.Attachments {
 					_, _ = fmt.Fprintf(w, "  📎 %s %s (%d bytes)\n", a.ID, a.Filename, a.SizeBytes)
 				}

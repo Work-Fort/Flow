@@ -188,6 +188,7 @@ func (c *recordingChat) PostNotice(_ context.Context, n domain.ChatNotice) (*dom
 	}
 	c.msgs = append(c.msgs, n.Channel+": "+n.Content)
 	c.notices = append(c.notices, n)
+	res.MessageID = int64(len(c.notices))
 	return res, nil
 }
 

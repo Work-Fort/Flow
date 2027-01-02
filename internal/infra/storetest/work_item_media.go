@@ -93,6 +93,13 @@ func runWorkItemComments(t *testing.T, s domain.Store) {
 		t.Fatalf("defaults = %+v, %v", got2, err)
 	}
 
+	// The link to the notice stays as it is when the comment is edited.
+	if err := s.SetWorkItemCommentNotice(ctx, "cmt_none", "show", 1); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("notice of a missing comment: %v", err)
+	}
+	const messageID = int64(1) << 40
+	must(t, s.SetWorkItemCommentNotice(ctx, "cmt_1", "show", messageID))
+
 	edited := t0.Add(time.Hour)
 	got.Body, got.AttachmentIDs, got.EditedAt = "edited", nil, &edited
 	must(t, s.UpdateWorkItemComment(ctx, got))
@@ -105,10 +112,11 @@ func runWorkItemComments(t *testing.T, s domain.Store) {
 		t.Fatalf("list = %v, %v", list, err)
 	}
 	if list[0].Body != "edited" || list[0].AttachmentIDs != nil || list[0].EditedAt == nil || !list[0].EditedAt.Equal(edited) ||
-		list[0].CreatedAt != t0 || list[0].AuthorDisplayName != "Kaz" {
+		list[0].CreatedAt != t0 || list[0].AuthorDisplayName != "Kaz" ||
+		list[0].SharkfinChannel != "show" || list[0].SharkfinMessageID != messageID {
 		t.Fatalf("edited comment = %+v", list[0])
 	}
-	if list[1].DeletedAt == nil || !list[1].DeletedAt.Equal(deleted) {
+	if list[1].DeletedAt == nil || !list[1].DeletedAt.Equal(deleted) || list[1].SharkfinChannel != "" || list[1].SharkfinMessageID != 0 {
 		t.Fatalf("deleted comment = %+v", list[1])
 	}
 }

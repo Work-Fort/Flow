@@ -31,6 +31,10 @@ export interface SignedURL {
 
 export type CommentKind = 'comment' | 'review' | 'system';
 
+/**
+ * The Chat message that a comment's notice became. `mentions` and `error` are
+ * only in the answer to creating the comment.
+ */
 export interface CommentNotice {
   channel?: string;
   message_id?: number;

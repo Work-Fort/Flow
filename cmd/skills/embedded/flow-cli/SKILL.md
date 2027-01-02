@@ -59,6 +59,7 @@ flow items gate-card <item-id> --option approve:"Layout A" --option approve:"Lay
 flow items gate-cards <item-id>        # the item's gate cards and who resolved them
 flow jobs run 'go vet ./...' 'go test ./...'  # workers only: run commands as one Nexus job on the pushed HEAD and wait; see flow-sdlc
 flow jobs cancel <job-id>              # workers only: cancel a job you started, e.g. after pushing a newer commit
+flow items react <item-id> <comment-id> 👍  # react to a comment, in Flow and Chat at once (--list, --remove); needs your own Sharkfin sign-in
 flow items attach <item-id> ./shot.png  # attach a file to the item
 flow items attachments <item-id>       # the item's attachments and their IDs
 flow items attachment get <item-id> <att-id>  # download one under its own filename (never over an existing file); -o <path> picks the file or directory, -o - prints it

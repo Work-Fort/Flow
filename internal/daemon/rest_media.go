@@ -160,8 +160,9 @@ type commentResponse struct {
 	EditedAt          *time.Time           `json:"edited_at,omitempty"`
 	DeletedAt         *time.Time           `json:"deleted_at,omitempty"`
 	Deleted           bool                 `json:"deleted"`
-	// SharkfinNotice is set on a created comment whose notice was asked for.
-	SharkfinNotice *commentNoticeResponse `json:"sharkfin_notice,omitempty" doc:"Where the comment's Sharkfin notice went, when one was asked for"`
+	// SharkfinNotice is set on a comment whose notice was posted, and in the
+	// answer to creating one whose notice failed.
+	SharkfinNotice *commentNoticeResponse `json:"sharkfin_notice,omitempty" doc:"The Sharkfin message that the comment's notice became (channel and message_id). mentions and error are only in the answer to creating the comment"`
 }
 
 type commentNoticeResponse struct {
@@ -180,6 +181,8 @@ func commentToResponse(svc *workflow.Service, c *domain.WorkItemComment, atts ma
 	}
 	if r.Deleted {
 		r.Body, r.AttachmentIDs = "", nil
+	} else if c.SharkfinMessageID != 0 {
+		r.SharkfinNotice = &commentNoticeResponse{Channel: c.SharkfinChannel, MessageID: c.SharkfinMessageID}
 	}
 	if r.AttachmentIDs == nil {
 		r.AttachmentIDs = []string{}

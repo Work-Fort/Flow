@@ -171,7 +171,10 @@ func TestComments(t *testing.T) {
 		t.Fatalf("comment = %+v", c)
 	}
 	wantMentions := []string{"flow-dev", "showrunner-lead"}
-	if notice == nil || notice.Channel != "show" || !slices.Equal(notice.Mentions, wantMentions) || notice.Error != "" {
+	if notice == nil || c.SharkfinChannel != "show" || c.SharkfinMessageID != notice.MessageID || notice.MessageID == 0 {
+		t.Fatalf("recorded message = %q %d, notice = %+v", c.SharkfinChannel, c.SharkfinMessageID, notice)
+	}
+	if notice.Channel != "show" || !slices.Equal(notice.Mentions, wantMentions) || notice.Error != "" {
 		t.Fatalf("notice = %+v", notice)
 	}
 	notices := f.chat.notices
@@ -188,6 +191,7 @@ func TestComments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	notice2 := notice
 	if notice.Channel != "review-room" || !slices.Equal(notice.Mentions, []string{"flow-dev"}) {
 		t.Fatalf("gate card notice = %+v", notice)
 	}
@@ -231,6 +235,21 @@ func TestComments(t *testing.T) {
 	list, err := f.svc.ListComments(ctx, w.ID)
 	if err != nil || len(list) != 3 || list[0].ID != c.ID || list[0].DeletedAt == nil {
 		t.Fatalf("list = %v, %v", list, err)
+	}
+	// Each comment keeps its own message, also after an edit; a quiet one has none.
+	for i, want := range []struct {
+		channel string
+		id      int64
+	}{{"show", c.SharkfinMessageID}, {"review-room", notice2.MessageID}, {"", 0}} {
+		if list[i].SharkfinChannel != want.channel || list[i].SharkfinMessageID != want.id {
+			t.Errorf("comment %d: message = %q %d, want %q %d", i, list[i].SharkfinChannel, list[i].SharkfinMessageID, want.channel, want.id)
+		}
+	}
+	// A notice that failed leaves no link.
+	f.chat.postErr = func(domain.ChatNotice) error { return errors.New("chat unavailable") }
+	lost, notice, err := f.svc.CreateComment(ctx, CreateCommentRequest{WorkItemID: w.ID, AuthorPrincipal: "kaz", Body: "lost", NotifySharkfin: true})
+	if err != nil || notice.Error == "" || lost.SharkfinMessageID != 0 || lost.SharkfinChannel != "" {
+		t.Fatalf("failed notice = %+v, comment = %+v, %v", notice, lost, err)
 	}
 }
 

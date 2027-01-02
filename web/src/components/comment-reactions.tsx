@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: Apache-2.0
+// The Chat reactions under a comment whose notice was posted there: the same
+// pills, people and picker as on the message in Chat.
+import { createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from 'solid-js';
+import type { CustomMediaAsset, CustomMediaRef, ReactionGroup } from '@workfort/proto';
+import { listen } from '../lib/events';
+import {
+  formatReactors,
+  groupSelector,
+  isDenied,
+  pickerEntries,
+  QUICK_REACTIONS,
+  reactionKey,
+  sharkfinReactionsAPI,
+  SharkfinAPIError,
+  type ReactionSelector,
+  type SharkfinReactionsAPI,
+} from '../lib/sharkfin-reactions';
+import { sharkfinBase } from '../lib/sharkfin-presence';
+
+const SEARCH_DEBOUNCE_MS = 150;
+const GLYPH = { 'inline-size': '1.25em', 'block-size': '1.25em', 'object-fit': 'contain', 'vertical-align': 'middle' } as const;
+
+/** Pills and the picker are as high as a thumb wherever there is a touch screen, as in Chat. */
+const thumbSized = () =>
+  typeof matchMedia === 'function' && matchMedia('(any-pointer: coarse)').matches
+    ? { 'min-block-size': 'var(--void-control-height, 2.25rem)' }
+    : undefined;
+
+/** A custom emoji: its picture, its name once retired, a blank when the viewer may not see it. */
+function CustomEmoji(props: { base: string; picture: CustomMediaRef; fallbackName: string }) {
+  const [failed, setFailed] = createSignal(false);
+  const name = () => props.picture.name || props.fallbackName;
+  return (
+    <Show
+      when={!props.picture.redacted && name()}
+      fallback={
+        <svg style={GLYPH} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" role="img" aria-label="Custom emoji you can't see">
+          <rect x="2" y="2" width="12" height="12" rx="3" stroke-dasharray="2.5 2" />
+        </svg>
+      }
+    >
+      <Show when={props.picture.mediaUrl && !failed()} fallback={<span>:{name()}:</span>}>
+        <picture>
+          <Show when={props.picture.stillUrl}>
+            <source media="(prefers-reduced-motion: reduce)" srcset={props.base + props.picture.stillUrl} />
+          </Show>
+          <img
+            style={GLYPH}
+            src={props.base + props.picture.mediaUrl}
+            alt={props.picture.altText || `:${name()}:`}
+            title={`:${name()}:`}
+            loading="lazy"
+            draggable="false"
+            ref={listen('error', () => setFailed(true))}
+          />
+        </picture>
+      </Show>
+    </Show>
+  );
+}
+
+/** Chat's emoji picker, with the custom emojis for those who may use them. */
+function EmojiPicker(props: { base: string; api: SharkfinReactionsAPI; onSelect: (selector: ReactionSelector) => void }) {
+  const api = untrack(() => props.api);
+  const [assets, setAssets] = createSignal<readonly CustomMediaAsset[]>([]);
+  const [custom, setCustom] = createSignal(false);
+  /** Every emoji seen, so one picked from an earlier search is known. */
+  const seen = new Set<string>();
+  let query = '';
+  let cursor = '';
+  let generation = 0;
+  let loadingMore = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    generation++;
+    clearTimeout(timer);
+  });
+
+  async function load(more: boolean) {
+    const gen = more ? generation : ++generation;
+    loadingMore = more;
+    try {
+      const page = await api.customEmojis(query, more ? cursor : '');
+      if (gen !== generation) return;
+      cursor = page.nextCursor;
+      for (const a of page.assets) seen.add(a.id);
+      setAssets((prev) => (more ? [...prev, ...page.assets.filter((a) => !prev.some((p) => p.id === a.id))] : page.assets));
+      setCustom(true);
+    } catch {
+      // Without them, or without the right to use them, there are the standard emojis.
+    } finally {
+      if (gen === generation) loadingMore = false;
+    }
+  }
+  void load(false);
+
+  const entries = createMemo(() => pickerEntries(props.base, assets()));
+  const onSelect = listen<CustomEvent<{ value?: string }>>('void-select', (e) => {
+    const value = e.detail?.value;
+    if (value) props.onSelect(seen.has(value) ? { customEmojiId: value } : value);
+  });
+  const onSearch = listen<CustomEvent<{ value: string }>>('void-input', (e) => {
+    query = e.detail.value.trim();
+    clearTimeout(timer);
+    timer = setTimeout(() => void load(false), SEARCH_DEBOUNCE_MS);
+  });
+  const onLoadMore = listen('void-load-more', () => {
+    if (cursor && !loadingMore) void load(true);
+  });
+  return (
+    <void-emoji-picker
+      size="sm"
+      prop:quick={QUICK_REACTIONS}
+      prop:custom={entries()}
+      manual={custom() || undefined}
+      ref={(el: HTMLElement) => {
+        onSelect(el);
+        onSearch(el);
+        onLoadMore(el);
+      }}
+    />
+  );
+}
+
+interface Props {
+  messageId: number;
+  /** The comment's row: its reactions are read once it is in view. */
+  row: () => Element | undefined;
+}
+
+/**
+ * Nothing until the reactions are there, and nothing when Chat is absent or the
+ * viewer may not read the message.
+ */
+export function CommentReactions(props: Props) {
+  const base = sharkfinBase();
+  return <Show when={base}>{(b) => <Reactions base={untrack(b)} messageId={props.messageId} row={props.row} />}</Show>;
+}
+
+function Reactions(props: Props & { base: string }) {
+  const { base, messageId } = untrack(() => ({ base: props.base, messageId: props.messageId }));
+  const api = sharkfinReactionsAPI(base);
+  const [groups, setGroups] = createSignal<readonly ReactionGroup[] | undefined>(undefined);
+  const [me, setMe] = createSignal('');
+  /** Chat let the viewer read, but not react. */
+  const [readOnly, setReadOnly] = createSignal(false);
+  const [pickerOpen, setPickerOpen] = createSignal(false);
+
+  let gone = false;
+  let inView = false;
+  let reading = false;
+  let changes = 0;
+  const changing = new Set<string>();
+  let queue: Promise<void> = Promise.resolve();
+
+  async function read() {
+    if (reading || gone) return;
+    reading = true;
+    const before = changes;
+    try {
+      const [name, list] = await Promise.all([api.viewer(), api.list(messageId)]);
+      // A change since then has brought newer reactions.
+      if (gone || changes !== before) return;
+      setMe(name);
+      setGroups(list);
+    } catch (err) {
+      // While Chat is away, what was read before stays.
+      if (!gone && isDenied(err)) setGroups(undefined);
+    } finally {
+      reading = false;
+    }
+  }
+
+  async function change(selector: ReactionSelector, on: boolean) {
+    changes++;
+    try {
+      const list = await api.set(messageId, selector, on);
+      if (!gone) setGroups(list);
+    } catch (err) {
+      if (gone) return;
+      // 409: the channel is archived.
+      if (err instanceof SharkfinAPIError && (err.status === 403 || err.status === 409)) setReadOnly(true);
+      // Show what Chat has, or nothing if the viewer lost access.
+      reading = false;
+      await read();
+    }
+  }
+
+  /** One change at a time, so that the last answer is the latest. */
+  function react(selector: ReactionSelector) {
+    const key = reactionKey(selector);
+    if (changing.has(key) || untrack(readOnly)) return;
+    const mine = untrack(groups)?.some((g) => {
+      const s = groupSelector(g);
+      return s !== undefined && reactionKey(s) === key && g.users.includes(untrack(me));
+    });
+    changing.add(key);
+    queue = queue.then(() => change(selector, !mine)).finally(() => changing.delete(key));
+  }
+
+  const refresh = () => {
+    if (inView && document.visibilityState === 'visible') void read();
+  };
+  let observer: IntersectionObserver | undefined;
+  onSettled(() => {
+    const row = props.row();
+    if (!row || typeof IntersectionObserver !== 'function') {
+      inView = true;
+      void read();
+    } else {
+      let first = true;
+      observer = new IntersectionObserver((entries) => {
+        inView = entries[entries.length - 1]!.isIntersecting;
+        if (inView && first) {
+          first = false;
+          void read();
+        }
+      });
+      observer.observe(row);
+    }
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+  });
+  onCleanup(() => {
+    gone = true;
+    observer?.disconnect();
+    window.removeEventListener('focus', refresh);
+    document.removeEventListener('visibilitychange', refresh);
+  });
+
+  /** Hidden emojis have neither an ID nor a name of their own, only a place. */
+  const pills = createMemo(() =>
+    (groups() ?? []).map((group, i) => {
+      const selector = groupSelector(group);
+      return { key: selector === undefined ? `hidden:${i}` : reactionKey(selector), group };
+    })
+  );
+
+  const Pill = (p: { group: ReactionGroup }) => {
+    const pressed = () => p.group.users.includes(me());
+    const people = () => formatReactors(p.group.users);
+    // A retired emoji can only be taken back, and a hidden one has no ID to name it by.
+    const canToggle = () => !readOnly() && groupSelector(p.group) !== undefined && (!p.group.customEmoji?.retired || pressed());
+    return (
+      <void-tooltip side="top" align="center">
+        <void-tooltip-trigger>
+          <void-reaction
+            size="sm"
+            style={thumbSized()}
+            value={p.group.customEmojiId || p.group.emoji}
+            count={p.group.count}
+            pressed={pressed() || undefined}
+            disabled={!canToggle() || undefined}
+            label={people() ? `${p.group.emoji} reacted by ${people()}` : p.group.emoji}
+            ref={listen('void-change', (e: Event) => {
+              // Chat's answer decides what is pressed.
+              e.preventDefault();
+              const selector = groupSelector(p.group);
+              if (canToggle() && selector !== undefined) react(selector);
+            })}
+          >
+            <Show when={p.group.customEmoji} fallback={p.group.emoji}>
+              {(picture) => <CustomEmoji base={base} picture={picture()} fallbackName={p.group.emoji.replace(/^:|:$/g, '')} />}
+            </Show>
+          </void-reaction>
+        </void-tooltip-trigger>
+        <void-tooltip-content>{people()}</void-tooltip-content>
+      </void-tooltip>
+    );
+  };
+
+  const onOpen = listen('void-open', (e: Event) => {
+    setPickerOpen(true);
+    const popover = e.currentTarget as HTMLElement;
+    // The picker is only made now.
+    requestAnimationFrame(() => popover.querySelector<HTMLElement>('void-emoji-picker input[type="search"]')?.focus({ preventScroll: true }));
+  });
+  const onClose = listen('void-close', () => setPickerOpen(false));
+
+  return (
+    <Show when={groups() && (groups()!.length > 0 || !readOnly())}>
+      <void-reaction-bar data-comment-reactions={messageId}>
+        <For each={pills()} keyed={(p) => p.key}>
+          {(p) => <Pill group={p().group} />}
+        </For>
+        <Show when={!readOnly()}>
+          <void-popover
+            side="top"
+            align="start"
+            close-on-select
+            ref={(el: HTMLElement) => {
+              onOpen(el);
+              onClose(el);
+            }}
+          >
+            <void-popover-trigger>
+              <void-button size="sm" variant="ghost" style={thumbSized()} aria-label="Add reaction" title="Add reaction" data-action="add-reaction">
+                <svg style={GLYPH} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6.25" />
+                  <circle cx="5.8" cy="6.6" r="0.65" fill="currentColor" stroke="none" />
+                  <circle cx="10.2" cy="6.6" r="0.65" fill="currentColor" stroke="none" />
+                  <path d="M5.4 9.7c.65 1 1.55 1.55 2.6 1.55s1.95-.55 2.6-1.55" />
+                </svg>
+              </void-button>
+            </void-popover-trigger>
+            <void-popover-content>
+              <Show when={pickerOpen()}>
+                <EmojiPicker base={base} api={api} onSelect={react} />
+              </Show>
+            </void-popover-content>
+          </void-popover>
+        </Show>
+      </void-reaction-bar>
+    </Show>
+  );
+}

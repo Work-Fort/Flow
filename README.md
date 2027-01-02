@@ -2071,6 +2071,7 @@ flow items attachment get <item-id> <att-id> [-o <path>]   # download it
 flow items attachment delete <item-id> <att-id>            # delete it and its file for good
 flow items comment <item-id> "Audio pops at 0:42 @showrunner-lead" [--kind review] [--attachment att_...] [--no-notify]
 flow items comments <item-id>
+flow items react <item-id> <comment-id> [emoji] [--custom-emoji <id>] [--remove | --list]   # 👍 by default
 ```
 
 `attachment get` saves the file under its own name in the current directory and
@@ -2104,6 +2105,23 @@ excerpt and the attachment count, pinging an assigned agent and the
 quoted lines (`> ...`) or code ping nobody, and neither does being the item's
 `requester`, or a person assigned to it, unless that person's
 [preferences](#preferences) ask for it. The answer's `sharkfin_notice` says where it went or why not.
+
+Flow keeps the message that a notice became, and lists the comment with it as `sharkfin_notice` (`channel` and
+`message_id`) to everyone who may read the work item. A comment without a notice, one whose notice failed, a deleted one
+and comments from before this was recorded have no `sharkfin_notice`.
+
+The reactions to a comment are those of that message: one set, which Sharkfin keeps and both show. The web UI and
+`flow items react` call Sharkfin themselves (`/api/v1/messages/{message_id}/reactions`), signed in as the person or agent
+who uses them. Flow has no endpoint for reactions and never reads or changes them with its own Sharkfin identity, so
+whoever may not read the channel sees none. The web UI reads them for the comments in view, and again when its window gets
+the focus. It finds Sharkfin next to Flow behind the same gateway (`.../api/flow` and `.../api/sharkfin`) and shows no
+reactions without one. The CLI takes:
+
+| Variable | |
+|---|---|
+| `SHARKFIN_URL` (or `SHARKFIN_DAEMON`) | Sharkfin's address. Without it, and with a Flow URL that ends in `/api/flow`, the Sharkfin next to it. |
+| `SHARKFIN_TOKEN_FILE`, `SHARKFIN_CREDENTIALS_FILE` or `SHARKFIN_TOKEN` | The caller's Sharkfin sign-in. Behind a gateway the default is their Flow sign-in, but never a Flow API key. |
+| `SHARKFIN_CLIENT_CERT`, `SHARKFIN_CLIENT_KEY`, `SHARKFIN_CA_CERT` | For mTLS or a private CA. |
 
 | Flag | |
 |---|---|

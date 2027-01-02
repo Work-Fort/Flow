@@ -137,6 +137,7 @@ type SharkfinWebhook struct {
 // Sharkfin's real handlers — drift between this fake and Sharkfin's
 // wire format must surface in tests.
 type FakeSharkfin struct {
+	url           string
 	mu            sync.Mutex
 	registered    bool
 	channels      []SharkfinChannelCreate
@@ -157,12 +158,13 @@ type FakeSharkfin struct {
 	accessDown bool
 	downloads  []string
 	// MaxUploadBytes is the media limit the fake reports (default 1 MiB).
-	MaxUploadBytes int64
-	refuseMedia    bool
-	reactions      []string
-	wakeEvents     chan string // frames of the wake stream
-	withdrawn      []string    // targets whose wake events no longer hold
-	wakeChecks     []string    // targets of check-target calls
+	MaxUploadBytes   int64
+	refuseMedia      bool
+	reactions        []string
+	messageReactions messageReactions
+	wakeEvents       chan string // frames of the wake stream
+	withdrawn        []string    // targets whose wake events no longer hold
+	wakeChecks       []string    // targets of check-target calls
 }
 
 // Mention sends the wake event of a message in channel that mentions the
@@ -246,6 +248,9 @@ func (s *FakeSharkfin) SetMaxUploadBytes(n int64) {
 	defer s.mu.Unlock()
 	s.MaxUploadBytes = n
 }
+
+// URL is where the fake listens, once started.
+func (s *FakeSharkfin) URL() string { return s.url }
 
 func NewFakeSharkfin() *FakeSharkfin { return &FakeSharkfin{wakeEvents: make(chan string, 16)} }
 
@@ -382,6 +387,7 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 	})
 
 	mux.HandleFunc("POST /api/v1/wake/check-target", s.checkWakeTarget)
+	s.serveMessageReactions(mux)
 
 	mux.HandleFunc("POST /api/v1/auth/register", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -740,7 +746,8 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(ln)
 
-	return "http://" + ln.Addr().String(), func() { srv.Close() }
+	s.url = "http://" + ln.Addr().String()
+	return s.url, func() { srv.Close() }
 }
 
 func validWebhookFormat(f string) bool { return f == "legacy" || f == "proto" }
