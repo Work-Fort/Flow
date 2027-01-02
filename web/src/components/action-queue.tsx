@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Cross-project issue queue: the Action Queue (`/flow/inbox`, items waiting
 // for the caller) and All Issues (`/flow/work-items`), filtered by facets
-// that live in the URL, with a slide-over drawer to act on an item.
+// that live in the URL, with a quick view to act on an item.
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import { ActionDrawer } from './action-drawer';
+import { QuickView } from './quick-view';
 import { AssigneeFilter, usePrincipals } from './assignee-picker';
 import { flowAPI } from '../client';
 import type { QueueFilters } from '../lib/deeplink';
@@ -50,7 +50,7 @@ export const HUMAN_ACTION = { template: 'tpl_builtin_human_action', open: 'stp_h
 export interface QueueNavigation {
   mode?: QueueMode;
   filters?: QueueFilters;
-  /** `null` closes the drawer. */
+  /** `null` closes the quick view. */
   drawerItemId?: string | null;
 }
 
@@ -163,7 +163,7 @@ export function ActionQueue(props: Props) {
   const pages = () => Math.max(1, Math.ceil(total() / QUEUE_PAGE_SIZE));
   const page = () => Math.floor(offset() / QUEUE_PAGE_SIZE) + 1;
 
-  // The drawer's row, kept while the item drops out of the list after acting.
+  // The quick view's row, kept while the item drops out of the list after acting.
   const [drawerEntry, setDrawerEntry] = createSignal<SearchEntry | null>(null);
   const shownEntry = () => items().find((i) => i.id === props.drawerItemId) ?? (drawerEntry()?.id === props.drawerItemId ? drawerEntry() : null);
 
@@ -432,7 +432,7 @@ export function ActionQueue(props: Props) {
         </Show>
       </Show>
 
-      <ActionDrawer
+      <QuickView
         itemId={props.drawerItemId}
         entry={shownEntry()}
         directory={directory()}

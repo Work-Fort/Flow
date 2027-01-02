@@ -9,6 +9,7 @@ import { formatDateTime } from '../lib/datetime';
 import { listen } from '../lib/events';
 import { formatBytes, formatTimestamp, mediaKind, resolveFlowUrl } from '../lib/media';
 import type { Attachment } from '../stores/media';
+import { OverflowMenu } from './primitives/overflow-menu';
 
 /** Tracks the item's players so comments can seek and the composer can capture times. */
 export interface MediaController {
@@ -90,50 +91,48 @@ export function MediaGallery(props: GalleryProps) {
     }
   }
 
-  function DeleteControl(p: { id: string; name: string }) {
+  /** The menu of a file; "Delete" in it asks first, below the file. */
+  function FileMenu(p: { id: string; name: string }) {
     return (
-      <Show when={props.onDelete}>
-        <Show
-          when={confirming() === p.id}
-          fallback={
-            <void-button
-              size="sm"
-              variant="outline"
-              color="error"
-              data-action="delete-attachment"
-              aria-label={`Delete ${p.name}`}
-              disabled={props.disabled || !!deleting()}
-              onClick={() => setConfirming(p.id)}
-            >
-              Delete
-            </void-button>
-          }
-        >
-          <void-button
-            size="sm"
-            variant="filled"
-            color="error"
-            data-action="confirm-delete-attachment"
-            disabled={!!deleting()}
-            onClick={() => void remove(p.id)}
-          >
-            {deleting() === p.id ? 'Deleting…' : 'Confirm delete'}
-          </void-button>
-          <void-button size="sm" variant="outline" data-action="cancel-delete-attachment" disabled={!!deleting()} onClick={() => setConfirming(null)}>
-            Cancel
-          </void-button>
-        </Show>
+      <Show when={props.onDelete && confirming() !== p.id}>
+        <OverflowMenu
+          size="sm"
+          label={`More actions for ${p.name}`}
+          disabled={props.disabled || !!deleting()}
+          actions={[{ id: 'delete-attachment', label: 'Delete', destructive: true, onSelect: () => setConfirming(p.id) }]}
+        />
       </Show>
     );
   }
 
-  const meta = (a: Attachment, size = true) => (
-    <span data-void-type="caption">
+  function DeleteQuestion(p: { id: string }) {
+    // The menu that had the focus is gone: go on at the safe answer.
+    const focus = (el: HTMLElement) => void requestAnimationFrame(() => el.focus());
+    return (
+      <Show when={props.onDelete && confirming() === p.id}>
+        <void-actions role="group" aria-label="Delete this file?" data-delete-question="">
+          <span>Delete this file?</span>
+          {/* Together, so a narrow card does not put them on two lines. */}
+          <void-actions>
+            <void-button size="sm" variant="outline" data-action="cancel-delete-attachment" disabled={!!deleting()} ref={focus} onClick={() => setConfirming(null)}>
+              Cancel
+            </void-button>
+            <void-button size="sm" variant="filled" color="error" data-action="confirm-delete-attachment" disabled={!!deleting()} onClick={() => void remove(p.id)}>
+              {deleting() === p.id ? 'Deleting…' : 'Delete'}
+            </void-button>
+          </void-actions>
+        </void-actions>
+      </Show>
+    );
+  }
+
+  /** Where a file came from, unless somebody just uploaded it. */
+  const origin = (a: Attachment) => (
+    <Show when={a.source !== 'upload'}>
       <void-badge size="sm" variant="outline" color={sourceColor(a.source)} data-source={a.source}>
         {sourceLabel(a.source)}
       </void-badge>
-      {size ? ` ${formatBytes(a.size_bytes)}` : ''}
-    </span>
+    </Show>
   );
 
   return (
@@ -200,13 +199,15 @@ export function MediaGallery(props: GalleryProps) {
                             </void-player-header>
                           </void-player>
                         </Show>
-                        <void-actions>
-                          <void-row-text>
+                        <void-actions style={{ 'flex-wrap': 'nowrap', 'align-items': 'start' }}>
+                          <void-row-text style={{ flex: '1', 'min-inline-size': '0', 'overflow-wrap': 'anywhere' }}>
                             <span data-filename="">{a().filename}</span>
-                            {meta(a())}
+                            <span data-void-type="caption">{origin(a())} {formatBytes(a().size_bytes)}</span>
                           </void-row-text>
-                          <void-spacer></void-spacer>
-                          <Show when={(kind === 'video' || kind === 'audio') && props.onCapture}>
+                          <FileMenu id={a().id} name={a().filename} />
+                        </void-actions>
+                        <Show when={(kind === 'video' || kind === 'audio') && props.onCapture}>
+                          <void-actions>
                             <void-button
                               size="sm"
                               variant="outline"
@@ -218,9 +219,9 @@ export function MediaGallery(props: GalleryProps) {
                             >
                               Capture timestamp
                             </void-button>
-                          </Show>
-                          <DeleteControl id={a().id} name={a().filename} />
-                        </void-actions>
+                          </void-actions>
+                        </Show>
+                        <DeleteQuestion id={a().id} />
                       </void-stack>
                     </void-card-body>
                   </void-card>
@@ -244,8 +245,9 @@ export function MediaGallery(props: GalleryProps) {
                     ref={listen('void-expire', () => props.onExpire(a().id))}
                   ></void-file-chip>
                   <void-actions>
-                    {meta(a(), false)}
-                    <DeleteControl id={a().id} name={a().filename} />
+                    {origin(a())}
+                    <FileMenu id={a().id} name={a().filename} />
+                    <DeleteQuestion id={a().id} />
                   </void-actions>
                 </void-row>
               )}

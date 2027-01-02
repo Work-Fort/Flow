@@ -11,6 +11,8 @@ import {
   type QueueFilters,
   type Screen,
 } from '../lib/deeplink';
+import { useBusy } from '../lib/busy';
+import { hasUnsentDrafts } from '../lib/item-drafts';
 import { createResource } from '../lib/resource';
 import { createSectionAccess } from '../stores/access';
 import { badgeCount, searchAPI, type SearchEntry } from '../stores/search';
@@ -65,9 +67,11 @@ function Icon(props: { path: string }) {
 }
 
 export function AppShell(props: { connected: boolean; route?: string; fort?: string }) {
+  // A closed quick view keeps what was typed in it only until the page reloads.
+  useBusy(hasUnsentDrafts);
   const [screen, setScreen] = createSignal<Screen>('inbox');
   // Cross-project issue queue (Action Queue / All Issues): facets and the
-  // item open in its drawer. `board` shows the per-instance workspace instead.
+  // item open in its quick view. `board` shows the per-instance workspace instead.
   const [queueFilters, setQueueFilters] = createSignal<QueueFilters>({});
   const [drawerItemId, setDrawerItemId] = createSignal<string | null>(null);
   const [board, setBoard] = createSignal(false);

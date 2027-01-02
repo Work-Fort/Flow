@@ -7,6 +7,7 @@ import { createMemo, For, Show } from 'solid-js';
 import { eventValue, listen } from '../lib/events';
 import { createResource } from '../lib/resource';
 import {
+  assigneeLabel,
   findPrincipal,
   groupPrincipals,
   loadPrincipals,
@@ -26,20 +27,27 @@ function optionLabel(p: Principal): string {
   return p.username && name !== `@${p.username}` ? `${name} (@${p.username})` : name;
 }
 
-/** People and agents as the grouped options of a combobox. */
-function PrincipalOptions(props: { groups: ReturnType<typeof groupPrincipals> }) {
+/**
+ * People and agents as the grouped options of a combobox. The `chosen` one has
+ * its name alone as its label, which is what the closed field shows; the others
+ * keep their @username in it, so typing one finds them.
+ */
+function PrincipalOptions(props: { groups: ReturnType<typeof groupPrincipals>; chosen?: string }) {
+  const option = (p: Principal) => (
+    <void-option value={p.principal} label={p.principal === props.chosen ? principalName(p) : undefined}>{optionLabel(p)}</void-option>
+  );
   return (
     <>
       <Show when={props.groups.humans.length > 0}>
         <void-option-group data-group="humans">
           <void-option-group-label>Humans</void-option-group-label>
-          <For each={props.groups.humans}>{(p) => <void-option value={p.principal}>{optionLabel(p)}</void-option>}</For>
+          <For each={props.groups.humans}>{option}</For>
         </void-option-group>
       </Show>
       <Show when={props.groups.agents.length > 0}>
         <void-option-group data-group="agents">
           <void-option-group-label>Agents</void-option-group-label>
-          <For each={props.groups.agents}>{(p) => <void-option value={p.principal}>{optionLabel(p)}</void-option>}</For>
+          <For each={props.groups.agents}>{option}</For>
         </void-option-group>
       </Show>
     </>
@@ -93,9 +101,9 @@ export function AssigneePicker(props: PickerProps) {
       >
         <void-combobox-content>
           <Show when={props.value && !known()}>
-            <void-option value={props.value}>{props.value}</void-option>
+            <void-option value={props.value} label={assigneeLabel(props.directory?.principals, props.value)}>{props.value}</void-option>
           </Show>
-          <PrincipalOptions groups={groups()} />
+          <PrincipalOptions groups={groups()} chosen={props.value} />
         </void-combobox-content>
       </void-combobox>
     </Show>

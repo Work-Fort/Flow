@@ -623,7 +623,7 @@ export function WorkItemDetail(props: Props) {
             </Show>
             <Show when={canWrite() && !move()}>
               <Show when={isGate() && (gate.canApprove() || gate.missing())}>
-                <void-button variant="filled" color="success" data-action="approve" disabled={planLocked() || !gate.ready()} onClick={startApprove}>
+                <void-button variant="filled" data-action="approve" disabled={planLocked() || !gate.ready()} onClick={startApprove}>
                   Approve
                 </void-button>
               </Show>
@@ -818,7 +818,7 @@ export function WorkItemDetail(props: Props) {
                 <void-actions>
                   <void-button
                     variant="filled"
-                    color={move()!.kind === 'approve' ? 'success' : move()!.kind === 'reject' ? 'error' : undefined}
+                    color={move()!.kind === 'reject' ? 'error' : undefined}
                     data-action="confirm-move"
                     disabled={!moveReady()}
                     onClick={confirmMove}

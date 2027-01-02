@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The `⋯` menu that ends a row of controls: a row shows its one to three
+// The three-dots menu that ends a row of controls: a row shows its one to three
 // essential controls and keeps the others here. Destructive actions always
 // come last, below a separator, whatever order they are given in.
 import { createMemo, For, Show } from 'solid-js';
@@ -21,6 +21,10 @@ interface Props {
   actions: OverflowAction[];
   size?: 'sm' | 'md';
   disabled?: boolean;
+  /** A border like the buttons beside it; without one by default. */
+  variant?: 'ghost' | 'outline';
+  /** Says what the actions are for where a page has many of these menus. */
+  label?: string;
 }
 
 export function OverflowMenu(props: Props) {
@@ -53,14 +57,18 @@ export function OverflowMenu(props: Props) {
       <void-dropdown-menu align="end" data-overflow="">
         <void-dropdown-menu-trigger>
           <void-button
-            variant="ghost"
+            variant={props.variant ?? 'ghost'}
             size={props.size}
             data-action="more"
-            aria-label="More actions"
+            aria-label={props.label ?? 'More actions'}
             title="More actions"
             disabled={props.disabled}
           >
-            ⋯
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
+              <circle cx="5" cy="12" r="2" />
+              <circle cx="12" cy="12" r="2" />
+              <circle cx="19" cy="12" r="2" />
+            </svg>
           </void-button>
         </void-dropdown-menu-trigger>
         <void-dropdown-menu-content>

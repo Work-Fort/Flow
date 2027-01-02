@@ -3,7 +3,7 @@ import { render } from '@solidjs/web';
 import { flush } from 'solid-js';
 import { describe, expect, it } from 'vitest';
 import { Markdown } from '../src/components/markdown';
-import { parseMarkdown, safeLink } from '../src/lib/markdown';
+import { parseMarkdown, previewText, safeLink } from '../src/lib/markdown';
 
 function html(text: string): string {
   return el(text)
@@ -188,5 +188,14 @@ describe('Markdown safety', () => {
     const out = el(huge);
     expect(out.getAttribute('data-markdown')).toBe('plain');
     expect(out.textContent).toBe(huge);
+  });
+});
+
+describe('previewText', () => {
+  it('gives the first line with text, without its formatting', () => {
+    expect(previewText('**Done**, see [the log](https://example.com) and @flow-dev')).toBe('Done, see the log and @flow-dev');
+    expect(previewText('\n- first\n- second')).toBe('first');
+    expect(previewText('> quoted')).toBe('quoted');
+    expect(previewText('')).toBe('');
   });
 });

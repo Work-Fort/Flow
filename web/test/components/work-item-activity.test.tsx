@@ -3,7 +3,7 @@ import { render } from '@solidjs/web';
 import { flush } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setAPIBase } from '../../src/client';
-import { ActionDrawer } from '../../src/components/action-drawer';
+import { QuickView } from '../../src/components/quick-view';
 import { createMediaController } from '../../src/components/media-gallery';
 import { WorkItemActivity } from '../../src/components/work-item-activity';
 import { click, input, mockFetch, tick, type Call } from '../helpers';
@@ -217,13 +217,20 @@ describe('media gallery', () => {
     expect((mints[0].body as { ids: string[] }).ids).toEqual(['att_vid']);
   });
 
-  it('deletes an attachment after confirmation', async () => {
+  it('deletes an attachment from its menu, after a question', async () => {
     routes();
     mountActivity();
     await tick();
     flush();
-    click(q('[data-attachment="att_log"] [data-action="delete-attachment"]'));
+    const remove = () => q('[data-attachment="att_log"] void-dropdown-menu-item[data-action="delete-attachment"]');
+    expect(remove()!.hasAttribute('destructive')).toBe(true);
+    expect(q('[data-attachment="att_log"] [data-action="more"]')!.getAttribute('aria-label')).toMatch(/^More actions for .+/);
+    click(remove());
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+    expect(q('[data-attachment="att_log"] [data-delete-question]')!.textContent).toContain('Delete this file?');
+    click(q('[data-attachment="att_log"] [data-action="cancel-delete-attachment"]'));
+    expect(q('[data-delete-question]')).toBeNull();
+    click(remove());
     click(q('[data-attachment="att_log"] [data-action="confirm-delete-attachment"]'));
     await tick();
     flush();
@@ -438,13 +445,13 @@ describe('drawer integration', () => {
     document.body.append(el);
     dispose = render(
       () => (
-        <ActionDrawer itemId="wi_1" directory={directory} detailHref={(id) => `/flow/work-items/${id}`} onOpenDetail={() => {}} onClose={() => {}} onChanged={() => {}} />
+        <QuickView itemId="wi_1" directory={directory} detailHref={(id) => `/flow/work-items/${id}`} onOpenDetail={() => {}} onClose={() => {}} onChanged={() => {}} />
       ),
       el
     );
     await tick();
     flush();
-    const btn = q('void-drawer [data-action="open-sharkfin"]')!;
+    const btn = q('void-dialog [data-action="open-sharkfin"]')!;
     expect(btn).not.toBeNull();
     expect(btn.getAttribute('title')).toBe('Open #flow#42 in Chat');
     const seen = vi.fn();
@@ -452,7 +459,7 @@ describe('drawer integration', () => {
     click(btn);
     window.removeEventListener('workfort:open-route', seen);
     expect((seen.mock.calls[0][0] as CustomEvent).detail).toEqual({ path: '/chat?channel=flow&seq=42' });
-    expect(q('void-drawer [data-drawer-section="attachments"]')).not.toBeNull();
-    expect(q('void-drawer [data-drawer-section="discussion"] void-compose-input')).not.toBeNull();
+    expect(q('void-dialog [data-block="facts"]')).not.toBeNull();
+    expect(q('void-dialog [data-drawer-section="discussion"] void-compose-input')).not.toBeNull();
   });
 });

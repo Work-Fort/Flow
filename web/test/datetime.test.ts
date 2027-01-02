@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it } from 'vitest';
-import { formatDateTime, formatShortDate, formatShortDateTime, hourCyclePreference } from '../src/lib/datetime';
+import { formatDateTime, formatDayTime, formatMessageTime, formatShortDate, formatShortDateTime, hourCyclePreference } from '../src/lib/datetime';
 
 const iso = '2026-12-24T14:05:00Z';
 
@@ -75,5 +75,21 @@ describe('formatShortDate', () => {
   it('passes unparseable and empty input through', () => {
     expect(formatShortDate('soon', opts)).toBe('soon');
     expect(formatShortDate(undefined, opts)).toBe('');
+  });
+});
+
+describe('times in a discussion', () => {
+  const opts = { timeZone: 'UTC', locale: 'en-US', hourCycle: 'h12' as const, now: new Date('2026-12-24T20:00:00Z') };
+
+  it('names today and yesterday in a sentence', () => {
+    expect(formatDayTime(iso, opts)).toMatch(/^today at 2:05\sPM$/);
+    expect(formatDayTime('2026-12-23T23:59:00Z', opts)).toMatch(/^yesterday at 11:59\sPM$/);
+    expect(formatDayTime('2026-12-20T14:05:00Z', opts)).toBe(formatShortDateTime('2026-12-20T14:05:00Z', opts));
+    expect(formatDayTime('soon', opts)).toBe('soon');
+  });
+
+  it('shows the time alone for a message of today', () => {
+    expect(formatMessageTime(iso, opts)).toMatch(/^2:05\sPM$/);
+    expect(formatMessageTime('2026-12-23T14:05:00Z', opts)).toBe(formatShortDateTime('2026-12-23T14:05:00Z', opts));
   });
 });
