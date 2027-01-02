@@ -151,7 +151,7 @@ func TestHumanAction_BlockRoundTrip(t *testing.T) {
 	}
 	inbox(1)
 
-	if status, body, err := kaz.PostJSON("/v1/items/"+item.ID+"/transition", map[string]any{"transition_id": "block"}, nil); err != nil || status != http.StatusUnprocessableEntity {
+	if status, body, err := kaz.PostJSON("/v1/items/"+item.ID+"/transition", map[string]any{"transition_id": "block"}, nil); err != nil || status != http.StatusBadRequest {
 		t.Fatalf("block without a reason: %d %s %v", status, body, err)
 	}
 	inbox(1)
