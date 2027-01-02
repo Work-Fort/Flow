@@ -91,6 +91,12 @@ func TestRequestBodies(t *testing.T) {
 			func(a *Adapter) error {
 				return a.ResolveQuestion(ctx, domain.ChatQuestionResolution{Channel: "flow", Seq: 7, Summary: "Approved", ResolvedBy: "kaz", Silent: true, Choices: []string{"A"}, Source: "flow"})
 			}},
+		{"withdraw", "POST /api/v1/channels/flow/messages/7/a2ui-resolve",
+			`{"summary":"Superseded","withdrawn":true,"resolved_by":"flow","silent":true,"source":"flow"}`,
+			&sharkfinv1.ResolveQuestionRequest{Summary: "Superseded", Withdrawn: true, ResolvedBy: "flow", Silent: proto.Bool(true), Source: "flow"},
+			func(a *Adapter) error {
+				return a.ResolveQuestion(ctx, domain.ChatQuestionResolution{Channel: "flow", Seq: 7, Summary: "Superseded", ResolvedBy: "flow", Silent: true, Withdrawn: true, Source: "flow"})
+			}},
 		// An omitted false would mean silent.
 		{"resolve with a reply", "POST /api/v1/messages/9/a2ui-resolve", `{"summary":"Approved","silent":false}`,
 			&sharkfinv1.ResolveQuestionRequest{Summary: "Approved", Silent: proto.Bool(false)},

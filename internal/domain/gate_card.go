@@ -187,6 +187,8 @@ type ChatQuestionResolution struct {
 	Choices []string
 	// Silent resolves without notifying the channel.
 	Silent bool
+	// Withdrawn takes the question back instead of marking it answered.
+	Withdrawn bool
 	// Source names who resolved it ("flow"), so that the resulting
 	// a2ui.responded webhook can be told from a real answer.
 	Source string

@@ -72,6 +72,7 @@ type SharkfinResolution struct {
 	Summary    string   `json:"summary"`
 	ResolvedBy string   `json:"resolved_by"`
 	Silent     bool     `json:"silent"`
+	Withdrawn  bool     `json:"withdrawn"`
 	Choices    []string `json:"choices"`
 	Source     string   `json:"source"`
 }
