@@ -3,6 +3,9 @@
 /** Below this the Action Queue is a plain list instead of a table. */
 export const PHONE = '(max-width: 47.99rem)';
 
+/** Width of the table below which the eight columns of All Issues are stacked. */
+export const ALL_STACK = '60rem';
+
 export const QUEUE_CSS = `
 .flow-aq-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--void-space-3) var(--void-space-5); }
 .flow-aq-bar > void-toolbar { flex: 0 1 24rem; min-inline-size: 0; }
@@ -15,6 +18,14 @@ void-segmented-control.flow-aq-due { --void-control-radius: var(--void-radius-fu
 .flow-aq-due .flow-aq-count { display: inline-block; min-inline-size: 3ch; margin-inline-start: var(--void-space-1); text-align: center; }
 .flow-aq-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-weight: var(--void-weight-medium); }
 .flow-aq-board > void-row-text > span { max-inline-size: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* All Issues has eight columns: those with names give way, so the table never makes the page
+   wider, and the title keeps enough room to read. Below ALL_STACK the rows are stacked. */
+.flow-aq-all td:is(:nth-child(1), :nth-child(2), [data-assignee]) { overflow-wrap: anywhere; }
+.flow-aq-all td void-badge { max-inline-size: 100%; white-space: normal; }
+.flow-aq-all th { white-space: normal; }
+.flow-aq-all td:first-child > void-row-text { min-inline-size: 16cqi; }
+.flow-aq-all td > void-actions { flex-wrap: wrap; }
+.flow-aq-all td:last-child > void-actions { justify-content: flex-end; }
 .flow-aq-count { margin-inline-start: var(--void-space-2); font-size: var(--void-text-sm); font-weight: var(--void-weight-normal, 400); color: var(--void-color-text-secondary); font-variant-numeric: tabular-nums; }
 .flow-aq-overdue { color: var(--void-color-error); }
 
