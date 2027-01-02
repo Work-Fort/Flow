@@ -2845,6 +2845,14 @@ its own `due_within`. The window is off by default. A
 preference left out of a `PATCH` is not changed; setting and clearing the window
 in one request returns 422.
 
+`quick_view_discussion_hidden`, `workspace_views` and `workspace_scopes` are how
+the caller set up the web UI, which keeps nothing in the browser: whether the
+quick view of an item hides its discussion, and for each board (by instance ID)
+the chosen view and whether it shows the items of `active` milestones or `all`. A
+`PATCH` merges the two maps by key, and an empty value removes the entry. Each
+holds at most 1000 entries, with keys of up to 128 bytes and values of up to 64;
+a request beyond that returns 422 and changes nothing.
+
 `notice_mentions` says which of Flow's Sharkfin notices tag (`@mention`) the
 caller, for each kind:
 

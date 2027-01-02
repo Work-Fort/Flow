@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,17 @@ func TestMyPreferences(t *testing.T) {
 	const path = "/v1/me/preferences"
 	const unset, day = `{"preferences":{}}`, `{"preferences":{"badge_due_within":"86400s"}}`
 	const tags = `{"preferences":{"notice_mentions":{"comments":false,"reviews":true,"status":false,"gate_cards":true}}}`
+	const ui = `{"preferences":{"quick_view_discussion_hidden":false,"workspace_views":{"ins_2":"list"},"workspace_scopes":{"ins_1":"all","ins_2":"active"}}}`
+	// They fit only in an empty map.
+	entries := map[string]string{}
+	for i := range domain.MaxWorkspacePreferences {
+		entries[fmt.Sprint("ins_x", i)] = "list"
+	}
+	raw, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tooMany := string(raw)
 	upper := flowauth.Identity{Subject: "sub-ann", Username: "Ann", AuthMethod: "key"}
 	for _, c := range []struct {
 		who          *flowauth.Identity
@@ -59,6 +71,23 @@ func TestMyPreferences(t *testing.T) {
 		{&leadIdentity, "GET", "", 200, unset},
 		{&annIdentity, "PATCH", `{"preferences":{"badge_due_within":"86400s"},"clear_notice_mentions":true}`, 200, day},
 		{&annIdentity, "PATCH", `{"clear_badge_due_within":true}`, 200, unset},
+		// How the web UI is set up. The maps are merged by key.
+		{&annIdentity, "PATCH", `{"preferences":{"quick_view_discussion_hidden":true}}`, 200, `{"preferences":{"quick_view_discussion_hidden":true}}`},
+		{&annIdentity, "PATCH", `{"preferences":{"quick_view_discussion_hidden":false}}`, 200, `{"preferences":{"quick_view_discussion_hidden":false}}`},
+		{&annIdentity, "PATCH", `{"preferences":{"workspace_views":{"ins_1":"list","ins_2":"kanban"},"workspace_scopes":{"ins_1":"all"}}}`, 200,
+			`{"preferences":{"quick_view_discussion_hidden":false,"workspace_views":{"ins_1":"list","ins_2":"kanban"},"workspace_scopes":{"ins_1":"all"}}}`},
+		{&upper, "PATCH", `{"preferences":{"workspace_views":{"ins_1":"","ins_2":"list"},"workspace_scopes":{"ins_2":"active"}}}`, 200, ui},
+		// A refused change stores nothing, also not its valid parts.
+		{&annIdentity, "PATCH", `{"preferences":{"workspace_views":{"ins_3":"list"},"workspace_scopes":{"ins_3":"some"}}}`, 422, ""},
+		{&annIdentity, "PATCH", `{"preferences":{"workspace_views":{"":"list"}}}`, 422, ""},
+		{&annIdentity, "PATCH", `{"preferences":{"workspace_views":{"` + strings.Repeat("k", 129) + `":"list"}}}`, 422, ""},
+		{&annIdentity, "PATCH", `{"preferences":{"workspace_views":{"ins_3":"` + strings.Repeat("v", 65) + `"}}}`, 422, ""},
+		{&annIdentity, "PATCH", `{"preferences":{"workspace_views":{"ins_3":"a\u0000"}}}`, 422, ""},
+		{&annIdentity, "PATCH", `{"preferences":{"quick_view_discussion_hidden":true,"workspace_views":` + tooMany + `}}`, 422, ""},
+		{&annIdentity, "PATCH", `{"preferences":{"badge_due_within":"-1s","workspace_views":{"ins_3":"list"}}}`, 422, ""},
+		{&annIdentity, "PATCH", `{"preferences":{"workspace_views":{"ins_3":1}}}`, 400, ""},
+		{&annIdentity, "GET", "", 200, ui},
+		{&leadIdentity, "GET", "", 200, unset},
 	} {
 		status, body := e.do(c.who, c.method, path, c.body)
 		if status != c.status || c.want != "" && !sameJSON(body, c.want) {

@@ -18,6 +18,7 @@ import { releaseFocus, releaseFocusOnCleanup } from '../lib/release-focus';
 import { createResource } from '../lib/resource';
 import { stepTone, toneColor } from '../lib/step-tone';
 import { fetchInstance } from '../stores/instances';
+import { useUIPreferences, type UIPreferencesStore } from '../stores/preferences';
 import type { PrincipalDirectory } from '../stores/principals';
 import type { SearchEntry } from '../stores/search';
 import {
@@ -69,24 +70,6 @@ interface Move {
   run: () => void;
 }
 
-const DISCUSSION_KEY = 'flow.quick-view.discussion';
-
-function discussionHidden(): boolean {
-  try {
-    return globalThis.localStorage?.getItem(DISCUSSION_KEY) === 'hidden';
-  } catch {
-    return false;
-  }
-}
-
-function rememberDiscussion(hidden: boolean) {
-  try {
-    globalThis.localStorage?.setItem(DISCUSSION_KEY, hidden ? 'hidden' : 'shown');
-  } catch {
-    /* Storage is off: the choice lasts as long as the page. */
-  }
-}
-
 const ICON = {
   viewBox: '0 0 24 24',
   width: '18',
@@ -103,6 +86,8 @@ const CloseIcon = () => <svg {...ICON}><path d="M5 5l14 14M19 5L5 19" /></svg>;
 
 export function QuickView(props: Props) {
   adoptStyles(QUICK_VIEW_CSS);
+  // Read with the queue, so a window opens the way the user left the last one.
+  const preferences = useUIPreferences();
   const [busy, setBusy] = createSignal(false);
   // The queue owns open state: keep the window up while an action runs.
   let dialog: HTMLElement | undefined;
@@ -132,7 +117,7 @@ export function QuickView(props: Props) {
     >
       {/* Keyed: nothing of one item, such as its comments, shows in another's window. */}
       <Show when={props.itemId} keyed>
-        {(id) => <ItemWindow {...props} itemId={id} busy={busy()} setBusy={setBusy} close={close} />}
+        {(id) => <ItemWindow {...props} itemId={id} preferences={preferences} busy={busy()} setBusy={setBusy} close={close} />}
       </Show>
     </void-dialog>
   );
@@ -140,6 +125,7 @@ export function QuickView(props: Props) {
 
 interface WindowProps extends Props {
   itemId: string;
+  preferences: UIPreferencesStore;
   busy: boolean;
   setBusy: (busy: boolean) => void;
   close: () => void;
@@ -155,7 +141,7 @@ function ItemWindow(props: WindowProps) {
   const draft = itemDraft(id);
   const [error, setError] = createSignal('');
   const narrow = createMediaQuery(NARROW);
-  const [hidden, setHidden] = createSignal(discussionHidden());
+  const hidden = () => props.preferences.discussionHidden();
   const [drawer, setDrawer] = createSignal(false);
   let drawerEl: HTMLElement | undefined;
   const closeDrawer = () => {
@@ -482,9 +468,7 @@ function ItemWindow(props: WindowProps) {
                 aria-label={hidden() ? 'Show discussion' : 'Hide discussion'}
                 title={hidden() ? 'Show discussion' : 'Hide discussion'}
                 onClick={() => {
-                  const next = !hidden();
-                  setHidden(next);
-                  rememberDiscussion(next);
+                  props.preferences.setDiscussionHidden(!hidden());
                 }}
               >
                 <svg {...ICON}><path d={hidden() ? 'M4 4h16v16H4zM15 4v16M11 9l-3 3 3 3' : 'M4 4h16v16H4zM15 4v16M8 9l3 3-3 3'} /></svg>

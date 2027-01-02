@@ -19,6 +19,7 @@ import type { ViewRegistry } from '../lib/view-registry';
 import { blockedBy, boardsAPI } from '../stores/boards';
 import { fetchInstances, type Instance } from '../stores/instances';
 import { fetchInstanceMilestones, milestoneLabel } from '../stores/milestones';
+import { useUIPreferences, type WorkspaceScope } from '../stores/preferences';
 import { assigneeLabel } from '../stores/principals';
 import { fetchTemplate, orderedSteps } from '../stores/templates';
 import { PRIORITIES, workItemsAPI, type CreateWorkItemBody, type PlacementBody, type WorkItem } from '../stores/work-items';
@@ -34,29 +35,8 @@ interface Props {
   onInstanceChange?: (instanceId: string) => void;
 }
 
-const VIEW_PREF_PREFIX = 'flow.workspace.view.';
-const SCOPE_PREF_PREFIX = 'flow.workspace.scope.';
-
-function readPref(key: string): string | null {
-  try {
-    return globalThis.localStorage?.getItem(key) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function writePref(key: string, value: string) {
-  try {
-    globalThis.localStorage?.setItem(key, value);
-  } catch {
-    // Storage may be unavailable (privacy mode); the toggle still applies for this session.
-  }
-}
-
-const readViewPref = (instanceId: string) => readPref(VIEW_PREF_PREFIX + instanceId);
-const writeViewPref = (instanceId: string, view: string) => writePref(VIEW_PREF_PREFIX + instanceId, view);
-
 export function Workspace(props: Props) {
+  const preferences = useUIPreferences();
   const registry = () => props.registry ?? defaultViewRegistry;
 
   const [instances] = createResource(() => ({ project: props.projectId ?? null }), (src) => fetchInstances(src.project));
@@ -101,14 +81,13 @@ export function Workspace(props: Props) {
   const activeMilestones = createMemo(() => (milestones() ?? []).filter((m) => m.status === 'active'));
 
   // Board scope: active milestones (default) or everything; remembered per instance.
-  const [scope, setScope] = createSignal<'active' | 'all'>(() => {
+  const scope = createMemo((): WorkspaceScope => {
     const id = selectedId();
-    return id && readPref(SCOPE_PREF_PREFIX + id) === 'all' ? 'all' : 'active';
+    return id ? preferences.scope(id) : 'active';
   });
-  function chooseScope(next: 'active' | 'all') {
-    setScope(next);
+  function chooseScope(next: WorkspaceScope) {
     const inst = selectedId();
-    if (inst) writePref(SCOPE_PREF_PREFIX + inst, next);
+    if (inst && next !== scope()) preferences.setScope(inst, next);
   }
 
   async function place(item: WorkItem, body: PlacementBody) {
@@ -122,10 +101,10 @@ export function Workspace(props: Props) {
   const templateConfig = createMemo(() => parseUIConfig(template()?.ui_config));
   const config = createMemo(() => mergeUIConfig(instanceConfig(), templateConfig()));
 
-  // Re-derived from the stored preference whenever the instance changes.
-  const [userView, setUserView] = createSignal<string | null>(() => {
+  // The view the user last chose for this instance.
+  const userView = createMemo(() => {
     const id = selectedId();
-    return id ? readViewPref(id) : null;
+    return id ? preferences.view(id) : null;
   });
 
   const activeView = createMemo(() =>
@@ -148,9 +127,8 @@ export function Workspace(props: Props) {
   });
 
   function chooseView(id: string) {
-    setUserView(id);
     const inst = selectedId();
-    if (inst) writeViewPref(inst, id);
+    if (inst) preferences.setView(inst, id);
   }
 
   const [query, setQuery] = createSignal('');
@@ -319,13 +297,14 @@ export function Workspace(props: Props) {
           <p>{props.projectId ? 'This project has no workflow instances yet.' : 'No workflow instances exist yet.'}</p>
         </void-empty>
       </Show>
-      <Show when={instances.loading || template.loading || (items.loading && !items())}>
+      <Show when={instances.loading || template.loading || (items.loading && !items()) || !preferences.ready()}>
         <void-stack gap="tight">
           <void-skeleton shape="text" />
           <void-skeleton shape="text" />
         </void-stack>
       </Show>
-      <Show when={template() && items() && instance()}>
+      {/* Not before the preferences: the board would open in one view and change to another. */}
+      <Show when={template() && items() && instance() && preferences.ready()}>
         <Dynamic
           component={registry().get(activeView())?.component ?? registry().get('list')?.component}
           name={instance()!.name}

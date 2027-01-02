@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QuickView } from '../../src/components/quick-view';
 import { NARROW, QUICK_VIEW_CSS } from '../../src/components/quick-view-styles';
 import { hasUnsentDrafts, resetDrafts } from '../../src/lib/item-drafts';
+import { resetUIPreferences } from '../../src/stores/preferences';
 import { click, input, mockFetch, tick, type Call } from '../helpers';
 
 const step = (id: string, name: string, position: number, type = 'task') => ({ id, template_id: 'tpl_q', key: id.slice(4), name, type, position });
@@ -183,7 +184,7 @@ function phone() {
 }
 
 beforeEach(() => {
-  localStorage.clear();
+  resetUIPreferences();
   resetDrafts();
 });
 

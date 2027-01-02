@@ -180,7 +180,7 @@ describe('project wizard: GitHub token', () => {
 
     expect(withToken().map((c) => c.url)).toEqual([SOURCES]);
     expect(calls.filter((c) => c.url.includes('/api/flow/')).length).toBeGreaterThan(3);
-    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }, window.location.href, el.innerHTML])).not.toContain(TOKEN);
+    expect(JSON.stringify([window.location.href, el.innerHTML])).not.toContain(TOKEN);
     // The setup uses the reference, so closing the wizard doesn't withdraw it.
     unmount(el);
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
@@ -311,10 +311,10 @@ describe('project wizard: agents and audiences', () => {
 describe('project wizard: GitHub grants', () => {
   const type = (name: string, value: string) => input($(`void-input[name="${name}"]`), value);
   const revoked = (id: string) => sent('POST', `${GRANTS}/${id}/revoke`);
-  /** The token was sent, to Combine only, and is nowhere in the browser. */
+  /** The token was sent, to Combine only, and is nowhere in the page; no test may touch browser storage. */
   function tokenOnlyIn(...urls: string[]) {
     expect(calls.filter((c) => JSON.stringify([c.url, c.body ?? null]).includes(TOKEN)).map((c) => c.url)).toEqual(urls);
-    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }, window.location.href, el.innerHTML])).not.toContain(TOKEN);
+    expect(JSON.stringify([window.location.href, el.innerHTML])).not.toContain(TOKEN);
   }
   async function choose(source: string) {
     await open();

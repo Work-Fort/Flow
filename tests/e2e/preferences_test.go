@@ -2,6 +2,7 @@
 package e2e_test
 
 import (
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -174,4 +175,42 @@ func TestPreferences_BadgeDueWindow(t *testing.T) {
 	cli("0s", "--badge-due-within", "0s")
 	wantBadge(t, readFrame(t, ws), 3)
 	wantPrefs(kaz, "0s")
+}
+
+// TestPreferences_UI stores how the web UI is set up, for one user in every
+// client, and merges the changes.
+func TestPreferences_UI(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+	base := env.Daemon.BaseURL()
+	kaz := harness.NewClient(base, env.Daemon.SignJWT("usr-kaz", "kaz", "Kaz", "user"))
+	other := harness.NewClient(base, env.Daemon.SignJWT("usr-kaz", "kaz", "Kaz", "user"))
+	ann := harness.NewClient(base, env.Daemon.SignJWT("usr-ann", "ann", "Ann", "user"))
+
+	type ui struct {
+		Hidden *bool             `json:"quick_view_discussion_hidden"`
+		Views  map[string]string `json:"workspace_views"`
+		Scopes map[string]string `json:"workspace_scopes"`
+	}
+	type body struct {
+		Preferences ui `json:"preferences"`
+	}
+	patch := func(status int, preferences map[string]any) {
+		t.Helper()
+		expect(t, kaz, status, "PATCH", "/v1/me/preferences", map[string]any{"preferences": preferences}, nil)
+	}
+	type m = map[string]string
+	patch(http.StatusOK, map[string]any{"quick_view_discussion_hidden": true, "workspace_views": m{"ins_1": "list", "ins_2": "kanban"}})
+	patch(http.StatusOK, map[string]any{"workspace_views": m{"ins_2": ""}, "workspace_scopes": m{"ins_1": "all"}})
+	patch(http.StatusUnprocessableEntity, map[string]any{"workspace_views": m{"ins_1": "kanban"}, "workspace_scopes": m{"ins_1": "none"}})
+
+	var got, none body
+	expect(t, other, http.StatusOK, "GET", "/v1/me/preferences", nil, &got)
+	if p := got.Preferences; p.Hidden == nil || !*p.Hidden || !maps.Equal(p.Views, m{"ins_1": "list"}) || !maps.Equal(p.Scopes, m{"ins_1": "all"}) {
+		t.Errorf("UI preferences = %+v", p)
+	}
+	expect(t, ann, http.StatusOK, "GET", "/v1/me/preferences", nil, &none)
+	if p := none.Preferences; p.Hidden != nil || len(p.Views)+len(p.Scopes) > 0 {
+		t.Errorf("another user's UI preferences = %+v, want none", p)
+	}
 }

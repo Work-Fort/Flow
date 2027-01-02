@@ -398,6 +398,12 @@ type UserPreferenceStore interface {
 	SetNoticeMentions(ctx context.Context, principal string, m NoticeMentions) error
 	// ClearNoticeMentions removes every choice of the user.
 	ClearNoticeMentions(ctx context.Context, principal string) error
+	// SetQuickViewDiscussionHidden stores whether the quick view hides the discussion.
+	SetQuickViewDiscussionHidden(ctx context.Context, principal string, hidden bool) error
+	// SetWorkspacePreferences merges views and scopes into the stored ones by
+	// instance ID; an empty value removes the entry. It returns ErrValidation,
+	// and stores nothing, when either would exceed MaxWorkspacePreferences.
+	SetWorkspacePreferences(ctx context.Context, principal string, views, scopes map[string]string) error
 }
 
 // ChatProvider posts messages and manages channels in an external chat service.
