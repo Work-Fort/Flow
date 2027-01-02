@@ -53,6 +53,23 @@ func TestSharkfinWebhook_Samples(t *testing.T) {
 			}
 		})
 	}
+	// A note goes with the option and is no free text.
+	for name, body := range map[string]string{
+		"json":  `{"event":"a2ui.responded","question_message_id":12,"reply_message_id":14,"responder":"kazw","responder_type":"user","selected_ids":["B"],"note":"Too wide","response_id":31}`,
+		"proto": `{"type":"a2ui.responded","timestamp":"2027-01-02T10:00:00Z","data":{"message_id":"12","reply_message_id":"14","responder":{"username":"kazw","kind":"user"},"choices":["B"],"note":"Too wide","response_id":"31"}}`,
+	} {
+		t.Run("note "+name, func(t *testing.T) {
+			ans := &fakeAnswerer{}
+			if code := postSharkfin(daemon.HandleSharkfinWebhookWith(daemon.SharkfinWebhookConfig{GateCards: ans}), []byte(body)); code != http.StatusNoContent {
+				t.Fatalf("status = %d", code)
+			}
+			want := workflow.GateCardAnswer{QuestionMessageID: 12, ReplyMessageID: 14, Responder: "kazw", ResponderType: "user",
+				SelectedIDs: []string{"B"}, Note: "Too wide", ResponseID: 31}
+			if len(ans.got) != 1 || !reflect.DeepEqual(ans.got[0], want) {
+				t.Fatalf("answers = %+v", ans.got)
+			}
+		})
+	}
 	// Cards Flow closed itself are not answers.
 	for _, name := range []string{"sharkfin/a2ui_responded_by_flow.json", "sharkfin/a2ui_responded_by_flow.proto.json"} {
 		t.Run(name, func(t *testing.T) {

@@ -133,8 +133,8 @@ type RuleGateCard struct {
 	Channel string `json:"channel,omitempty" yaml:"channel,omitempty"`
 	// Question defaults to one naming the item and its step.
 	Question string `json:"question,omitempty" yaml:"question,omitempty"`
-	// Options default to a single Approve option with a free-text answer
-	// that rejects.
+	// Options default to Approve and Send back, or with AllowOther to Approve
+	// and a free-text answer that rejects.
 	Options []RuleGateCardOption `json:"options,omitempty" yaml:"options,omitempty"`
 	// AllowOther allows a free-text answer, applied as OtherAction
 	// ("reject", or empty for nothing) with the text as the comment.

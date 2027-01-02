@@ -27,13 +27,15 @@ applied as the responder's approval or rejection, so the gate's guards and
 approver checks apply to the responder. Earlier open cards of the item at the
 step are superseded.
 
-Without --option the card has a single "Approve" option and a free-text answer
-that rejects, with the text as the comment.
+The card names the item and shows its step, the one before and the next. Without
+--option it has "Approve" and "Send back". Approving may come with a note, and
+rejecting needs one; the note becomes the comment. With --other reject and no
+--option it has "Approve" and a free-text answer that rejects.
 
 --option takes ACTION[@TRANSITION]:LABEL, in order (IDs A, B, ...):
   --option approve:Ship --option approve@publish_now:"Ship now" --option reject:"Send back"
 
---other sets what a free-text answer does: approve, reject or none.
+--other adds a free-text answer and sets what it does: reject or none.
 
 The answer mentions you, or the handles given with --reply-to instead.
 

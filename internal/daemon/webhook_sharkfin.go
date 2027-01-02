@@ -32,6 +32,10 @@ type sharkfinWebhookPayload struct {
 	ResponderType     string
 	SelectedIDs       []string
 	OtherText         string
+	// Note goes with the selected option. ResponseID is Sharkfin's ID of the
+	// answer.
+	Note       string
+	ResponseID int64
 	// Source names who resolved a card without answering it ("flow" when
 	// Flow closed it itself).
 	Source string
@@ -134,6 +138,8 @@ func HandleSharkfinWebhookWith(cfg SharkfinWebhookConfig) http.Handler {
 				ResponderType:     payload.ResponderType,
 				SelectedIDs:       payload.SelectedIDs,
 				OtherText:         payload.OtherText,
+				Note:              payload.Note,
+				ResponseID:        payload.ResponseID,
 			})
 			if err != nil {
 				log.Error("sharkfin answer not processed", "question", payload.QuestionMessageID, "reply", payload.ReplyMessageID, "err", err)

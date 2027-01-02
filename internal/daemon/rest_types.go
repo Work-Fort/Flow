@@ -763,8 +763,8 @@ type CreateGateCardInput struct {
 	Body struct {
 		Channel           string               `json:"channel,omitempty" doc:"Channel to post in; defaults to the instance's notify channel"`
 		Question          string               `json:"question,omitempty" doc:"Question text; defaults to one naming the item and its step"`
-		Options           []gateCardOptionBody `json:"options,omitempty" doc:"Options (at most 10); default a single Approve option with a free-text answer that rejects"`
-		AllowOther        *bool                `json:"allow_other,omitempty" doc:"Allow a free-text answer, applied as other_action with the text as comment"`
+		Options           []gateCardOptionBody `json:"options,omitempty" doc:"Options (at most 10); default Approve and Send back, or with allow_other a single Approve. Approving may come with a note, rejecting needs one"`
+		AllowOther        *bool                `json:"allow_other,omitempty" doc:"Allow a free-text answer besides the options, applied as other_action with the text as comment"`
 		OtherAction       string               `json:"other_action,omitempty" doc:"What a free-text answer does: reject or empty (ignored). Notes never approve."`
 		For               []string             `json:"for,omitempty" doc:"Only these handles' answers count"`
 		ReplyTo           []string             `json:"reply_to,omitempty" doc:"Chat handles that the answers mention (at most 10); defaults to the caller, or the instance's Lead if the caller has no handle"`
