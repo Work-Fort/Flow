@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/evaluators"
+	"github.com/Work-Fort/Flow/internal/media"
+	"github.com/Work-Fort/Flow/internal/media/s3test"
 )
 
 var testSignature = &domain.ApprovalSignature{KeyID: "k", Algorithm: "a", Statement: []byte("s"), Signature: []byte("x")}
@@ -163,6 +166,133 @@ func TestItemHints(t *testing.T) {
 	mine.Close() // again is fine
 	if _, ok := <-f.svc.ItemHints().Subscribe("ins_show").Events(); ok {
 		t.Error("subscribed after the hub closed")
+	}
+}
+
+func TestItemHints_CommentsAndAttachments(t *testing.T) {
+	ctx := context.Background()
+	f := newGateCardFixture(t)
+	withTestMedia(t, f.svc, 64)
+	w := f.item(t, "wi_1", "")
+	mine, other := f.svc.ItemHints().Subscribe("ins_show"), f.svc.ItemHints().Subscribe("ins_other")
+	check := func(what string, want ...string) {
+		t.Helper()
+		var got []string
+		for len(mine.Events()) > 0 {
+			h := <-mine.Events()
+			if h.InstanceID != w.InstanceID || h.WorkItemID != w.ID {
+				t.Errorf("%s: hint = %+v", what, h)
+			}
+			got = append(got, h.Event)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: hints = %q, want %q", what, got, want)
+		}
+	}
+
+	a, err := f.svc.AddAttachment(ctx, AddAttachmentRequest{WorkItemID: w.ID, Filename: "a.txt", Body: strings.NewReader("hi"), Size: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("attach", HintAttachmentCreated)
+	if err := f.svc.DeleteAttachment(ctx, w.ID, a.ID, "kaz"); err != nil {
+		t.Fatal(err)
+	}
+	check("delete attachment", HintAttachmentDeleted)
+
+	c, _, err := f.svc.CreateComment(ctx, CreateCommentRequest{WorkItemID: w.ID, AuthorPrincipal: "kaz", Body: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("comment", HintCommentCreated)
+	// The comment gets the message its notice became.
+	if _, n, err := f.svc.CreateComment(ctx, CreateCommentRequest{WorkItemID: w.ID, AuthorPrincipal: "kaz", Body: "y", NotifySharkfin: true}); err != nil || n.MessageID == 0 {
+		t.Fatalf("notice = %+v, %v", n, err)
+	}
+	check("comment with a notice", HintCommentCreated, HintCommentUpdated)
+	body := "z"
+	if _, err := f.svc.UpdateComment(ctx, UpdateCommentRequest{WorkItemID: w.ID, CommentID: c.ID, Body: &body, Caller: "kaz"}); err != nil {
+		t.Fatal(err)
+	}
+	check("edit", HintCommentUpdated)
+	for _, want := range [][]string{{HintCommentDeleted}, nil} { // again changes nothing
+		if _, err := f.svc.DeleteComment(ctx, w.ID, c.ID, "kaz", false); err != nil {
+			t.Fatal(err)
+		}
+		check("delete", want...)
+	}
+
+	// What is refused changes nothing.
+	if _, _, err := f.svc.CreateComment(ctx, CreateCommentRequest{WorkItemID: w.ID, AuthorPrincipal: "kaz"}); err == nil {
+		t.Error("empty comment accepted")
+	}
+	if _, err := f.svc.UpdateComment(ctx, UpdateCommentRequest{WorkItemID: w.ID, CommentID: c.ID, Body: &body, Caller: "kaz"}); err == nil {
+		t.Error("deleted comment edited")
+	}
+	check("refused")
+	if n := len(other.Events()); n != 0 {
+		t.Errorf("%d hints for another instance", n)
+	}
+}
+
+// A file sent straight to the object storage is an attachment from its commit on.
+func TestItemHints_DirectUpload(t *testing.T) {
+	ctx := context.Background()
+	f := newGateCardFixture(t)
+	w := f.item(t, "wi_1", "")
+	store, err := media.NewS3Store(media.S3Config{Endpoint: s3test.New(t).URL, Bucket: s3test.Name, Region: s3test.Region,
+		AccessKey: s3test.AccessKey, SecretKey: s3test.SecretKey, Direct: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := media.NewSigner([]byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.WithMedia(MediaConfig{Store: store, Signer: signer, MaxUploadBytes: 64})
+	mine, other := f.svc.ItemHints().Subscribe("ins_show"), f.svc.ItemHints().Subscribe("ins_other")
+
+	u, put, err := f.svc.InitUpload(ctx, InitUploadRequest{WorkItemID: w.ID, Filename: "a.txt", SizeBytes: 2, CreatedBy: "kaz"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CommitUpload(ctx, w.ID, u.ID, "kaz"); !errors.Is(err, ErrUploadIncomplete) {
+		t.Fatalf("commit without the file: %v", err)
+	}
+	if n := len(mine.Events()); n != 0 {
+		t.Fatalf("%d hints before the commit", n)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, put.URL, strings.NewReader("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range put.Headers {
+		req.Header.Set(k, v)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("put = %d", res.StatusCode)
+	}
+
+	// A repeated commit hints again: the first may have ended before its hint.
+	want := ItemHint{InstanceID: w.InstanceID, WorkItemID: w.ID, Event: HintAttachmentCreated}
+	for _, what := range []string{"commit", "repeated commit"} {
+		if _, err := f.svc.CommitUpload(ctx, w.ID, u.ID, "kaz"); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if n := len(mine.Events()); n != 1 {
+			t.Fatalf("%s: %d hints", what, n)
+		}
+		if h := <-mine.Events(); h != want {
+			t.Errorf("%s: hint = %+v", what, h)
+		}
+	}
+	if n := len(other.Events()); n != 0 {
+		t.Errorf("%d hints for another instance", n)
 	}
 }
 

@@ -292,6 +292,8 @@ export function MentionSuggestions(p: { act: ItemActivity }) {
 
 interface Props {
   itemId: string;
+  /** The item's instance, whose events keep the activity current. */
+  instanceId: string | undefined;
   /** Changes when the item moves or is approved: history and approvals reload. */
   version: string;
   directory: PrincipalDirectory | undefined;
@@ -418,7 +420,7 @@ export function WorkItemActivity(props: Props) {
           <Show
             when={act.timeline().length > 0}
             fallback={
-              <Show when={!act.comments.loading} fallback={<void-skeleton shape="text" />}>
+              <Show when={act.comments() || !act.comments.loading} fallback={<void-skeleton shape="text" />}>
                 <span data-void-type="caption">No activity yet.</span>
               </Show>
             }

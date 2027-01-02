@@ -249,6 +249,7 @@ func (s *Service) CommitUpload(ctx context.Context, workItemID, uploadID, caller
 	if !u.Committed() {
 		a, err := s.promote(ctx, store, u)
 		if err == nil {
+			s.hintItem(ctx, a.WorkItemID, HintAttachmentCreated)
 			s.commitQuota(ctx, domain.QuotaReservation{AttachmentID: a.ID, QuotaID: a.QuotaID})
 			s.sweepObject(ctx, u.StagingKey)
 			s.contentEdited(ctx, nil, a.WorkItemID, a.CreatedBy)
@@ -265,6 +266,9 @@ func (s *Service) CommitUpload(ctx context.Context, workItemID, uploadID, caller
 	if err != nil {
 		return nil, err
 	}
+	// The first commit may have ended right after it was stored, so its hint is given
+	// again: one too many only makes readers look once more.
+	s.hintItem(ctx, a.WorkItemID, HintAttachmentCreated)
 	// Flow may have stopped right after the first commit. This does nothing for an
 	// approval of the item as it is now.
 	s.contentEdited(ctx, nil, a.WorkItemID, a.CreatedBy)

@@ -84,6 +84,8 @@ func (s *Service) CreateComment(ctx context.Context, req CreateCommentRequest) (
 	if err := s.store.CreateWorkItemComment(ctx, c); err != nil {
 		return nil, nil, err
 	}
+	// Before the notice, so that readers do not wait for the chat.
+	s.hints.send(ItemHint{InstanceID: w.InstanceID, WorkItemID: w.ID, Event: HintCommentCreated})
 	var notice *CommentNotice
 	if req.NotifySharkfin {
 		notice = s.notifyComment(ctx, w, c)
@@ -183,6 +185,7 @@ func (s *Service) UpdateComment(ctx context.Context, req UpdateCommentRequest) (
 	if err := s.store.UpdateWorkItemComment(ctx, c); err != nil {
 		return nil, err
 	}
+	s.hintItem(ctx, c.WorkItemID, HintCommentUpdated)
 	return c, nil
 }
 
@@ -206,6 +209,7 @@ func (s *Service) DeleteComment(ctx context.Context, workItemID, commentID, call
 	if err := s.store.UpdateWorkItemComment(ctx, c); err != nil {
 		return nil, err
 	}
+	s.hintItem(ctx, c.WorkItemID, HintCommentDeleted)
 	return c, nil
 }
 
@@ -468,6 +472,8 @@ func (s *Service) notifyComment(ctx context.Context, w *domain.WorkItem, c *doma
 		return n
 	}
 	c.SharkfinChannel, c.SharkfinMessageID = n.Channel, n.MessageID
+	// Who read the comment at its first hint does not know its message yet.
+	s.hints.send(ItemHint{InstanceID: w.InstanceID, WorkItemID: w.ID, Event: HintCommentUpdated})
 	return n
 }
 

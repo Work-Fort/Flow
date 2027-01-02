@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // The files, comments and history of one work item, and the comment being
 // written: what the full page's activity and the quick view's discussion show.
-import { createEffect, createMemo, createSignal, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import { getAPIBase } from '../client';
 import { createMediaController } from '../components/media-gallery';
-import { approvalsAPI, commentsAPI, mediaAPI, type Attachment, type Comment } from '../stores/media';
+import { approvalsAPI, commentsAPI, mediaAPI, type Approval, type Attachment, type Comment } from '../stores/media';
 import { findPrincipal, principalName, type Principal, type PrincipalDirectory } from '../stores/principals';
 import { workItemsAPI, type WorkItemHistoryEntry } from '../stores/work-items';
 import { errorText } from './errors';
+import { followInstance } from './instance-events';
 import { newCommentDraft, type CommentDraft, type PendingUpload } from './item-drafts';
 import { insertToken, isPlayable, mediaKind, mentionQuery, resolveFlowUrl, urlExpiringSoon } from './media';
 import { createResource } from './resource';
@@ -17,6 +18,8 @@ import { buildTimeline } from './timeline';
 
 export interface ItemActivityOptions {
   itemId: string;
+  /** The item's instance, whose events keep the activity current; undefined while it is not known. */
+  instanceId: string | undefined;
   /** Changes when the item moves or is approved: history and approvals reload. */
   version: string;
   directory: PrincipalDirectory | undefined;
@@ -28,15 +31,109 @@ type Composer = HTMLElement & { value?: string; selectionStart?: number };
 
 let uploadSeq = 0;
 
+/** How long events are gathered before what they are about is read again. */
+const GATHER_MS = 100;
+/** When to read again after a reading failed; then the next event or connection has to do. */
+const REREAD_MS = [1000, 4000, 10_000];
+
+/** Keeps the entries that are shown, with links that still work: a new link would load a playing video again. */
+function keepLinks(shown: readonly Attachment[] | undefined, next: Attachment[]): Attachment[] {
+  const byId = new Map((shown ?? []).map((a) => [a.id, a]));
+  return next.map((a) => {
+    const old = byId.get(a.id);
+    return old?.url && !urlExpiringSoon(old.url_expires_at) ? old : a;
+  });
+}
+
 export function createItemActivity(props: ItemActivityOptions) {
-  const [attachments, { mutate: setAttachments }] = createResource(() => props.itemId, (id) => mediaAPI.list(id));
-  const [comments, { mutate: setComments }] = createResource(() => props.itemId, (id) => commentsAPI.list(id));
-  const versioned = () => ({ id: props.itemId, v: props.version });
-  const [approvals] = createResource(versioned, async (s) => (await approvalsAPI.list(s.id).catch(() => [])) ?? []);
-  const [history] = createResource(
-    versioned,
-    async (s): Promise<WorkItemHistoryEntry[]> => (await workItemsAPI.history(s.id).catch(() => [])) ?? []
+  const [attachments, { mutate: setAttachments, refetch: readAttachments }] = createResource(
+    () => props.itemId,
+    async (id): Promise<Attachment[]> => keepLinks(untrack(attachments), await mediaAPI.list(id))
   );
+  const [comments, { mutate: setComments, refetch: readComments }] = createResource(
+    () => props.itemId,
+    async (id): Promise<Comment[]> => {
+      const next = await commentsAPI.list(id);
+      const shown = new Map(untrack(comments)?.map((c) => [c.id, c.attachments]));
+      return next?.map((c) => (c.attachments?.length ? { ...c, attachments: keepLinks(shown.get(c.id), c.attachments) } : c));
+    }
+  );
+  const versioned = () => ({ id: props.itemId, v: props.version });
+  // What is shown stays when it cannot be read again.
+  const shownOf = <T extends { work_item_id: string }>(list: T[] | undefined, id: string) => (list ?? []).filter((e) => e.work_item_id === id);
+  const [approvals, { refetch: readApprovals }] = createResource(
+    versioned,
+    async (s): Promise<Approval[]> => (await approvalsAPI.list(s.id).catch(() => shownOf(untrack(approvals), s.id))) ?? []
+  );
+  const [history, { refetch: readHistory }] = createResource(
+    versioned,
+    async (s): Promise<WorkItemHistoryEntry[]> => (await workItemsAPI.history(s.id).catch(() => shownOf(untrack(history), s.id))) ?? []
+  );
+
+  // --- live updates ---
+  const stale = { comments: false, attachments: false, moves: false };
+  let rereading = false;
+  let failures = 0;
+  let retrying = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let gone = false;
+
+  function reread(what: Partial<typeof stale>, after = GATHER_MS) {
+    Object.assign(stale, what);
+    // What comes in during a reading may be newer than its answer: read once more after it.
+    if (gone || rereading) return;
+    // An event does not wait for the next try of a failed reading.
+    if (retrying) clearTimeout(timer);
+    if (retrying || timer === undefined) timer = setTimeout(() => void readStale(), after);
+    retrying = false;
+  }
+
+  async function readStale() {
+    const now = { ...stale };
+    Object.assign(stale, { comments: false, attachments: false, moves: false });
+    timer = undefined;
+    retrying = false;
+    rereading = true;
+    await Promise.all([
+      now.comments && readComments(),
+      now.attachments && readAttachments(),
+      now.moves && readApprovals(),
+      now.moves && readHistory(),
+    ]);
+    rereading = false;
+    const failed = {
+      ...(now.comments && untrack(() => comments.error) ? { comments: true } : {}),
+      ...(now.attachments && untrack(() => attachments.error) ? { attachments: true } : {}),
+    };
+    const wait = Object.keys(failed).length > 0 ? REREAD_MS[failures++] : undefined;
+    const more = stale.comments || stale.attachments || stale.moves;
+    if (wait === undefined) failures = 0;
+    if (more) reread(wait === undefined ? {} : failed);
+    else if (wait !== undefined) {
+      reread(failed, wait);
+      retrying = true;
+    }
+  }
+
+  const all = { comments: true, attachments: true, moves: true };
+  function onEvent(itemId: string, event: string) {
+    if (itemId !== untrack(() => props.itemId)) return;
+    if (event.startsWith('comment.')) reread({ comments: true });
+    else if (event.startsWith('attachment.')) reread({ attachments: true });
+    else reread(all);
+  }
+
+  const instanceId = createMemo(() => props.instanceId);
+  let unfollow: (() => void) | undefined;
+  createEffect(instanceId, (id) => {
+    unfollow?.();
+    unfollow = id ? followInstance(id, { connected: () => reread(all), event: (e) => onEvent(e.itemId, e.event) }) : undefined;
+  });
+  onCleanup(() => {
+    gone = true;
+    clearTimeout(timer);
+    unfollow?.();
+  });
 
   const order = () => (attachments() ?? []).map((a) => a.id);
   const controller = createMediaController(order);
@@ -200,7 +297,8 @@ export function createItemActivity(props: ItemActivityOptions) {
         kind: untrack(d.kind),
         notify_sharkfin: untrack(d.notify),
       });
-      setComments((list) => [...(list ?? []), c]);
+      // Its event may have brought it already.
+      setComments((list) => [...(list ?? []).filter((x) => x.id !== c.id), c]);
       setMe(c.author_principal || undefined);
       if (c.sharkfin_notice?.error) setNotice(`Chat notice failed: ${c.sharkfin_notice.error}`);
       else if (c.sharkfin_notice?.channel) setNotice(`Posted to #${c.sharkfin_notice.channel.replace(/^#/, '')}`);

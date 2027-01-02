@@ -157,6 +157,7 @@ func (s *Service) AddAttachment(ctx context.Context, req AddAttachmentRequest) (
 		}
 		return nil, err
 	}
+	s.hintItem(ctx, a.WorkItemID, HintAttachmentCreated)
 	s.contentEdited(ctx, nil, a.WorkItemID, a.CreatedBy)
 	s.commitQuota(context.WithoutCancel(ctx), domain.QuotaReservation{AttachmentID: a.ID, QuotaID: a.QuotaID})
 	return a, nil
@@ -346,6 +347,7 @@ func (s *Service) DeleteAttachment(ctx context.Context, workItemID, attachmentID
 	if err := s.store.DeleteWorkItemAttachment(ctx, a.ID); err != nil {
 		return err
 	}
+	s.hintItem(ctx, workItemID, HintAttachmentDeleted)
 	s.contentEdited(ctx, nil, workItemID, actor)
 	// The database queued the file.
 	s.sweepObject(ctx, a.StorageKey)

@@ -135,7 +135,7 @@ function mount(comments: unknown[], base = FLOW) {
   el = document.createElement('div');
   document.body.append(el);
   dispose = render(
-    () => <WorkItemActivity itemId="wi_1" version="v1" directory={{ available: true, principals: [] }} stepName={(id) => id} stepColor={() => 'info'} />,
+    () => <WorkItemActivity itemId="wi_1" instanceId={undefined} version="v1" directory={{ available: true, principals: [] }} stepName={(id) => id} stepColor={() => 'info'} />,
     el
   );
 }
