@@ -502,7 +502,7 @@ describe('quick view content chosen by the workflow', () => {
       comments: [comment(1)],
     });
     await mount();
-    expect(facts()).toEqual([['Starts', expect.stringMatching(/Jan 4/)], ['Group', 'Support'], ['Guide', 'Flow Dev'], ['Remote', 'Yes']]);
+    expect(facts()).toEqual([['Starts', expect.stringMatching(/^Mon, Jan 4/)], ['Group', 'Support'], ['Guide', 'Flow Dev'], ['Remote', 'Yes']]);
     expect(blocks()).toEqual(['facts', 'progress', 'checklist', 'text', 'links', 'pictures', 'files', 'response']);
     expect(heads()).toEqual(['1 of 2 done', 'Before the first day', 'About', 'Links', 'Pictures', 'Files', 'Response']);
     const bar = q('[data-block="progress"] void-progress')!;
@@ -514,6 +514,10 @@ describe('quick view content chosen by the workflow', () => {
     // Each file shows once, and no link is left out for want of a fact.
     expect(all('[data-block="pictures"] [data-attachment]').map((a) => a.dataset.attachment)).toEqual(['att_1']);
     expect(all('[data-block="files"] [data-attachment]').map((a) => a.dataset.attachment)).toEqual(['att_2']);
+    // A picture has its name and menu below it, not its size.
+    expect(q('[data-block="pictures"] void-card')!.getAttribute('padding')).toBe('none');
+    expect(q('[data-block="pictures"] void-row-text')!.textContent).toBe('file-1');
+    expect(q('[data-block="pictures"] void-dropdown-menu')).not.toBeNull();
     expect(all('[data-block="links"] a').map((a) => a.textContent)).toEqual(['Runbook', 'Plan']);
 
     expect(q('void-dialog-title')!.textContent).toBe('Rotate the key');
@@ -535,6 +539,32 @@ describe('quick view content chosen by the workflow', () => {
     expect(all('[data-fact] dt').map((d) => d.textContent)).toEqual(['Assignee', 'Asked by', 'Due', 'Link']);
     expect(blocks()).toEqual(['facts', 'text', 'links']);
     expect(all('[data-block="links"] a').map((a) => a.textContent)).toEqual(['Plan']);
+  });
+
+  it('shows the person it is about above the facts, and nobody without a name', async () => {
+    const ui = { quick_view: { person: { name: 'full_name', role: 'job' } } };
+    const text = (part: string) => q(`[data-block="person"] [data-person="${part}"]`)?.textContent;
+    routes({ ui, item: item({ fields: { full_name: 'Jordan Miles', job: 'Support engineer' } }) });
+    await mount();
+    expect(blocks().slice(0, 2)).toEqual(['person', 'facts']);
+    expect([text('name'), text('role')]).toEqual(['Jordan Miles', 'Support engineer']);
+    expect(q('[data-block="person"] void-avatar')!.getAttribute('initials')).toBe('JM');
+    unmount();
+
+    routes({ ui, item: item({ fields: { full_name: 'agt_dev' } }) });
+    await mount();
+    expect([text('name'), text('role')]).toEqual(['Flow Dev', undefined]);
+    unmount();
+
+    routes({ ui, item: item({ fields: { job: 'Support engineer' } }) });
+    await mount();
+    expect(q('[data-block="person"]')).toBeNull();
+  });
+
+  it('shows a due day as that day, without a time', async () => {
+    routes({ item: item({ fields: { due_at: '2027-01-04' } }) });
+    await mount();
+    expect(q('[data-field="due_at"]')!.textContent).toMatch(/^Mon, Jan 4(, 2027)?$/);
   });
 
   it('prefers the view of the instance over that of the template', async () => {

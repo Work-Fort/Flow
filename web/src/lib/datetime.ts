@@ -56,13 +56,14 @@ function otherYear(a: Date, b: Date, timeZone?: string): boolean {
 
 /**
  * Formats an ISO 8601 timestamp as its day only, plus the year when it is not
- * the current one. Returns the input unchanged when it does not parse.
+ * the current one and the day of the week when asked for. Returns the input unchanged when it does not parse.
  */
-export function formatShortDate(iso: string | null | undefined, opts: FormatOptions & { now?: Date } = {}): string {
+export function formatShortDate(iso: string | null | undefined, opts: FormatOptions & { now?: Date; weekday?: boolean } = {}): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   const fmt: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
+  if (opts.weekday) fmt.weekday = 'short';
   if (opts.timeZone) fmt.timeZone = opts.timeZone;
   if (otherYear(d, opts.now ?? new Date(), opts.timeZone)) fmt.year = 'numeric';
   return new Intl.DateTimeFormat(opts.locale, fmt).format(d);

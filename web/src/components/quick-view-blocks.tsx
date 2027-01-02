@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The middle of the quick view: a strip of facts, then one block per kind of
-// content. A workflow chooses both with `quick_view` in its `ui_config`;
+// The middle of the quick view: the person it is about, if any, a strip of
+// facts, then one block per kind of content. A workflow chooses them with `quick_view` in its `ui_config`;
 // `StandardBlocks` is what one without blocks of its own shows.
 import { createMemo, For, Show, untrack } from 'solid-js';
 import type { JSX } from '@solidjs/web';
@@ -14,7 +14,7 @@ import { columnLabel, itemValue } from '../lib/item-columns';
 import { itemLinks, type ItemLinkEntry } from '../lib/item-links';
 import type { ItemDraft } from '../lib/item-drafts';
 import { mediaKind } from '../lib/media';
-import { mergeUIConfig, parseUIConfig, type QuickViewBlock, type QuickViewFact } from '../lib/ui-config';
+import { mergeUIConfig, parseUIConfig, type QuickViewBlock, type QuickViewFact, type QuickViewPerson } from '../lib/ui-config';
 import type { Instance } from '../stores/instances';
 import type { Attachment } from '../stores/media';
 import { assigneeLabel, type PrincipalDirectory } from '../stores/principals';
@@ -102,9 +102,16 @@ const uiConfigOf = (ctx: BlockContext) => mergeUIConfig(parseUIConfig(ctx.instan
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const TIME = /^\d{4}-\d{2}-\d{2}T[\d:.]+(Z|[+-]\d{2}:\d{2})$/;
 
+/** A day, which is the same one everywhere, or a time in the viewer's zone. Other text stays as it is. */
+function dateText(v: string): string {
+  return DAY.test(v) ? formatShortDate(v, { timeZone: 'UTC', weekday: true }) : formatShortDateTime(v);
+}
+const fullDate = (v: string) => (DAY.test(v) ? dateText(v) : formatDateTime(v));
+
 /** A value on one line: a person by name, a date as on other screens, a web address as a link. */
 function FactValue(props: { ctx: BlockContext; name: string; value: unknown }) {
   const text = () => (typeof props.value === 'boolean' ? (props.value ? 'Yes' : 'No') : formatFieldValue(props.value));
+  const isDate = () => DAY.test(text()) || TIME.test(text());
   const people = () => props.ctx.directory?.principals;
   const person = () => (props.name === 'requester' || people()?.some((p) => p.principal === text()) ? assigneeLabel(people(), text()) : '');
   return (
@@ -112,15 +119,34 @@ function FactValue(props: { ctx: BlockContext; name: string; value: unknown }) {
       <Show
         when={person()}
         fallback={
-          <span class="flow-qv-ellipsis" title={TIME.test(text()) ? formatDateTime(text()) : text()}>
-            {/* A day without a time is the same day everywhere. */}
-            {DAY.test(text()) ? formatShortDate(text(), { timeZone: 'UTC' }) : TIME.test(text()) ? formatShortDateTime(text()) : <LinkedText text={text()} />}
+          <span class="flow-qv-ellipsis" title={isDate() ? fullDate(text()) : text()}>
+            {isDate() ? dateText(text()) : <LinkedText text={text()} />}
           </span>
         }
       >
         <PrincipalAvatar name={person()} size="1.5rem" />
         <span class="flow-qv-ellipsis" data-field={props.name}>{person()}</span>
       </Show>
+    </Show>
+  );
+}
+
+/** The person the item is about, when it names one. */
+function PersonHeader(props: { ctx: BlockContext; person: QuickViewPerson }) {
+  const said = (key: string | undefined) => {
+    const v = key ? itemValue(props.ctx.item, key) : undefined;
+    return isEmptyValue(v) ? '' : assigneeLabel(props.ctx.directory?.principals, formatFieldValue(v));
+  };
+  const name = () => said(props.person.name);
+  return (
+    <Show when={name()}>
+      <div class="flow-qv-person" data-block="person">
+        <PrincipalAvatar name={name()} size="3.5rem" />
+        <div>
+          <strong data-person="name">{name()}</strong>
+          <Show when={said(props.person.role)}>{(role) => <span data-person="role">{role()}</span>}</Show>
+        </div>
+      </div>
     </Show>
   );
 }
@@ -146,7 +172,7 @@ function Facts(props: { ctx: BlockContext; facts: QuickViewFact[]; link: ItemLin
     }
     if (key === 'link') return <dd><Show when={props.link}>{(link) => <LinkTo link={link()} />}</Show></dd>;
     if (bareKey(key) === 'due_at') {
-      return <dd data-field="due_at" title={formatDateTime(due()) || undefined}>{formatShortDateTime(due()) || 'No due date'}</dd>;
+      return <dd data-field="due_at" title={fullDate(due()) || undefined}>{dateText(due()) || 'No due date'}</dd>;
     }
     return <dd><FactValue ctx={ctx()} name={bareKey(key)} value={key === 'step' ? stepName(ctx().template, ctx().item.current_step_id) : itemValue(ctx().item, key)} /></dd>;
   }
@@ -181,7 +207,7 @@ function FilesBlock(props: FilesProps) {
   return (
     <Show when={any() || (!props.quiet && (!act().attachments() || !!act().refreshError()))}>
       <Block name={props.name} title={props.title}>
-        <ItemFiles act={act()} itemId={props.ctx.item.id} readOnly={!props.ctx.canComment} keepFiles={!props.ctx.canWrite} only={props.only} quiet={props.quiet} />
+        <ItemFiles act={act()} itemId={props.ctx.item.id} readOnly={!props.ctx.canComment} keepFiles={!props.ctx.canWrite} only={props.only} quiet={props.quiet} pictures={props.name === 'pictures'} />
       </Block>
     </Show>
   );
@@ -329,6 +355,7 @@ export function QuickViewBlocks(props: { ctx: BlockContext }) {
   const more = createMemo(() => (facts().some((f) => f.key === 'link') ? links().slice(1) : links()));
   return (
     <>
+      <Show when={view()?.person}>{(person) => <PersonHeader ctx={props.ctx} person={person()} />}</Show>
       <Facts ctx={props.ctx} facts={facts()} link={links()[0]} />
       <Show when={view()?.blocks} fallback={<StandardBlocks ctx={props.ctx} links={more()} />}>
         {(blocks) => (

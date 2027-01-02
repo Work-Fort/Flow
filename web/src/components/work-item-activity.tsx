@@ -205,6 +205,8 @@ interface ItemFilesProps {
   only?: (a: Attachment) => boolean;
   /** Another gallery of the item tells whether its files load. */
   quiet?: boolean;
+  /** They are pictures to look at: only a name below each. */
+  pictures?: boolean;
 }
 
 /** The item's files, as a gallery. */
@@ -236,6 +238,7 @@ export function ItemFiles(p: ItemFilesProps) {
           onCapture={p.readOnly ? undefined : act().insert}
           onDelete={p.readOnly || p.keepFiles ? undefined : act().deleteAttachment}
           disabled={act().sending()}
+          pictures={p.pictures}
         />
       </Show>
     </>

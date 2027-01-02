@@ -89,6 +89,11 @@ void-dialog-body.flow-qv-body[data-discussion="hidden"] { grid-template-columns:
 .flow-qv-block [data-markdown] { --void-measure: 720px; }
 .flow-qv-block > h3 { font-size: var(--void-type-body-size); font-weight: var(--void-weight-semibold); }
 
+.flow-qv-person { display: flex; align-items: center; gap: var(--void-space-4); }
+.flow-qv-person > div { display: flex; flex-direction: column; min-inline-size: 0; overflow-wrap: anywhere; }
+.flow-qv-person strong { font-size: var(--void-text-lg); font-weight: var(--void-weight-semibold); line-height: 1.3; }
+.flow-qv-person [data-person="role"] { color: var(--void-color-text-secondary); }
+
 .flow-qv-facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
@@ -136,17 +141,26 @@ void-dialog-body.flow-qv-body[data-discussion="hidden"] { grid-template-columns:
 
 .flow-qv-tags, .flow-qv-links { display: flex; flex-wrap: wrap; gap: var(--void-space-2) var(--void-space-5); margin: 0; padding: 0; list-style: none; }
 .flow-qv-checklist { margin: 0; padding: 0; list-style: none; }
-.flow-qv-checklist li { display: flex; align-items: center; gap: var(--void-space-3); min-block-size: 2.75rem; padding-block: var(--void-space-2); }
+.flow-qv-checklist li { display: flex; align-items: flex-start; gap: var(--void-space-3); padding-block: 0.625rem; }
 .flow-qv-checklist li + li { border-block-start: 1px solid var(--void-color-border); }
-.flow-qv-checklist li > span { min-inline-size: 0; overflow-wrap: anywhere; }
+/* The first line is level with the middle of the mark, whatever the size of the text. */
+.flow-qv-checklist li > span { min-inline-size: 0; margin-block-start: calc((1.5rem - 1lh) / 2); overflow-wrap: anywhere; }
 .flow-qv-checklist svg { flex: none; stroke: var(--void-color-text-muted); stroke-width: 1.5; }
 .flow-qv-checklist [data-task="done"] circle { fill: var(--void-color-success); stroke: none; }
 .flow-qv-checklist [data-task="done"] path { stroke: var(--void-color-page); stroke-width: 2; }
 .flow-qv-checklist li > .flow-qv-checklist-note { flex: none; max-inline-size: 40%; margin-inline-start: auto; color: var(--void-color-text-secondary); font-size: var(--void-text-sm); text-align: end; }
 
+/* The theme's track is the colour of a hovered row, which hardly shows on a dark window. */
+.flow-qv-main .void-progress-track { background: var(--void-color-border-strong); }
+
 /* Pictures of any shape on even cards. */
 .flow-qv-main void-image { inline-size: 100%; max-inline-size: 100%; }
 .flow-qv-main void-image img { inline-size: 100%; aspect-ratio: 16 / 9; object-fit: contain; }
+/* These reach the edges of the card; a press shows what does not fit. */
+.flow-qv-main [data-picture] void-image { border: 0; border-end-start-radius: 0; border-end-end-radius: 0; }
+.flow-qv-main [data-picture] void-image img { max-block-size: none; object-fit: cover; object-position: top; }
+.flow-qv-main [data-picture] void-stack { gap: 0; }
+.flow-qv-main [data-picture] void-stack > void-actions { min-block-size: 2.75rem; padding: var(--void-space-1) var(--void-space-3); }
 
 .flow-qv :is(a[href], .flow-qv-link), .flow-qv-drawer a[href] { text-decoration: none; }
 .flow-qv :is(a[href], .flow-qv-link):not(void-button > a), .flow-qv-drawer a[href]:not(void-button > a) { color: var(--void-color-success); }
@@ -249,6 +263,6 @@ void-drawer.flow-qv-drawer::part(surface) {
   .flow-qv-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   /* Two pictures to a row; the gallery sets its own width inline. */
   .flow-qv-main void-card-grid { --void-card-grid-min: 9rem !important; gap: var(--void-space-3); }
-  .flow-qv-main void-card-body { padding: var(--void-space-3); }
+  .flow-qv-main void-card:not([data-picture]) void-card-body { padding: var(--void-space-3); }
 }
 `;

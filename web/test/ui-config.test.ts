@@ -46,6 +46,12 @@ describe('quick_view', () => {
     });
   });
 
+  it('keeps a person with a name, and a role when it has one', () => {
+    expect(parse({ person: { name: ' full_name ', role: 'job' } })).toEqual({ person: { name: 'full_name', role: 'job' } });
+    expect(parse({ person: { name: 'full_name', role: 3 } })).toEqual({ person: { name: 'full_name' } });
+    for (const person of ['full_name', null, {}, { role: 'job' }, { name: ' ' }]) expect(parse({ person })).toBeUndefined();
+  });
+
   it('keeps the blocks in order, without unknown, incomplete and repeated ones', () => {
     expect(
       parse({

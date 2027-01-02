@@ -2957,7 +2957,7 @@ template; the backend never inspects them):
 | `table_columns` | Columns of the list view (`title`, `step`, `priority`, `assigned_agent_id`, `created_at`, `updated_at`, or a `fields` key). |
 | `collapsed_steps` | Step IDs or keys whose board lanes start collapsed. |
 | `field_hints` | Typed editors for `fields` keys: a map `{"requirements": {"type": "string_list"}}` or a list of `{key, type, label?, description?, options?}`; `type` is `string`, `string_list`, `enum`, `boolean`, `number` or `markdown`. Other keys remain editable as inferred types or raw JSON. |
-| `quick_view` | What the middle of the quick view shows: `{facts?, blocks?}`, see below. |
+| `quick_view` | What the middle of the quick view shows: `{person?, facts?, blocks?}`, see below. |
 
 `quick_view` chooses the content of the window that opens from the action
 queue. Its header, status, moves and discussion are the same for every
@@ -2966,6 +2966,7 @@ workflow, and so is the box that says what a gate approves.
 ```json
 {
   "quick_view": {
+    "person": {"name": "full_name", "role": "job"},
     "facts": [{"key": "starts_on", "label": "Starts"}, "team", "assignee", "link"],
     "blocks": [
       {"type": "text", "key": "description", "label": "What is wrong"},
@@ -2980,6 +2981,8 @@ workflow, and so is the box that says what a gate approves.
 }
 ```
 
+- `person`: whom the item is about, above the facts: `{name, role?}`, both keys
+  as in `facts`. Without a value for `name` it is left out.
 - `facts`: up to 4, each a key or `{key, label?}`. A key is `assignee`, `link`
   (the item's first link), another key that `table_columns` takes, or a
   `fields` key. Without `facts`: `assignee`, `requester`, `due_at`, `link`.

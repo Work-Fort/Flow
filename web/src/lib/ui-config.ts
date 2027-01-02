@@ -22,6 +22,12 @@ export interface QuickViewFact {
   label?: string;
 }
 
+/** Whom the item is about, above the strip. Both are keys, as in `facts`. */
+export interface QuickViewPerson {
+  name: string;
+  role?: string;
+}
+
 export const QUICK_VIEW_BLOCK_TYPES = ['text', 'pictures', 'checklist', 'progress', 'files', 'links', 'response'] as const;
 export type QuickViewBlockType = (typeof QUICK_VIEW_BLOCK_TYPES)[number];
 
@@ -37,6 +43,7 @@ export interface QuickViewBlock {
 
 /** What the quick view shows; a part left out is the standard one. */
 export interface QuickViewConfig {
+  person?: QuickViewPerson;
   facts?: QuickViewFact[];
   blocks?: QuickViewBlock[];
 }
@@ -130,9 +137,12 @@ export function parseQuickView(raw: unknown): QuickViewConfig | undefined {
     blocks.push({ type, key, label, max });
   }
   const out: QuickViewConfig = {};
+  const person = isRecord(raw.person) ? raw.person : {};
+  const name = text(person.name);
+  if (name) out.person = { name, role: text(person.role) };
   if (facts.length > 0) out.facts = facts.slice(0, MAX_QUICK_VIEW_FACTS);
   if (blocks.length > 0) out.blocks = blocks;
-  return out.facts || out.blocks ? out : undefined;
+  return out.person || out.facts || out.blocks ? out : undefined;
 }
 
 /** Parses an opaque ui_config value; anything malformed yields `{}`. */
