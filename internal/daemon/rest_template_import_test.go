@@ -309,6 +309,29 @@ func TestMarketplaceImportPinnedAndInert(t *testing.T) {
 			t.Error("the template has something of the preview")
 		}
 
+		// What is left to choose: the slots in the author's words, and the suggested
+		// rules, which an instance can't have before their slots are filled.
+		var setup struct {
+			Slots        []templateSlotResponse `json:"slots"`
+			StarterRules []domain.InstanceRule  `json:"starter_rules"`
+		}
+		if w := e.do("reader", "GET", "/v1/templates/release-approval", ""); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &setup) != nil {
+			t.Fatalf("GET = %d: %s", w.Code, w.Body)
+		}
+		if want := []templateSlotResponse{
+			{Key: "approvers", Kind: "role", Label: "Who approves a release"},
+			{Key: "reviewer", Kind: "agent", Label: "Agent that reviews changes"},
+			{Key: "news", Kind: "channel", Label: "Channel for updates", Description: "Gets a message for every release."},
+			{Key: "checks", Kind: "job", Label: "Job that runs the checks", Optional: true},
+		}; !slices.Equal(setup.Slots, want) {
+			t.Errorf("slots = %+v, want %+v", setup.Slots, want)
+		}
+		if r := setup.StarterRules; len(r) != 2 || r[0].Do[0].Wake.AgentID != "slot:reviewer" || r[1].Do[0].GateCard.Channel != "slot:news" {
+			t.Errorf("starter rules = %+v", r)
+		} else if err := evaluators.New().ValidateRules(r); err == nil {
+			t.Error("rules with empty slots are valid")
+		}
+
 		// Again, also by a worker with the same right, and after a change here.
 		again := e.ok(http.StatusOK, "worker-wi-1", reviewed)
 		if again.Template.Id != made.Template.Id || !again.Provenance.ImportedAt.AsTime().Equal(made.Provenance.ImportedAt.AsTime()) {

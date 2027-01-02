@@ -70,7 +70,7 @@ export const failureText = (e: unknown): string => (e instanceof ProvisioningFai
 export const newKey = () =>
   [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
-async function request(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+export async function request(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
   let res: Response;
   try {
     res = await fetch(url, {

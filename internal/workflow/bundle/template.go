@@ -90,6 +90,26 @@ func Kept(b *flowv1.WorkflowBundle) (json.RawMessage, error) {
 	})
 }
 
+// Setup is what someone here still has to decide about an imported template: the slots
+// that the workflow declares and its suggested rules, from what Kept kept. A rule has
+// domain.SlotRef where it needs a slot, as the template does; an instance with such a
+// rule is refused until the slot is filled.
+func Setup(kept json.RawMessage) ([]*flowv1.WorkflowBundleSlot, []domain.InstanceRule, error) {
+	var b flowv1.WorkflowBundle
+	if err := wire.Unmarshal(kept, &b); err != nil {
+		return nil, nil, fmt.Errorf("read what an import kept: %w", err)
+	}
+	var rules []domain.InstanceRule
+	for _, r := range b.StarterRules {
+		rule, err := Rule(r, slotOr)
+		if err != nil {
+			return nil, nil, fmt.Errorf("suggested rule %q: %w", r.Key, err)
+		}
+		rules = append(rules, rule)
+	}
+	return b.Slots, rules, nil
+}
+
 // Rule makes an instance rule from a suggested one. fill gives what a slot stands for.
 func Rule(r *flowv1.WorkflowBundleRule, fill func(slot string) string) (domain.InstanceRule, error) {
 	out := domain.InstanceRule{

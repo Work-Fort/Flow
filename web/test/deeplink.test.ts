@@ -14,6 +14,14 @@ describe('parseFlowRoute', () => {
     });
   });
 
+  it('round-trips the page that sets up a template', () => {
+    const target: FlowNavigationTarget = { screen: 'boards', setupTemplate: 'tpl a/b' };
+    const url = formatFlowRoute('/forts/main/flow', target);
+    expect(url).toBe('/forts/main/flow/boards?setup=tpl+a%2Fb');
+    expect(parseFlowRoute(url)).toEqual(target);
+    expect(parseFlowRoute('/flow/boards?setup=')).toEqual({ screen: 'boards' });
+  });
+
   it('parses canonical /v1/refs work item URLs and instance filters', () => {
     expect(parseFlowRoute('/flow/work-items/wi_abc?project_id=prj_1')).toEqual({
       screen: 'work-items',

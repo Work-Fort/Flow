@@ -108,6 +108,19 @@ type templateDetailResponse struct {
 	Protected        bool                 `json:"protected,omitempty" doc:"Only policy:operate may change it"`
 	CreatedAt        time.Time            `json:"created_at"`
 	UpdatedAt        time.Time            `json:"updated_at"`
+
+	// Slots and StarterRules are set by GET /v1/templates/{id} only.
+	Slots        []templateSlotResponse `json:"slots,omitempty" doc:"What an imported workflow lets the fort choose, in its own words (GET /v1/templates/{id} only). The template has slot:<key> where a slot is still empty."`
+	StarterRules []domain.InstanceRule  `json:"starter_rules,omitempty" doc:"Rules that an imported workflow suggests for an instance, with slot:<key> for what has to be chosen (GET /v1/templates/{id} only). Flow runs none of them by itself."`
+}
+
+// templateSlotResponse is a workfort.flow.v1.WorkflowBundleSlot.
+type templateSlotResponse struct {
+	Key         string `json:"key"`
+	Kind        string `json:"kind" doc:"role, agent, channel or job"`
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
+	Optional    bool   `json:"optional,omitempty" doc:"The workflow also works while it is empty"`
 }
 
 type TemplateOutput struct {

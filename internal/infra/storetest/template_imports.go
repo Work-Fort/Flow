@@ -42,6 +42,9 @@ func RunTemplateImports(t *testing.T, open func(t *testing.T) domain.Store) {
 	if err != nil || fmt.Sprintf("%+v", *got) != fmt.Sprintf("%+v", *imp) {
 		t.Errorf("import = %+v, %v, want %+v", got, err, imp)
 	}
+	if byID, err := s.GetTemplateImport(ctx, "tpl_1"); err != nil || fmt.Sprintf("%+v", *byID) != fmt.Sprintf("%+v", *imp) {
+		t.Errorf("import by template = %+v, %v, want %+v", byID, err, imp)
+	}
 	tmpl, err := s.GetTemplate(ctx, "tpl_1")
 	if err != nil || !tmpl.Imported || !tmpl.IntegrationHooks[0].Imported || tmpl.Protected || tmpl.Transitions[0].RequiredRoleID != "slot:who" {
 		t.Errorf("template = %+v, %v", tmpl, err)
@@ -79,6 +82,9 @@ func RunTemplateImports(t *testing.T, open func(t *testing.T) domain.Store) {
 	}
 	if own, err := s.GetTemplate(ctx, "tpl_3"); err != nil || own.Imported || own.IntegrationHooks[0].Imported {
 		t.Errorf("own template = %+v, %v", own, err)
+	}
+	if _, err := s.GetTemplateImport(ctx, "tpl_3"); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("import of an own template: %v, want not found", err)
 	}
 
 	// Once it is deleted, it can be imported again.

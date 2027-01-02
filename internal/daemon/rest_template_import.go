@@ -21,6 +21,7 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/policy"
 	"github.com/Work-Fort/Flow/internal/workflow"
+	"github.com/Work-Fort/Flow/internal/workflow/bundle"
 )
 
 const maxTemplateImportBody = 16 << 10
@@ -141,6 +142,26 @@ func importResponse(res *workflow.ImportResult) (*flowv1.ImportTemplateResponse,
 	detail, err := templateDetail(res.Template)
 	out.Template = detail
 	return out, err
+}
+
+// addTemplateSetup adds what an imported template leaves to choose.
+func addTemplateSetup(ctx context.Context, store domain.Store, t *domain.WorkflowTemplate, out *templateDetailResponse) error {
+	if !t.Imported {
+		return nil
+	}
+	imp, err := store.GetTemplateImport(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	slots, rules, err := bundle.Setup(imp.Kept)
+	if err != nil {
+		return err
+	}
+	for _, s := range slots {
+		out.Slots = append(out.Slots, templateSlotResponse{Key: s.Key, Kind: s.Kind, Label: s.Label, Description: s.Description, Optional: s.Optional})
+	}
+	out.StarterRules = rules
+	return nil
 }
 
 // templateDetail is the answer of GET /v1/templates/{id} as its message, which doesn't

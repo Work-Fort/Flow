@@ -35,6 +35,9 @@ type TemplateImportStore interface {
 	// FindTemplateImport returns the import with this source, entry, entry digest
 	// and key whose template still exists, or ErrNotFound.
 	FindTemplateImport(ctx context.Context, sourceID, entryID, entryDigest, key string) (*TemplateImport, error)
+	// GetTemplateImport returns where a template came from, or ErrNotFound for one
+	// that wasn't imported.
+	GetTemplateImport(ctx context.Context, templateID string) (*TemplateImport, error)
 }
 
 // CatalogSource is a catalog that the fort approves.

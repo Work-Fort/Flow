@@ -29,6 +29,7 @@ import { ProjectDetail } from './project-detail';
 import { ProjectList } from './project-list';
 import { ProjectWizard } from './project-wizard';
 import { SettingsView } from './settings-view';
+import { TemplateSetup } from './template-setup';
 import { WorkItemDetail } from './work-item-detail';
 import { Workspace } from './workspace';
 
@@ -77,6 +78,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
   const [drawerItemId, setDrawerItemId] = createSignal<string | null>(null);
   const [board, setBoard] = createSignal(false);
   const [boardQuery, setBoardQuery] = createSignal('');
+  // The template that the Boards screen sets up a new board from.
+  const [setupTemplate, setSetupTemplate] = createSignal<string | null>(null);
   // Screen the detail view's "back" returns to.
   const [detailFrom, setDetailFrom] = createSignal<Screen>('work-items');
   const [summary, { refetch: refetchSummary }] = createResource(() =>
@@ -128,7 +131,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
         return { screen: s, board: true, projectId, instanceId: selectedInstanceId() ?? undefined };
       }
       case 'boards':
-        return { screen: s, boardQuery: boardQuery() };
+        return setupTemplate() ? { screen: s, setupTemplate: setupTemplate()! } : { screen: s, boardQuery: boardQuery() };
       case 'milestones': {
         const v = milestoneView();
         const scope = v.scope ?? projectScope();
@@ -210,6 +213,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     if (target.screen === 'boards') {
       openWorkItem(null);
       setBoardQuery(target.boardQuery ?? '');
+      setSetupTemplate(target.setupTemplate ?? null);
       return;
     }
     if (target.screen === 'work-items') {
@@ -261,11 +265,11 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
   const boardHref = (instanceId: string) => formatFlowRoute(base(), { screen: 'work-items', board: true, instanceId });
 
   /** Opens the board of an instance, whatever project is selected. */
-  function openBoard(instanceId: string) {
+  function openBoard(instanceId: string, mode: 'push' | 'replace' = 'push') {
     const target: FlowNavigationTarget = { screen: 'work-items', board: true, instanceId };
     setDetailFrom('work-items');
     void applyTarget(target);
-    syncUrl('push', target);
+    syncUrl(mode, target);
   }
 
   /** "Board" in the issue queue: the filtered workflow's, else all boards. */
@@ -331,7 +335,10 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       setDrawerItemId(null);
     }
     if (to === 'projects') setWizard(null);
-    if (to === 'boards') setBoardQuery('');
+    if (to === 'boards') {
+      setBoardQuery('');
+      setSetupTemplate(null);
+    }
     if (to === 'milestones') resetMilestones();
     syncUrl('push');
   }
@@ -430,12 +437,29 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
           </Show>
 
           <Show when={screen() === 'boards'}>
-            <BoardsView
-              query={boardQuery()}
-              onQueryChange={(q) => { setBoardQuery(q); syncUrl('replace'); }}
-              boardHref={boardHref}
-              onOpenBoard={openBoard}
-            />
+            <Show
+              when={setupTemplate()}
+              keyed
+              fallback={
+                <BoardsView
+                  query={boardQuery()}
+                  onQueryChange={(q) => { setBoardQuery(q); syncUrl('replace'); }}
+                  boardHref={boardHref}
+                  onOpenBoard={(id) => openBoard(id)}
+                />
+              }
+            >
+              {(id) => (
+                <TemplateSetup
+                  templateId={id}
+                  fort={props.fort}
+                  boardsHref={`${base()}/boards`}
+                  onLeave={() => navigate('boards')}
+                  // Back doesn't lead to the form again, which would start a second board.
+                  onStarted={(instanceId) => openBoard(instanceId, 'replace')}
+                />
+              )}
+            </Show>
           </Show>
 
           <Show when={screen() === 'work-items' && (board() || selectedWorkItemId())}>

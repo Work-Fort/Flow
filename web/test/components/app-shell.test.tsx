@@ -72,6 +72,14 @@ vi.mock('../../src/components/boards-view', () => ({
     </div>
   ),
 }));
+vi.mock('../../src/components/template-setup', () => ({
+  TemplateSetup: (p: { templateId: string; fort?: string; boardsHref: string; onLeave: () => void; onStarted: (id: string) => void }) => (
+    <div data-view="setup" data-template={p.templateId} data-fort={p.fort ?? ''} data-href={p.boardsHref}>
+      <button data-action="leave" onClick={() => p.onLeave()} />
+      <button data-action="started" onClick={() => p.onStarted('ins_new')} />
+    </div>
+  ),
+}));
 vi.mock('../../src/components/action-queue', () => ({
   ActionQueue: (p: {
     mode: string;
@@ -496,6 +504,31 @@ describe('AppShell action queue routing', () => {
     act(el, 'board');
     expect(url()).toBe('/flow/work-items?view=board&instance_id=ins_4');
     expect(view(el).getAttribute('data-project')).toBe('');
+  });
+
+  it('sets up a template under Boards and leaves for all boards', async () => {
+    const el = mount('/forts/main/flow/boards?setup=purchases', { fort: 'main' });
+    await tick();
+    expect(view(el).getAttribute('data-view')).toBe('setup');
+    expect(view(el).getAttribute('data-template')).toBe('purchases');
+    expect(view(el).getAttribute('data-fort')).toBe('main');
+    expect(view(el).getAttribute('data-href')).toBe('/forts/main/flow/boards');
+    expect(el.querySelector('a[data-nav][aria-current="page"]')!.getAttribute('data-nav')).toBe('boards');
+    act(el, 'leave');
+    await tick();
+    expect(url()).toBe('/forts/main/flow/boards');
+    expect(view(el).getAttribute('data-view')).toBe('boards');
+  });
+
+  it('opens the started board in place of the setup page', async () => {
+    const el = mount('/forts/main/flow/boards?setup=purchases', { fort: 'main' });
+    await tick();
+    push.mockClear();
+    act(el, 'started');
+    await tick();
+    expect(url()).toBe('/forts/main/flow/work-items?view=board&instance_id=ins_new');
+    expect(view(el).getAttribute('data-instance')).toBe('ins_new');
+    expect(push).not.toHaveBeenCalled();
   });
 
   it('opens the boards page from the nav, syncs its search and opens a board', async () => {
