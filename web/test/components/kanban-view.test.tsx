@@ -140,9 +140,10 @@ describe('KanbanView', () => {
 });
 
 describe('KanbanView: blocked step', () => {
-  it('tags an item there and says what it waits for', () => {
+  it('says what an item there waits for, and leaves "Blocked" to the column', () => {
     const steps = [{ id: 'stp_ha_blocked', template_id: 'tpl_1', key: 'blocked', name: 'Blocked', type: 'task' as const, position: 0 }];
     const { card } = mount([{ id: 'wi_1', current_step_id: 'stp_ha_blocked' }], { steps, blockReason: (id) => (id === 'wi_1' ? 'The webhook URL' : '') });
-    expect(card('wi_1').querySelector('[data-blocked-note]')!.textContent).toBe('BlockedThe webhook URL');
+    expect(card('wi_1').querySelector('[data-blocked-note]')!.textContent).toBe('The webhook URL');
+    expect(card('wi_1').textContent).not.toContain('Blocked');
   });
 });

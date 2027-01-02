@@ -14,7 +14,7 @@ import { createBlockReasons } from '../lib/blocked';
 import { isBlockedStep } from '../lib/blocked-step';
 import { fromDueWithin, horizons, toDueWithin } from '../lib/badge-window';
 import { formatDateTime, formatShortDate, formatShortDateTime } from '../lib/datetime';
-import { dueText, dueTitle, groupByDue, readDue, type DueGroup } from '../lib/due-groups';
+import { dueDay, dueText, dueTitle, groupByDue, readDue, type DueGroup } from '../lib/due-groups';
 import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
 import { priorityName } from '../lib/item-columns';
@@ -413,7 +413,7 @@ export function ActionQueue(props: Props) {
   }
 
   /** One row of a plain list, as on the phone: the title, and the rest in one line. */
-  const phoneRow = (entry: SearchEntry) => (
+  const lineRow = (entry: SearchEntry, facts: string[]) => (
     <li
       data-item={entry.id}
       onClick={(e: MouseEvent) => {
@@ -423,7 +423,7 @@ export function ActionQueue(props: Props) {
       <div>
         <span class="flow-aq-title">{titleLink(entry)}</span>
         <span data-void-type="caption">
-          {[entry.projectName || entry.projectId, entry.status || entry.currentStepId, dated(entry) ? dueLabel(entry) : ''].filter(Boolean).join(', ')}
+          {facts.filter(Boolean).join(', ')}
         </span>
         {note(entry)}
       </div>
@@ -432,6 +432,10 @@ export function ActionQueue(props: Props) {
       </svg>
     </li>
   );
+  const project = (entry: SearchEntry) => entry.projectName || entry.projectId;
+  const phoneRow = (entry: SearchEntry) => lineRow(entry, [project(entry), entry.status || entry.currentStepId, dated(entry) ? dueLabel(entry) : '']);
+  /** One row of the group "Blocked", whose heading says the step but no day. */
+  const blockedRow = (entry: SearchEntry) => lineRow(entry, [project(entry), dueDay(entry.dueAt)]);
 
   const heading = (s: Section) => (
     <>
@@ -635,7 +639,7 @@ export function ActionQueue(props: Props) {
         </Show>
         <Show when={blocked()?.count}>
           {(count) => (
-            <div data-blocked="">
+            <div class="flow-aq-blocked" data-blocked="">
               <button
                 type="button"
                 class="flow-aq-quiet"
@@ -649,7 +653,7 @@ export function ActionQueue(props: Props) {
                 Blocked <span class="flow-aq-count">{count()}</span>
               </button>
               <Show when={blockedOpen()}>
-                <div class="flow-aq-list"><ul><For each={blocked()?.waiting}>{phoneRow}</For></ul></div>
+                <div class="flow-aq-list"><ul><For each={blocked()?.waiting}>{blockedRow}</For></ul></div>
               </Show>
             </div>
           )}

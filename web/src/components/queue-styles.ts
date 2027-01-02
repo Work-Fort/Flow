@@ -72,6 +72,10 @@ void-table.flow-aq-grouped tbody > tr[data-heading] { padding-block: 0; border: 
 .flow-aq-list li a { color: inherit; text-decoration: none; }
 .flow-aq-list li svg { flex: none; }
 .flow-aq-list li [data-void-type] { display: block; }
+/* In line with the cells of the table above, whose lines are as wide. */
+@media not all and ${PHONE} {
+  .flow-aq-blocked > .flow-aq-quiet, .flow-aq-blocked li { padding-inline: var(--void-space-2); }
+}
 
 @media ${PHONE} {
   /* The title keeps its actions beside it. */

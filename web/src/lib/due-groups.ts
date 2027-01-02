@@ -48,6 +48,12 @@ export function dueText(iso: string, opts: DueOptions = {}): string {
   return wholeDay(iso, opts) ? END_OF_DAY : formatTime(new Date(iso), opts);
 }
 
+/** The due day alone, for a row without a day heading. */
+export function dueDay(iso: string, opts: DueOptions = {}): string {
+  const due = readDue(iso, opts);
+  return due ? formatShortDate(iso, zoneOf(due, opts)) : '';
+}
+
 /** The full due time, for a tooltip. */
 export function dueTitle(iso: string, opts: DueOptions = {}): string {
   const due = readDue(iso, opts);

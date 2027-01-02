@@ -810,7 +810,7 @@ describe('ActionQueue: blocked items', () => {
 
   it('counts them in a quiet row, which lists them with what they wait for', async () => {
     const back = atBlocked('wi_7', { action_kind: 'assigned', due_at: '2026-12-01T09:00:00Z' });
-    const calls = routes({ blocked: [back, atBlocked('wi_8'), atBlocked('wi_9')], reasons: { wi_8: 'The webhook URL' } });
+    const calls = routes({ blocked: [back, atBlocked('wi_8', { due_at: '2099-01-11' }), atBlocked('wi_9')], reasons: { wi_8: 'The webhook URL' } });
     mount({ filters: { project_id: 'prj_ops', due_within: '24h', priority: 'high' } });
     await tick();
     const row = q('[data-action="toggle-blocked"]')!;
@@ -826,9 +826,11 @@ describe('ActionQueue: blocked items', () => {
     await tick();
     expect(q('[data-action="toggle-blocked"]')!.getAttribute('aria-expanded')).toBe('true');
     expect([...el.querySelectorAll('[data-blocked] li')].map((li) => li.getAttribute('data-item'))).toEqual(['wi_8', 'wi_9']);
-    expect(q('[data-blocked] [data-item="wi_8"] [data-blocked-note]')!.textContent).toBe('BlockedThe webhook URL');
-    // An unreadable history leaves the tag alone.
-    expect(q('[data-blocked] [data-item="wi_9"] [data-blocked-note]')!.textContent).toBe('Blocked');
+    // The heading says "Blocked" for all of them, but no day.
+    const lines = (id: string) => [...el.querySelectorAll(`[data-blocked] [data-item="${id}"] [data-void-type="caption"]`)].map((l) => l.textContent!.trim());
+    expect(lines('wi_8')).toEqual([expect.stringMatching(/^[^,]+, Jan 11, 2099$/), 'The webhook URL']);
+    // No due date, and a history that can't be read.
+    expect(lines('wi_9')).toEqual([expect.stringMatching(/^[^,]+$/)]);
     click(q('[data-blocked] [data-item="wi_8"] a'));
     await tick();
     expect(navs.at(-1)!.change.drawerItemId).toBe('wi_8');
@@ -861,11 +863,12 @@ describe('ActionQueue: blocked items', () => {
     }
   });
 
-  it.each(['needs', 'all'] as const)('tags one that is in the list, with its reason (%s)', async (mode) => {
+  it.each(['needs', 'all'] as const)('says what one in the list waits for, and "Blocked" only as its step (%s)', async (mode) => {
     routes({ items: [entry(), atBlocked('wi_7', { action_kind: 'assigned', due_at: '2026-12-01T09:00:00Z' })], reasons: { wi_7: 'The webhook URL' } });
     mount({ mode });
     await tick();
-    expect(q('[data-item="wi_7"] td:first-child [data-blocked-note]')!.textContent).toBe('BlockedThe webhook URL');
+    expect(q('[data-item="wi_7"] td:first-child [data-blocked-note]')!.textContent).toBe('The webhook URL');
+    expect(q('[data-item="wi_7"]')!.textContent!.match(/Blocked/g)).toHaveLength(1);
     expect(q('[data-item="wi_1"] [data-blocked-note]')).toBeNull();
     expect(q('[data-item="wi_7"] [data-action="quick-complete"]')).toBeNull();
   });

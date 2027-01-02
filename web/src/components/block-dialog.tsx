@@ -2,9 +2,13 @@
 // Asks what an item waits for before it is blocked.
 import { Show } from 'solid-js';
 import { eventValue, listen } from '../lib/events';
+import { createMediaQuery } from '../lib/media-query';
 import { releaseFocus, releaseFocusOnCleanup } from '../lib/release-focus';
 
 const QUESTION = 'What are you waiting for?';
+
+/** Where the theme puts the buttons of a dialog below each other. */
+const STACKED = '(max-width: 30rem)';
 
 interface Props {
   open: boolean;
@@ -20,6 +24,7 @@ interface Props {
 
 export function BlockDialog(props: Props) {
   let dialog: HTMLElement | undefined;
+  const stacked = createMediaQuery(STACKED);
   const ready = () => props.reason.trim() !== '' && !props.busy;
   const submit = () => {
     if (ready()) props.onBlock();
@@ -28,6 +33,9 @@ export function BlockDialog(props: Props) {
     releaseFocus(dialog);
     props.onCancel();
   };
+  const cancelButton = () => (
+    <void-button variant="outline" data-action="cancel-block" disabled={props.busy} onClick={cancel}>Cancel</void-button>
+  );
   return (
     <void-dialog
       size="sm"
@@ -69,8 +77,9 @@ export function BlockDialog(props: Props) {
           </void-stack>
         </void-dialog-body>
         <void-dialog-actions>
-          <void-button variant="outline" data-action="cancel-block" disabled={props.busy} onClick={cancel}>Cancel</void-button>
+          <Show when={!stacked()}>{cancelButton()}</Show>
           <void-button variant="outline" data-action="confirm-block" disabled={!ready()} onClick={submit}>Block</void-button>
+          <Show when={stacked()}>{cancelButton()}</Show>
         </void-dialog-actions>
       </Show>
     </void-dialog>

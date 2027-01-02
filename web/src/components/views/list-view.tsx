@@ -63,25 +63,27 @@ export function ListView(props: WorkspaceViewProps) {
       render: (item: WorkItem) => {
         if (key === 'title') {
           return (
-            <void-actions>
-              <ItemLink href={props.itemHref?.(item) ?? workItemPath(item.id)} onOpen={() => props.openItem(item)}>
-                {item.title || item.id}
-              </ItemLink>
-              <Show when={!withTitle.includes('tags')}>
-                <TagList tags={item.tags} />
-              </Show>
+            <>
+              <void-actions>
+                <ItemLink href={props.itemHref?.(item) ?? workItemPath(item.id)} onOpen={() => props.openItem(item)}>
+                  {item.title || item.id}
+                </ItemLink>
+                <Show when={!withTitle.includes('tags')}>
+                  <TagList tags={item.tags} />
+                </Show>
+                <Show when={props.blocked?.has(item.id)}>
+                  <void-badge size="sm" color="error" data-cue="blocked" title={props.blocked!.get(item.id)}>blocked</void-badge>
+                </Show>
+                <Show when={isBelowCutlineStarted(props.template, item, milestoneById())}>
+                  <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
+                    below cutline
+                  </void-badge>
+                </Show>
+              </void-actions>
               <Show when={isBlockedStep(item.current_step_id)}>
                 <BlockedNote reason={props.blockReason?.(item.id)} />
               </Show>
-              <Show when={props.blocked?.has(item.id)}>
-                <void-badge size="sm" color="error" data-cue="blocked" title={props.blocked!.get(item.id)}>blocked</void-badge>
-              </Show>
-              <Show when={isBelowCutlineStarted(props.template, item, milestoneById())}>
-                <void-badge size="sm" variant="outline" color="warning" data-cue="below-cutline" title="Started, but below the active cutline">
-                  below cutline
-                </void-badge>
-              </Show>
-            </void-actions>
+            </>
           );
         }
         if (key === 'step') {

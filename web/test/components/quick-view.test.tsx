@@ -425,6 +425,16 @@ describe('quick view moves', () => {
     expect(dialog().hasAttribute('open')).toBe(false);
   });
 
+  it('has Block above Cancel where the buttons are below each other', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 30rem)', addEventListener() {}, removeEventListener() {} }));
+    routes({ item: item({ current_step_id: 'stp_ha_open' }) });
+    mount();
+    await tick();
+    click(q('[data-transition="trn_ha_block"]'));
+    await tick();
+    expect([...q('[data-block-dialog]')!.querySelectorAll('void-button')].map((b) => b.textContent!.trim())).toEqual(['Block', 'Cancel']);
+  });
+
   it('blocks nothing when its window is cancelled', async () => {
     const calls = routes({ item: item({ current_step_id: 'stp_ha_open' }) });
     mount();

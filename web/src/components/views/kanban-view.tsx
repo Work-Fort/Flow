@@ -74,8 +74,8 @@ export function KanbanView(props: WorkspaceViewProps) {
     const below = () => isBelowCutlineStarted(props.template, item, milestoneById());
     const blocked = () => !!props.blocked?.has(item.id);
     const showMilestone = () => !!m() && !(activeOnly() && picked());
-    const waits = () => isBlockedStep(item.current_step_id);
-    const bare = () => !waits() && !blocked() && !below() && item.bucket !== 'icebox' && !showMilestone() && !item.tags?.length && cardFields(item).length === 0;
+    const reason = () => (isBlockedStep(item.current_step_id) ? props.blockReason?.(item.id) : undefined);
+    const bare = () => !reason() && !blocked() && !below() && item.bucket !== 'icebox' && !showMilestone() && !item.tags?.length && cardFields(item).length === 0;
     return (
       <void-card padding="sm" data-item={item.id} style={{ '--void-card-header-rule': 'none' }}>
         <void-card-header style={CARD_HEADER}>
@@ -87,7 +87,7 @@ export function KanbanView(props: WorkspaceViewProps) {
         </void-card-header>
         <Show when={!bare()}>
           <void-card-body>
-            <Show when={waits()}><BlockedNote reason={props.blockReason?.(item.id)} /></Show>
+            <BlockedNote reason={reason()} />
             <void-actions>
               <Show when={blocked()}>
                 <void-badge size="sm" color="error" data-cue="blocked" title={props.blocked!.get(item.id)}>blocked</void-badge>
