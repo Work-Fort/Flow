@@ -11,6 +11,8 @@ import { errorText } from './errors';
 import { newCommentDraft, type CommentDraft, type PendingUpload } from './item-drafts';
 import { insertToken, isPlayable, mediaKind, mentionQuery, resolveFlowUrl, urlExpiringSoon } from './media';
 import { createResource } from './resource';
+import { sharkfinBase } from './sharkfin-presence';
+import { createReactionReads, type ReactionReads } from './sharkfin-reactions';
 import { buildTimeline } from './timeline';
 
 export interface ItemActivityOptions {
@@ -287,6 +289,16 @@ export function createItemActivity(props: ItemActivityOptions) {
     }
   }
 
+  // --- reactions ---
+  let reads: ReactionReads | undefined;
+  /** Reads the comments' reactions from the current Fort's Chat; undefined without one. */
+  function reactionReads(): ReactionReads | undefined {
+    const base = sharkfinBase();
+    if (!base) return undefined;
+    if (reads?.base !== base) reads = createReactionReads(base);
+    return reads;
+  }
+
   const who = (principal: string) => {
     const p = findPrincipal(props.directory?.principals, principal);
     return p ? principalName(p) : principal;
@@ -341,6 +353,7 @@ export function createItemActivity(props: ItemActivityOptions) {
     who,
     author,
     commentAttachments,
+    reactionReads,
     seek: (s: number) => void controller.seek(s),
     url: (u: string | undefined) => resolveFlowUrl(getAPIBase(), u),
   };

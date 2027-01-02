@@ -9,6 +9,7 @@ import { tick } from '../helpers';
 
 const FLOW = '/forts/home/api/flow';
 const CHAT = '/forts/home/api/sharkfin';
+const BATCH = '/api/v1/messages/reactions/batch';
 
 interface Group {
   emoji: string;
@@ -35,14 +36,21 @@ const notified = (id: string, message_id: number, over = {}) => comment(id, { sh
 class Chat {
   me = 'kaz';
   groups: Record<number, Group[]> = {};
-  calls: { method: string; path: string; credentials?: RequestCredentials; auth: boolean }[] = [];
+  calls: { method: string; path: string; credentials?: RequestCredentials; auth: boolean; cache?: RequestCache; ids?: string[] }[] = [];
   /** Status to answer with instead, by method. */
-  refuse: { read?: number; write?: number; custom?: number } = {};
+  refuse: { read?: number; write?: number; custom?: number; batch?: number } = {};
+  /** Messages that are gone or that the viewer may not read. */
+  hidden = new Set<number>();
   /** Changes that happen, but whose answer is lost. */
   lostReplies = 0;
 
   paths(method: string) {
     return this.calls.filter((c) => c.method === method && c.path.includes('/reactions')).map((c) => c.path.replace('/api/v1/messages/', ''));
+  }
+
+  /** The messages of each batch. */
+  batches() {
+    return this.calls.filter((c) => c.path === BATCH).map((c) => c.ids!.map(Number));
   }
 
   wire(id: number) {
@@ -60,7 +68,7 @@ class Chat {
     };
   }
 
-  answer(method: string, url: string): Response {
+  answer(method: string, url: string, ids: string[] = []): Response {
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     const [path, query] = url.split('?');
     if (path === '/api/v1/auth/session') return json({ auth_method: 'session', identity: { username: this.me } });
@@ -69,9 +77,17 @@ class Chat {
       expect(new URLSearchParams(query).get('kind')).toBe('CUSTOM_MEDIA_KIND_EMOJI');
       return json({ assets: [{ id: 'cm_1', kind: 'CUSTOM_MEDIA_KIND_EMOJI', scope: 'CUSTOM_MEDIA_SCOPE_FORT', name: 'party', alt_text: 'Party', media_url: '/api/v1/custom-media/cm_1/content' }] });
     }
+    if (path === BATCH) {
+      expect(method).toBe('POST');
+      const status = this.refuse.batch ?? this.refuse.read ?? (ids.length > 100 ? 400 : 200);
+      if (status !== 200) return new Response('no', { status });
+      // In no promised order.
+      return json({ messages: ids.map(Number).filter((id) => !this.hidden.has(id)).reverse().map((id) => this.wire(id)) });
+    }
     const m = /^\/api\/v1\/messages\/(\d+)\/reactions(?:\/(custom\/)?(.+))?$/.exec(path!)!;
     const id = Number(m[1]);
     const refused = this.refuse[method === 'GET' ? 'read' : 'write'];
+    if (this.hidden.has(id)) return new Response('not found', { status: 404 });
     if (refused) return new Response('forbidden by policy', { status: refused });
     if (method !== 'GET') {
       const key = decodeURIComponent(m[3]!);
@@ -107,8 +123,9 @@ function mount(comments: unknown[], base = FLOW) {
       const method = init?.method ?? 'GET';
       if (url.startsWith(CHAT)) {
         const path = url.slice(CHAT.length);
-        chat.calls.push({ method, path, credentials: init?.credentials, auth: new Headers(init?.headers).has('authorization') });
-        return chat.answer(method, path);
+        const ids = init?.body ? (JSON.parse(String(init.body)) as { message_ids: string[] }).message_ids : undefined;
+        chat.calls.push({ method, path, credentials: init?.credentials, auth: new Headers(init?.headers).has('authorization'), cache: init?.cache, ids });
+        return chat.answer(method, path, ids);
       }
       flowCalls.push(`${method} ${url}`);
       const body = url.endsWith('/comments') ? comments : url.endsWith('/attachments') ? {} : [];
@@ -324,8 +341,9 @@ describe('TestCommentReactionJourney', () => {
     expect(chat.calls).toEqual([]);
   });
 
-  it('reads only the comments in view, once each, and refreshes only those', async () => {
+  it('without batches, reads only the comments in view, once each, and refreshes only those', async () => {
     chat = new Chat();
+    chat.refuse.batch = 404;
     const view = stubObserver();
     mount(Array.from({ length: 200 }, (_, i) => notified(`cmt_${i}`, 100 + i)));
     await settle();
@@ -343,5 +361,118 @@ describe('TestCommentReactionJourney', () => {
     window.dispatchEvent(new Event('focus'));
     await settle();
     expect(chat.paths('GET').slice(2)).toEqual(['103/reactions']);
+    // Tried for the first comment, and never again.
+    expect(chat.batches()).toHaveLength(2);
+  });
+
+  it('reads all comments in batches of up to 100 once one is in view, and again on focus', async () => {
+    chat = new Chat();
+    const view = stubObserver();
+    const all = Array.from({ length: 120 }, (_, i) => 100 + i);
+    for (const id of all) chat.groups[id] = [{ emoji: '👍', users: [`user-${id}`] }];
+    mount(all.map((id, i) => notified(`cmt_${i}`, id)));
+    await settle();
+    expect(chat.calls).toEqual([]);
+
+    view.show('cmt_3');
+    await settle();
+    expect(chat.batches().map((b) => b.length)).toEqual([100, 20]);
+    expect(chat.batches().flat()).toEqual(all);
+    // Each message has its own: one query, as there are many.
+    expect(Array.from(el.querySelectorAll('void-reaction'), (p) => p.getAttribute('label'))).toEqual(all.map((id) => `👍 reacted by user-${id}`));
+    expect(chat.paths('GET')).toEqual([]);
+    for (const c of chat.calls.filter((x) => x.path === BATCH)) expect(c).toMatchObject({ method: 'POST', credentials: 'same-origin', cache: 'no-store', auth: false });
+
+    view.show('cmt_110');
+    await settle();
+    expect(chat.batches()).toHaveLength(2);
+
+    chat.groups[210] = [{ emoji: '✅', users: ['a'] }];
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(chat.batches()).toHaveLength(4);
+    expect(pills(210)).toEqual(['✅ 1']);
+    expect(chat.paths('GET')).toEqual([]);
+  });
+
+  it.each([404, 405])('reads the comments one by one when Chat answers a batch with %i', async (status) => {
+    chat = new Chat();
+    chat.refuse.batch = status;
+    chat.groups = { 11: [{ emoji: '👍', users: ['a'] }], 12: [{ emoji: '🎉', users: ['kaz'] }] };
+    mount([notified('cmt_1', 11), notified('cmt_2', 12)]);
+    await settle();
+    expect(pills(11)).toEqual(['👍 1']);
+    expect(pills(12)).toEqual(['🎉 1*']);
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(chat.batches()).toEqual([[11, 12]]);
+    expect(chat.paths('GET')).toEqual(['11/reactions', '12/reactions', '11/reactions', '12/reactions']);
+  });
+
+  it('shows nothing for the messages that a batch leaves out, and does not ask for them again', async () => {
+    chat = new Chat();
+    chat.groups = { 11: [{ emoji: '👍', users: ['a'] }], 12: [{ emoji: '🎉', users: ['a'] }] };
+    chat.hidden.add(12);
+    mount([notified('cmt_1', 11), notified('cmt_2', 12), notified('cmt_3', 13)]);
+    await settle();
+    expect(pills(11)).toEqual(['👍 1']);
+    expect(bar(12)).toBeNull();
+    expect(bar(13)).not.toBeNull();
+    expect(el.querySelector('[data-comment="cmt_2"]')).not.toBeNull();
+    expect(el.querySelector('void-banner')).toBeNull();
+    expect(chat.batches()).toEqual([[11, 12, 13]]);
+    expect(chat.paths('GET')).toEqual([]);
+
+    // Access lost later: the reactions go too.
+    chat.hidden.add(11);
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(bar(11)).toBeNull();
+  });
+
+  it.each([401, 403])('shows no reactions when Chat answers a batch with %i, without asking one by one', async (status) => {
+    chat = new Chat();
+    chat.refuse.batch = status;
+    mount([notified('cmt_1', 11), notified('cmt_2', 12)]);
+    await settle();
+    expect(el.querySelector('[data-comment-reactions]')).toBeNull();
+    expect(chat.batches()).toHaveLength(1);
+    expect(chat.paths('GET')).toEqual([]);
+  });
+
+  it('keeps what was read while Chat is away', async () => {
+    chat = new Chat();
+    chat.groups = { 11: [{ emoji: '👍', users: ['a'] }] };
+    mount([notified('cmt_1', 11), notified('cmt_2', 12)]);
+    await settle();
+    chat.refuse.batch = 502;
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(pills(11)).toEqual(['👍 1']);
+    expect(chat.paths('GET')).toEqual([]);
+  });
+
+  it('asks the Chat of the new Fort after a switch, with batches again', async () => {
+    chat = new Chat();
+    chat.refuse.batch = 404;
+    mount([notified('cmt_1', 11), notified('cmt_2', 12)]);
+    await settle();
+    expect(chat.paths('GET')).toHaveLength(2);
+    dispose!();
+    el.remove();
+
+    const urls: string[] = [];
+    mount([notified('cmt_1', 11), notified('cmt_2', 12)], '/forts/away/api/flow');
+    const old = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (!url.includes('/api/sharkfin')) return old(url, init);
+      urls.push(url);
+      const body = url.endsWith(BATCH) ? { messages: [{ message_id: '11', reactions: [{ emoji: '🚀', count: 1, users: ['kim'] }] }] } : { identity: { username: 'kim' } };
+      return new Response(JSON.stringify(body));
+    });
+    await settle();
+    expect(urls.sort()).toEqual(['/forts/away/api/sharkfin/api/v1/auth/session', `/forts/away/api/sharkfin${BATCH}`]);
+    expect(pills(11)).toEqual(['🚀 1*']);
+    expect(bar(12)).toBeNull();
   });
 });

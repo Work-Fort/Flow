@@ -5,6 +5,8 @@
 // they may in Chat. Flow is never asked instead.
 import {
   AddReactionResponseSchema,
+  BatchListReactionsRequestSchema,
+  BatchListReactionsResponseSchema,
   CustomMediaKind,
   CustomMediaScope,
   GetSessionResponseSchema,
@@ -15,7 +17,7 @@ import {
   type ReactionGroup,
 } from '@workfort/proto';
 import type { Comment } from '../stores/media';
-import { decodeWire } from './wire';
+import { decodeWire, encodeWire } from './wire';
 
 /** Chat's quick row, above the full emoji picker. */
 export const QUICK_REACTIONS = ['👍', '👀', '🎉', '❤️', '🚀', '✅'];
@@ -84,6 +86,9 @@ async function request(method: string, url: string): Promise<unknown> {
   return res.json();
 }
 
+/** The most messages that Chat takes in one batch. */
+const BATCH_MAX = 100;
+
 const viewers = new Map<string, Promise<string>>();
 
 /** The calls for reactions, as the viewer. */
@@ -108,6 +113,20 @@ export function sharkfinReactionsAPI(base: string) {
     list: async (messageId: number): Promise<ReactionGroup[]> =>
       decodeWire(ListReactionsResponseSchema, await request('GET', reactions(messageId))).reactions,
 
+    /** The reactions of up to `BATCH_MAX` messages, by message. One that is gone or that the viewer may not read is left out. */
+    async listBatch(messageIds: readonly number[]): Promise<Map<number, ReactionGroup[]>> {
+      const res = await fetch(`${base}/api/v1/messages/reactions/batch`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify(encodeWire(BatchListReactionsRequestSchema, { messageIds: messageIds.map(BigInt) })),
+      });
+      if (!res.ok) throw new SharkfinAPIError(res.status);
+      const { messages } = decodeWire(BatchListReactionsResponseSchema, await res.json());
+      return new Map(messages.map((m) => [Number(m.messageId), m.reactions]));
+    },
+
     /** Adds or removes the viewer's reaction and returns all there are now. Repeating it changes nothing. */
     async set(messageId: number, selector: ReactionSelector, on: boolean): Promise<ReactionGroup[]> {
       const which = typeof selector === 'string' ? enc(selector) : `custom/${enc(selector.customEmojiId)}`;
@@ -125,6 +144,106 @@ export function sharkfinReactionsAPI(base: string) {
 }
 
 export type SharkfinReactionsAPI = ReturnType<typeof sharkfinReactionsAPI>;
+
+/** The message was not asked for: Chat has no batches, and its row is not in view. */
+export class NotReadError extends Error {}
+
+/** A comment whose reactions are shown. */
+export interface ReactionRow {
+  inView(): boolean;
+  /** Chat has answered for it, if only that the viewer may not see it. */
+  loaded(): boolean;
+  read(): void;
+}
+
+interface Waiting {
+  messageId: number;
+  wanted: () => boolean;
+  resolve: (groups: ReactionGroup[]) => void;
+  reject: (err: unknown) => void;
+}
+
+/**
+ * Reads the reactions of one item's comments together: all of them once the
+ * first is in view, and again when the window gets the focus. A Chat without
+ * batches is asked for each comment in view by itself.
+ */
+export function createReactionReads(base: string) {
+  const api = sharkfinReactionsAPI(base);
+  const rows = new Set<ReactionRow>();
+  let batches = true;
+  let waiting: Waiting[] = [];
+
+  function readOne(w: Waiting) {
+    if (w.wanted()) api.list(w.messageId).then(w.resolve, w.reject);
+    else w.reject(new NotReadError());
+  }
+
+  async function readTogether(chunk: readonly Waiting[]) {
+    if (!batches || chunk.length === 1) return chunk.forEach(readOne);
+    try {
+      const found = await api.listBatch(chunk.map((w) => w.messageId));
+      for (const w of chunk) {
+        const groups = found.get(w.messageId);
+        if (groups) w.resolve(groups);
+        // Left out: the same as the 404 for the message alone.
+        else w.reject(new SharkfinAPIError(404));
+      }
+    } catch (err) {
+      if (err instanceof SharkfinAPIError && (err.status === 404 || err.status === 405)) {
+        batches = false;
+        chunk.forEach(readOne);
+      } else for (const w of chunk) w.reject(err);
+    }
+  }
+
+  function flush() {
+    const all = waiting;
+    waiting = [];
+    for (let i = 0; i < all.length; i += BATCH_MAX) void readTogether(all.slice(i, i + BATCH_MAX));
+  }
+
+  /** One listener for all rows, so that they are read in the same batch. */
+  const refresh = () => {
+    if (document.visibilityState !== 'visible') return;
+    for (const row of rows) if (row.inView() || (batches && row.loaded())) row.read();
+  };
+
+  return {
+    base,
+    api,
+
+    /** The message's reactions, read with the others asked for now. `wanted`: whether to ask for it even by itself. */
+    list: (messageId: number, wanted: () => boolean): Promise<ReactionGroup[]> =>
+      new Promise((resolve, reject) => {
+        if (waiting.length === 0) queueMicrotask(flush);
+        waiting.push({ messageId, wanted, resolve, reject });
+      }),
+
+    /** Adds a row; the result removes it. */
+    join(row: ReactionRow): () => void {
+      if (rows.size === 0) {
+        window.addEventListener('focus', refresh);
+        document.addEventListener('visibilitychange', refresh);
+      }
+      rows.add(row);
+      return () => {
+        rows.delete(row);
+        if (rows.size > 0) return;
+        window.removeEventListener('focus', refresh);
+        document.removeEventListener('visibilitychange', refresh);
+      };
+    },
+
+    /** The row came into view: reads it unless it was, and with it the others that were not. */
+    show(row: ReactionRow) {
+      if (row.loaded()) return;
+      for (const r of batches ? rows : [row]) if (!r.loaded()) r.read();
+    },
+  };
+}
+
+export type ReactionReads = ReturnType<typeof createReactionReads>;
 
 /** Forgets who the viewers are (tests). */
 export const forgetViewers = () => viewers.clear();
