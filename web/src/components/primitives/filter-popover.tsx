@@ -9,6 +9,8 @@ interface PopoverProps {
   /** How many of the filters inside are set. */
   active: number;
   onClear: () => void;
+  /** Of the button. */
+  size?: 'sm' | 'lg';
   /** `<void-field>`s, one per filter. */
   children: JSX.Element;
 }
@@ -17,7 +19,7 @@ export function FilterPopover(props: PopoverProps) {
   return (
     <void-popover align="end" data-filters="">
       <void-popover-trigger>
-        <void-button size="sm" variant="outline" data-action="filters">
+        <void-button size={props.size ?? 'sm'} variant="outline" data-action="filters">
           {props.active > 0 ? `Filters (${props.active})` : 'Filters'}
         </void-button>
       </void-popover-trigger>

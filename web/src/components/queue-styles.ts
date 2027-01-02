@@ -12,6 +12,9 @@ void-segmented-control.flow-aq-due { --void-control-radius: var(--void-radius-fu
   border-color: var(--void-color-accent);
   background: color-mix(in srgb, var(--void-color-accent) 18%, transparent);
 }
+.flow-aq-due .flow-aq-count { display: inline-block; min-inline-size: 3ch; margin-inline-start: var(--void-space-1); text-align: center; }
+.flow-aq-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-weight: var(--void-weight-medium); }
+.flow-aq-board > void-row-text > span { max-inline-size: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flow-aq-count { margin-inline-start: var(--void-space-2); font-size: var(--void-text-sm); font-weight: var(--void-weight-normal, 400); color: var(--void-color-text-secondary); font-variant-numeric: tabular-nums; }
 .flow-aq-overdue { color: var(--void-color-error); }
 
@@ -55,11 +58,15 @@ void-table.flow-aq-grouped tbody > tr[data-heading] { padding-block: 0; border: 
 .flow-aq-list ul { margin: 0; padding: 0; list-style: none; }
 .flow-aq-list li { display: flex; align-items: center; gap: var(--void-space-3); padding-block: var(--void-space-3); border-block-end: 1px solid var(--void-color-border); cursor: pointer; }
 .flow-aq-list li > div { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
-.flow-aq-list li a { color: inherit; text-decoration: none; font-weight: var(--void-weight-medium); }
+.flow-aq-list li a { color: inherit; text-decoration: none; }
 .flow-aq-list li svg { flex: none; }
 .flow-aq-list li [data-void-type] { display: block; }
 
 @media ${PHONE} {
+  /* The title keeps its actions beside it. */
+  void-page-head.flow-aq-head > h1 { grid-column: 1; }
+  void-page-head.flow-aq-head > void-actions:has(> :nth-child(2)) { grid-area: 1 / 2; margin-block-start: 0; }
+  .flow-aq-title { -webkit-line-clamp: 3; }
   .flow-aq-bar > * { flex: 1 1 100%; }
   void-segmented-control.flow-aq-due { display: flex; flex-wrap: nowrap; overflow-x: auto; }
   .flow-aq-due void-segmented-control-item { flex: 1 0 auto; padding-inline: var(--void-space-2); min-block-size: 2.5rem; }

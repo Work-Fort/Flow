@@ -15,6 +15,7 @@ import { formatDateTime, formatShortDate, formatShortDateTime } from '../lib/dat
 import { dueText, dueTitle, groupByDue, readDue, type DueGroup } from '../lib/due-groups';
 import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
+import { priorityName } from '../lib/item-columns';
 import { createMediaQuery } from '../lib/media-query';
 import { parseTags } from '../lib/tags';
 import {
@@ -44,7 +45,7 @@ import type { Instance } from '../stores/instances';
 import { assigneeLabel } from '../stores/principals';
 import { preferencesAPI, type BadgeWindow } from '../stores/preferences';
 import type { Project } from '../stores/projects';
-import { searchAPI, timestampISO, type ActionSummary, type SearchEntry } from '../stores/search';
+import { searchAPI, timestampISO, type SearchEntry } from '../stores/search';
 import type { Template } from '../stores/templates';
 import { workItemsAPI, type WorkItem } from '../stores/work-items';
 import { AddDueDate } from './add-due-date';
@@ -59,7 +60,6 @@ import { TagList } from './tag-list';
 export const HUMAN_ACTION = { template: 'tpl_builtin_human_action', open: 'stp_ha_open', complete: 'trn_ha_complete' } as const;
 
 export interface QueueNavigation {
-  mode?: QueueMode;
   filters?: QueueFilters;
   /** `null` closes the quick view. */
   drawerItemId?: string | null;
@@ -69,7 +69,6 @@ interface Props {
   mode: QueueMode;
   filters: QueueFilters;
   drawerItemId: string | null;
-  summary: ActionSummary | undefined;
   /** Applies a queue change; `push` adds a history entry, `replace` does not. */
   onNavigate: (change: QueueNavigation, history: 'push' | 'replace') => void;
   /** Re-reads the caller's action counts (after acting on an item). */
@@ -85,6 +84,9 @@ interface Props {
 type Section = DueGroup<SearchEntry>;
 
 const SEARCH_DEBOUNCE_MS = 300;
+
+/** A count that fits the three digits its button has room for. */
+const countText = (n: number | undefined) => (n === undefined ? '' : n > 999 ? '1k+' : String(n));
 
 async function listOrEmpty<T>(path: string): Promise<T[]> {
   try {
@@ -134,6 +136,8 @@ const plain = (list: readonly string[]) => list.map((v) => ({ value: v, label: v
 export function ActionQueue(props: Props) {
   adoptStyles(QUEUE_CSS);
   const phone = createMediaQuery(PHONE);
+  /** The buttons beside the title, Search and Filters are large enough for a finger. */
+  const touch = () => props.mode === 'needs' && phone();
   const directory = usePrincipals();
   const [projects] = createResource(() => listOrEmpty<Project>('/v1/projects'));
   const [instances] = createResource(() => listOrEmpty<Instance>('/v1/instances'));
@@ -203,11 +207,9 @@ export function ActionQueue(props: Props) {
   const quick = () => quickFilter(props.mode, props.filters);
   // The search box and the quick filter are in the toolbar itself.
   const secondary = () => chips().filter((c) => c.key !== 'q').length;
-  const needsLabel = (label: string) => (props.summary?.total_count ? `${label} (${props.summary.total_count})` : label);
   function pickQuick(value: string) {
     if (!QUICK_FILTERS.some((o) => o.value === value) || value === quick()) return;
-    const next = applyQuickFilter(value as QuickFilter, props.filters);
-    props.onNavigate({ ...next, drawerItemId: null }, 'push');
+    props.onNavigate({ filters: applyQuickFilter(value as QuickFilter, props.filters), drawerItemId: null }, 'push');
   }
   /** Drops every filter but the quick one. */
   const clearAll = () => props.onNavigate({ filters: quick() === 'mine' ? { assignee: 'me' } : clearFacets(props.filters) }, 'push');
@@ -294,7 +296,13 @@ export function ActionQueue(props: Props) {
   const canQuickComplete = (e: SearchEntry) =>
     (e.templateId === HUMAN_ACTION.template || e.templateKey === 'human-action') && e.currentStepId === HUMAN_ACTION.open;
 
-  /** One row of the table. */
+  const titleLink = (entry: SearchEntry) => (
+    <ItemLink href={props.itemHref(entry.id, entry.projectId)} onOpen={() => openDrawer(entry)}>
+      {entry.title || entry.id}
+    </ItemLink>
+  );
+
+  /** One row of the table. The Action Queue leaves the rest of an item to the quick view. */
   function row(entry: SearchEntry) {
     const badge = () => actionBadge(entry.actionKind);
     return (
@@ -308,18 +316,18 @@ export function ActionQueue(props: Props) {
       >
         <td>
           <void-row-text>
-            <strong>
-              <ItemLink href={props.itemHref(entry.id, entry.projectId)} onOpen={() => openDrawer(entry)}>
-                {entry.title || entry.id}
-              </ItemLink>
-            </strong>
+            <Show when={props.mode === 'needs'} fallback={<strong>{titleLink(entry)}</strong>}>
+              <span class="flow-aq-title" title={entry.title || undefined}>{titleLink(entry)}</span>
+            </Show>
           </void-row-text>
-          <void-actions>
-            <span data-void-type="caption" data-id-pill=""><ItemID id={entry.id} /></span>
-            <TagList tags={entry.tags} />
-          </void-actions>
+          <Show when={props.mode === 'all'}>
+            <void-actions>
+              <span data-void-type="caption" data-id-pill=""><ItemID id={entry.id} /></span>
+              <TagList tags={entry.tags} />
+            </void-actions>
+          </Show>
         </td>
-        <td>
+        <td class={props.mode === 'needs' ? 'flow-aq-board' : undefined}>
           <void-row-text>
             <span>{entry.projectName || entry.projectId}</span>
             <span data-void-type="caption">{entry.instanceName}</span>
@@ -329,7 +337,7 @@ export function ActionQueue(props: Props) {
           <void-state color={toneColor(entry.tone)} data-step={entry.currentStepId}>
             {entry.status || entry.currentStepId}
           </void-state>
-          <Show when={badge()}>
+          <Show when={props.mode === 'all' && badge()}>
             {' '}
             <void-badge size="sm" color={badge()!.color} data-action-kind={entry.actionKind}>{badge()!.label}</void-badge>
           </Show>
@@ -385,9 +393,7 @@ export function ActionQueue(props: Props) {
       }}
     >
       <div>
-        <ItemLink href={props.itemHref(entry.id, entry.projectId)} onOpen={() => openDrawer(entry)}>
-          {entry.title || entry.id}
-        </ItemLink>
+        <span class="flow-aq-title">{titleLink(entry)}</span>
         <span data-void-type="caption">
           {[entry.projectName || entry.projectId, entry.status || entry.currentStepId, dated(entry) ? dueLabel(entry) : ''].filter(Boolean).join(', ')}
         </span>
@@ -410,13 +416,13 @@ export function ActionQueue(props: Props) {
 
   return (
     <void-stack gap="stack">
-      <void-page-head>
+      <void-page-head class="flow-aq-head">
         <h1>{props.mode === 'needs' ? 'Action Queue' : 'All Issues'}</h1>
         <void-actions>
-          <void-button variant="outline" size="sm" data-action="open-board" onClick={() => props.onOpenBoard()}>
+          <void-button variant="outline" size={touch() ? 'lg' : 'sm'} data-action="open-board" onClick={() => props.onOpenBoard()}>
             Board
           </void-button>
-          <void-button variant="outline" size="sm" data-action="refresh" onClick={refresh}>
+          <void-button variant="outline" size={touch() ? 'lg' : 'sm'} data-action="refresh" onClick={refresh}>
             Refresh
           </void-button>
         </void-actions>
@@ -436,8 +442,9 @@ export function ActionQueue(props: Props) {
                 <void-segmented-control-item value={toDueWithin(h().window)}>
                   <span>
                     {phone() ? (h().short ?? h().label) : h().label}
-                    <Show when={!phone() && counts()?.get(h().window) !== undefined}>
-                      <span class="flow-aq-count">{counts()!.get(h().window)}</span>
+                    {/* There from the start, so the button keeps its width when the number arrives. */}
+                    <Show when={!phone()}>
+                      <span class="flow-aq-count">{countText(counts()?.get(h().window))}</span>
                     </Show>
                   </span>
                 </void-segmented-control-item>
@@ -448,7 +455,7 @@ export function ActionQueue(props: Props) {
         <void-toolbar label="Issue filters" style={{ 'flex-wrap': 'nowrap' }}>
           <void-input
             type="search"
-            size="sm"
+            size={touch() ? 'lg' : 'sm'}
             aria-label="Search work items..."
             placeholder="Search work items..."
             data-filter="q"
@@ -466,21 +473,17 @@ export function ActionQueue(props: Props) {
                   <option value="" selected>{props.filters.state === 'all' ? 'Any state' : `State: ${props.filters.state}`}</option>
                 </Show>
                 <For each={QUICK_FILTERS}>
-                  {(o) => (
-                    <option value={o.value} selected={o.value === quick()}>
-                      {o.value === 'needs' ? needsLabel(o.label) : o.label}
-                    </option>
-                  )}
+                  {(o) => <option value={o.value} selected={o.value === quick()}>{o.label}</option>}
                 </For>
               </select>
             </void-select>
           </Show>
-          <FilterPopover active={secondary()} onClear={clearAll}>
+          <FilterPopover size={touch() ? 'lg' : 'sm'} active={secondary()} onClear={clearAll}>
             <FacetSelect facet="project_id" label="Project" allLabel="All projects" value={props.filters.project_id} options={asOptions(projects())} onChange={(v) => setFilter('project_id', v)} />
             <FacetSelect facet="instance_id" label="Workflow" allLabel="All workflows" value={props.filters.instance_id} options={asOptions(visibleInstances())} onChange={(v) => setFilter('instance_id', v)} />
             <FacetSelect facet="template_id" label="Template" allLabel="All templates" value={props.filters.template_id} options={asOptions(templates())} onChange={(v) => setFilter('template_id', v)} />
             <AssigneeFilter value={props.filters.assignee ?? ''} directory={directory()} onChange={(v) => setFilter('assignee', v)} />
-            <FacetSelect facet="priority" label="Priority" allLabel="Any priority" value={props.filters.priority} options={plain(PRIORITIES)} onChange={(v) => setFilter('priority', v)} />
+            <FacetSelect facet="priority" label="Priority" allLabel="Any priority" value={props.filters.priority} options={PRIORITIES.map((p) => ({ value: p, label: priorityName(p) }))} onChange={(v) => setFilter('priority', v)} />
             <void-field label="Tags">
               <void-input
                 size="sm"

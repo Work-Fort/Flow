@@ -82,8 +82,6 @@ vi.mock('../../src/components/action-queue', () => ({
     onOpenBoard: () => void;
   }) => (
     <div data-view="queue" data-mode={p.mode} data-filters={new URLSearchParams(p.filters).toString()} data-drawer={p.drawerItemId ?? ''}>
-      <button data-action="mode-all" onClick={() => p.onNavigate({ mode: 'all', drawerItemId: null }, 'push')} />
-      <button data-action="mode-needs" onClick={() => p.onNavigate({ mode: 'needs', drawerItemId: null }, 'push')} />
       <button data-action="filter" onClick={() => p.onNavigate({ filters: { ...p.filters, priority: 'high' } }, 'replace')} />
       <button data-action="drawer" onClick={() => p.onNavigate({ drawerItemId: 'wi_5' }, 'push')} />
       <button data-action="close-drawer" onClick={() => p.onNavigate({ drawerItemId: null }, 'push')} />
@@ -163,9 +161,9 @@ afterEach(() => {
 
 describe('AppShell sidebar', () => {
   const sections = (el: HTMLElement) => Array.from(el.querySelectorAll('void-sidebar void-nav-links > a')).map((a) => a.getAttribute('data-nav'));
-  const ALL = ['work-items', 'boards', 'milestones', 'projects', 'agents', 'audit', 'settings'];
+  const ALL = ['inbox', 'work-items', 'boards', 'milestones', 'projects', 'agents', 'audit', 'settings'];
 
-  it('lists the seven sections in order, each with an icon, and nothing under More', async () => {
+  it('lists the eight sections in order, each with an icon, and nothing under More', async () => {
     api.needs = 3;
     const el = mount('/flow');
     await tick();
@@ -174,9 +172,9 @@ describe('AppShell sidebar', () => {
     expect(el.querySelector('void-brand svg')!.getAttribute('aria-hidden')).toBe('true');
     expect(sections(el)).toEqual(ALL);
     const links = Array.from(el.querySelectorAll('void-nav-links > a'));
-    expect(links.map((a) => a.textContent!.trim())).toEqual(['Issues 3', 'Boards', 'Milestones', 'Projects', 'Agents', 'Audit', 'Settings']);
+    expect(links.map((a) => a.textContent!.trim())).toEqual(['Action Queue 3', 'Issues', 'Boards', 'Milestones', 'Projects', 'Agents', 'Audit', 'Settings']);
     expect(links.every((a) => a.querySelector('svg[aria-hidden="true"]'))).toBe(true);
-    expect(el.querySelector('a[data-nav="work-items"] void-badge')!.getAttribute('color')).toBe('error');
+    expect(Array.from(el.querySelectorAll('void-nav-links void-badge')).map((b) => [b.closest('a')!.getAttribute('data-nav'), b.getAttribute('color')])).toEqual([['inbox', 'error']]);
     expect(el.querySelector('void-nav-menu, void-nav-bar')).toBeNull();
   });
 
@@ -193,9 +191,9 @@ describe('AppShell sidebar', () => {
   it('leaves out the sections the caller may not open', async () => {
     api.deny = { '/v1/projects': 403, '/v1/agents': 404, '/v1/audit': 403 };
     const el = mount('/flow');
-    expect(sections(el)).toEqual(['work-items', 'boards', 'milestones', 'settings']);
+    expect(sections(el)).toEqual(['inbox', 'work-items', 'boards', 'milestones', 'settings']);
     await tick();
-    expect(sections(el)).toEqual(['work-items', 'boards', 'milestones', 'settings']);
+    expect(sections(el)).toEqual(['inbox', 'work-items', 'boards', 'milestones', 'settings']);
   });
 
   it('keeps a section whose check failed for another reason', async () => {
@@ -425,7 +423,7 @@ describe('AppShell action queue routing', () => {
     await tick();
     expect(view(el).getAttribute('data-view')).toBe('queue');
     expect(view(el).getAttribute('data-mode')).toBe('needs');
-    expect(el.querySelector('a[data-nav="work-items"]')!.getAttribute('aria-current')).toBe('page');
+    expect(el.querySelector('a[data-nav="inbox"]')!.getAttribute('aria-current')).toBe('page');
     expect(crowdedRows(el)).toEqual([]);
     expect(push).not.toHaveBeenCalled();
   });
@@ -437,7 +435,7 @@ describe('AppShell action queue routing', () => {
     expect(view(el).getAttribute('data-drawer')).toBe('wi_3');
   });
 
-  it('syncs mode, facets and the drawer to the URL', async () => {
+  it('syncs the sidebar entry, facets and the drawer to the URL', async () => {
     const el = mount('/flow/inbox', { route: '/flow/inbox' });
     await tick();
     act(el, 'filter');
@@ -448,12 +446,17 @@ describe('AppShell action queue routing', () => {
     expect(view(el).getAttribute('data-drawer')).toBe('wi_5');
     act(el, 'close-drawer');
     expect(url()).toBe('/flow/inbox?priority=high');
-    act(el, 'mode-all');
-    expect(url()).toBe('/flow/work-items?priority=high');
+    nav(el, 'work-items');
+    expect(url()).toBe('/flow/work-items');
     expect(view(el).getAttribute('data-mode')).toBe('all');
     expect(el.querySelector('a[data-nav="work-items"]')!.getAttribute('aria-current')).toBe('page');
-    act(el, 'mode-needs');
-    expect(url()).toBe('/flow/inbox?priority=high');
+    act(el, 'filter');
+    nav(el, 'inbox');
+    // Each page starts with its own filters.
+    expect(url()).toBe('/flow/inbox');
+    expect(view(el).getAttribute('data-mode')).toBe('needs');
+    expect(view(el).getAttribute('data-filters')).toBe('');
+    expect(el.querySelector('a[data-nav="inbox"]')!.getAttribute('aria-current')).toBe('page');
   });
 
   it('closes the drawer on Back', async () => {

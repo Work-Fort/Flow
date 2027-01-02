@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // The day groups of the Action Queue, in the viewer's own time zone.
-import { dayNumber, formatDateTime, formatShortDate, formatTime, type FormatOptions } from './datetime';
+import { dayNumber, formatDateTime, formatShortDate, formatShortDateTime, formatTime, type FormatOptions } from './datetime';
 
 export interface DueOptions extends FormatOptions {
   now?: Date;
@@ -18,6 +18,8 @@ interface Due {
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
+const END_OF_DAY = 'End of day';
+
 /** A day without a time is the same day everywhere, so it is shown in UTC. */
 const zoneOf = (due: Due, opts: DueOptions): DueOptions => (due.dateOnly ? { ...opts, timeZone: 'UTC' } : opts);
 
@@ -31,19 +33,37 @@ export function readDue(iso: string | undefined, opts: DueOptions = {}): Due | n
   return { dateOnly, days, overdue: dateOnly ? days < 0 : d <= now };
 }
 
+/** Whether a due time is the last minute of its day where the viewer is, which stands for the whole day. */
+function wholeDay(iso: string, opts: DueOptions): boolean {
+  return formatTime(new Date(iso), { ...opts, locale: 'en-GB', hourCycle: 'h23' }) === '23:59';
+}
+
 /** What the due cell says under its day heading: the time, or how long ago it was. */
 export function dueText(iso: string, opts: DueOptions = {}): string {
   const due = readDue(iso, opts);
   if (!due) return '';
   if (due.days === -1) return 'Yesterday';
   if (due.dateOnly || due.days < -1) return formatShortDate(iso, zoneOf(due, opts));
-  return formatTime(new Date(iso), opts);
+  return wholeDay(iso, opts) ? END_OF_DAY : formatTime(new Date(iso), opts);
 }
 
 /** The full due time, for a tooltip. */
 export function dueTitle(iso: string, opts: DueOptions = {}): string {
   const due = readDue(iso, opts);
-  return due?.dateOnly ? formatShortDate(iso, zoneOf(due, opts)) : formatDateTime(iso, opts);
+  return due ? dayAlone(iso, due, opts) ?? formatDateTime(iso, opts) : formatDateTime(iso, opts);
+}
+
+/** The due day and time in short, for a list of facts. */
+export function dueShort(iso: string, opts: DueOptions = {}): string {
+  const due = readDue(iso, opts);
+  return due ? dayAlone(iso, due, opts) ?? formatShortDateTime(iso, opts) : formatShortDateTime(iso, opts);
+}
+
+/** The day of a due time that has no time of day to show. */
+function dayAlone(iso: string, due: Due, opts: DueOptions): string | undefined {
+  const day = formatShortDate(iso, zoneOf(due, opts));
+  if (due.dateOnly) return day;
+  return wholeDay(iso, opts) ? `${day}, ${END_OF_DAY}` : undefined;
 }
 
 export interface DueGroup<T> {

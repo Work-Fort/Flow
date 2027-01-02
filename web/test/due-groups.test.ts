@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import { fromDueWithin, horizons, toDueWithin } from '../src/lib/badge-window';
-import { dueText, dueTitle, endOfDay, groupByDue, readDue, today } from '../src/lib/due-groups';
+import { dueShort, dueText, dueTitle, endOfDay, groupByDue, readDue, today } from '../src/lib/due-groups';
 
 // Friday 18:00 in New York, already Friday 23:00 in UTC.
 const now = new Date('2027-01-01T23:00:00Z');
@@ -51,6 +51,18 @@ describe('due text', () => {
     expect(text('2026-12-25T22:00:00Z')).toBe('Dec 25, 2026');
     expect(text('2027-01-03')).toBe('Jan 3');
     expect(text('')).toBe('');
+  });
+
+  it('says "End of day" for the last minute of a day where the viewer is', () => {
+    const due = '2027-01-04T04:59:00Z';
+    expect(dueText(due, ny)).toBe('End of day');
+    expect(dueText(due, { ...ny, hourCycle: 'h23' })).toBe('End of day');
+    expect(dueTitle(due, ny)).toBe('Jan 3, End of day');
+    expect(dueShort(due, ny)).toBe('Jan 3, End of day');
+    expect(dueText(due, utc).replace(/\s/g, ' ')).toBe('4:59 AM');
+    expect(dueShort(due, utc).replace(/\s/g, ' ')).toBe('Jan 4, 4:59 AM');
+    expect(dueShort('2027-01-03', ny)).toBe('Jan 3');
+    expect(['', 'someday'].map((v) => dueShort(v, ny))).toEqual(['', 'someday']);
   });
 
   it('has no time in the title of a day without one', () => {

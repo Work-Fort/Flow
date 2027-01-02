@@ -6,6 +6,7 @@ import { toDueWithin } from './badge-window';
 import type { BadgeWindow } from '../stores/preferences';
 import type { SearchQuery } from '../stores/search';
 import { assigneeLabel, type Principal } from '../stores/principals';
+import { priorityName } from './item-columns';
 import { PRIORITIES } from '../stores/work-items';
 
 export type QueueMode = 'needs' | 'all';
@@ -30,24 +31,21 @@ export { PRIORITIES };
 /** The quick filter: whose items the queue shows. */
 export const QUICK_FILTERS = [
   { value: 'open', label: 'All open' },
-  { value: 'needs', label: 'Needs my action' },
   { value: 'mine', label: 'Assigned to me' },
 ] as const;
 export type QuickFilter = (typeof QUICK_FILTERS)[number]['value'];
 
-/** The quick filter that matches the queue, or undefined when it shows closed items too. */
+/** The quick filter that matches All Issues, or undefined when it shows closed items too. The Action Queue has none. */
 export function quickFilter(mode: QueueMode, f: QueueFilters): QuickFilter | undefined {
-  if (mode === 'needs') return 'needs';
-  if (f.state && f.state !== 'open') return undefined;
+  if (mode === 'needs' || (f.state && f.state !== 'open')) return undefined;
   return f.assignee === 'me' ? 'mine' : 'open';
 }
 
-/** The mode and filters of a quick filter; the other facets stay. */
-export function applyQuickFilter(q: QuickFilter, f: QueueFilters): { mode: QueueMode; filters: QueueFilters } {
-  let filters = setFacet(f, 'state', undefined);
-  if (q === 'mine') filters = setFacet(filters, 'assignee', 'me');
-  else if (filters.assignee === 'me') filters = setFacet(filters, 'assignee', undefined);
-  return { mode: q === 'needs' ? 'needs' : 'all', filters };
+/** The filters of a quick filter; the other facets stay. */
+export function applyQuickFilter(q: QuickFilter, f: QueueFilters): QueueFilters {
+  const filters = setFacet(f, 'state', undefined);
+  if (q === 'mine') return setFacet(filters, 'assignee', 'me');
+  return filters.assignee === 'me' ? setFacet(filters, 'assignee', undefined) : filters;
 }
 
 /** Facets that are chips (the search box and paging are not). */
@@ -113,6 +111,8 @@ function facetValueLabel(key: ChipFacet | 'q', value: string, names: FacetNames)
       return names.templates?.get(value) ?? value;
     case 'action_kind':
       return ACTION_KINDS.find((a) => a.value === value)?.label ?? value;
+    case 'priority':
+      return priorityName(value);
     case 'sort':
       return SORTS.find((s) => s.value === value)?.label ?? value;
     default:

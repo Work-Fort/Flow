@@ -84,6 +84,7 @@ describe('/flow/settings', () => {
     expect(el!.querySelector('h2')!.textContent).toBe('Action Queue');
     expect(el!.textContent).toContain('Overdue items and items without a due date always show. You can look further ahead at any time.');
     expect(select()!.value).toBe('86400');
+    expect(select()!.closest('void-card')).not.toBeNull();
     expect(el!.textContent).not.toContain('Saved');
     expect(retry()).toBeUndefined();
   });

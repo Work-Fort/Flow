@@ -32,6 +32,7 @@ import {
   type ApprovalDraft,
 } from '../lib/approval-fields';
 import { formatDateTime } from '../lib/datetime';
+import { priorityName } from '../lib/item-columns';
 import { ScheduledWakes } from './scheduled-wakes';
 import { SharkfinButton, WorkItemActivity } from './work-item-activity';
 import { eventValue, listen } from '../lib/events';
@@ -911,7 +912,7 @@ export function WorkItemDetail(props: Props) {
                             disabled={busy()}
                             onChange={(e: Event) => update('priority', (e.target as HTMLSelectElement).value)}
                           >
-                            <For each={PRIORITIES}>{(p) => <option value={p} selected={p === draft()!.priority}>{p}</option>}</For>
+                            <For each={PRIORITIES}>{(p) => <option value={p} selected={p === draft()!.priority}>{priorityName(p)}</option>}</For>
                           </select>
                         </void-select>
                       </void-field>

@@ -280,7 +280,7 @@ describe('WorkItemDetail read view', () => {
     expect(el.querySelector('void-input, void-textarea, select')).toBeNull();
     expect(el.querySelector('h1')!.textContent).toBe('Fix bug');
     const summary = el.querySelector('[data-testid="summary"]')!;
-    for (const t of ['normal', 'Unassigned', 'flow-sdlc', 'Flow Project']) expect(summary.textContent).toContain(t);
+    for (const t of ['Normal', 'Unassigned', 'flow-sdlc', 'Flow Project']) expect(summary.textContent).toContain(t);
     expect(summary.querySelector('time')!.getAttribute('datetime')).toBe('2026-01-02T00:00:00Z');
 
     const desc = el.querySelector('[data-testid="description"] void-prose')!;

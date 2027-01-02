@@ -71,7 +71,7 @@ describe('buildSearchQuery', () => {
 
 describe('quick filter', () => {
   it('names what the queue shows', () => {
-    expect(quickFilter('needs', { assignee: 'me' })).toBe('needs');
+    expect(quickFilter('needs', { assignee: 'me' })).toBeUndefined();
     expect(quickFilter('all', {})).toBe('open');
     expect(quickFilter('all', { state: 'open', assignee: 'me' })).toBe('mine');
     // "All open" would be wrong once closed items show too.
@@ -87,13 +87,13 @@ describe('quick filter', () => {
   });
 
   it('switches and keeps the other facets', () => {
-    expect(applyQuickFilter('mine', { priority: 'high', state: 'closed', offset: '25' })).toEqual({ mode: 'all', filters: { priority: 'high', assignee: 'me' } });
-    expect(applyQuickFilter('needs', { assignee: 'me' })).toEqual({ mode: 'needs', filters: {} });
-    expect(applyQuickFilter('open', { assignee: 'agt_1' })).toEqual({ mode: 'all', filters: { assignee: 'agt_1' } });
+    expect(applyQuickFilter('mine', { priority: 'high', state: 'closed', offset: '25' })).toEqual({ priority: 'high', assignee: 'me' });
+    expect(applyQuickFilter('open', { assignee: 'me' })).toEqual({});
+    expect(applyQuickFilter('open', { assignee: 'agt_1' })).toEqual({ assignee: 'agt_1' });
   });
 
   it('has no chip for what the quick filter shows', () => {
-    expect(filterChips('all', { assignee: 'me', state: 'open', priority: 'low' })).toEqual([{ key: 'priority', label: 'Priority: low' }]);
+    expect(filterChips('all', { assignee: 'me', state: 'open', priority: 'low' })).toEqual([{ key: 'priority', label: 'Priority: Low' }]);
     expect(filterChips('all', { assignee: 'me', state: 'closed' }).map((c) => c.key)).toEqual(['assignee', 'state']);
   });
 });

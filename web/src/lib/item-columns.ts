@@ -55,6 +55,9 @@ export function itemText(item: WorkItem, key: string, stepName?: (id: string) =>
   return formatFieldValue(v);
 }
 
+/** A priority as it is shown. */
+export const priorityName = (p: string): string => p.charAt(0).toUpperCase() + p.slice(1);
+
 /** Badge colour of a priority that should stand out; the others have none. */
 export function priorityColor(p: string): 'error' | 'warning' | undefined {
   switch (p) {

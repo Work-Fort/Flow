@@ -108,11 +108,11 @@ describe('KanbanView', () => {
     );
     expect(card('wi_1').textContent).toBe('Fix bug');
     expect(card('wi_1').querySelector('void-card-body')).toBeNull();
-    expect(card('wi_2').querySelector('void-card-body')!.textContent).toBe('highInfra Dev');
+    expect(card('wi_2').querySelector('void-card-body')!.textContent).toBe('HighInfra Dev');
     expect(card('wi_3').querySelector('[data-cue="blocked"]')).not.toBeNull();
     // Keys a board asks for are always shown.
     dispose!();
-    expect(mount([{ id: 'wi_1' }], { config: { card_fields: ['priority'] } }).card('wi_1').textContent).toContain('normal');
+    expect(mount([{ id: 'wi_1' }], { config: { card_fields: ['priority'] } }).card('wi_1').textContent).toContain('Normal');
   });
 
   it('colours only the priority: the milestone is grey text', () => {
@@ -121,7 +121,7 @@ describe('KanbanView', () => {
     });
     const m = card('wi_1').querySelector('[data-milestone="ms_a1"]')!;
     expect([m.tagName, m.getAttribute('data-void-type'), m.textContent]).toEqual(['SPAN', 'caption', '#1 GA']);
-    expect(Array.from(card('wi_1').querySelectorAll('void-badge')).map((b) => b.textContent)).toEqual(['high']);
+    expect(Array.from(card('wi_1').querySelectorAll('void-badge')).map((b) => b.textContent)).toEqual(['High']);
     expect(card('wi_2').querySelector('void-badge')).toBeNull();
   });
 

@@ -232,7 +232,7 @@ describe('quick view window', () => {
     expect(q('void-dialog-description [data-item-id]')!.textContent).toBe('wi_1');
     expect(q('void-dialog-description')!.textContent).toContain(' · Flow development');
     expect(q('[data-testid="quick-view-step"]')!.textContent).toBe('In progress');
-    expect(q('.flow-qv-state [data-priority]')!.textContent).toBe('high');
+    expect(q('.flow-qv-state [data-priority]')!.textContent).toBe('High');
     const full = q('void-button > a[data-action="open-detail"]')!;
     expect(full.getAttribute('href')).toBe('/flow/work-items/wi_1');
     click(full);
@@ -565,6 +565,12 @@ describe('quick view content chosen by the workflow', () => {
     routes({ item: item({ fields: { due_at: '2027-01-04' } }) });
     await mount();
     expect(q('[data-field="due_at"]')!.textContent).toMatch(/^Mon, Jan 4(, 2027)?$/);
+  });
+
+  it('shows the last minute of a day as the end of that day', async () => {
+    routes({ item: item({ fields: { due_at: new Date(2027, 0, 4, 23, 59).toISOString() } }) });
+    await mount();
+    expect(q('[data-field="due_at"]')!.textContent).toMatch(/^Jan 4(, 2027)?, End of day$/);
   });
 
   it('prefers the view of the instance over that of the template', async () => {
