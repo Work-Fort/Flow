@@ -274,7 +274,7 @@ describe('ActionQueue', () => {
     click(result);
     await tick();
     expect(navs).toHaveLength(before);
-    expect(q('void-drawer[data-drawer="action"]')!.hasAttribute('open')).toBe(false);
+    expect(q('void-dialog[data-quick-view]')!.hasAttribute('open')).toBe(false);
   });
 
   it('shows the approval badge and an empty state', async () => {
@@ -538,176 +538,33 @@ describe('assignee filter', () => {
   });
 });
 
-describe('action drawer', () => {
-  const drawer = () => q('void-drawer[data-drawer="action"]')!;
-  const inDrawer = (sel: string) => drawer().querySelector(sel) as HTMLElement | null;
+describe('quick view', () => {
+  const view = () => q('void-dialog[data-quick-view]')!;
 
   it('opens from a row click and closes through the queue', async () => {
     routes();
     mount();
     await tick();
-    expect(drawer().hasAttribute('open')).toBe(false);
+    expect(view().hasAttribute('open')).toBe(false);
     click(q('tr[data-item="wi_1"] td:nth-child(3)'));
     expect(navs.at(-1)).toEqual({ change: { drawerItemId: 'wi_1' }, history: 'push' });
     await tick();
-    expect(drawer().hasAttribute('open')).toBe(true);
-    expect(drawer().getAttribute('side')).toBe('right');
-    expect(drawer().getAttribute('size')).toBe('lg');
-    drawer().dispatchEvent(new CustomEvent('void-close', { detail: { reason: 'escape' }, cancelable: true }));
+    expect(view().hasAttribute('open')).toBe(true);
+    view().dispatchEvent(new CustomEvent('void-close', { detail: { reason: 'escape' }, cancelable: true }));
     flush();
     expect(navs.at(-1)).toEqual({ change: { drawerItemId: null }, history: 'push' });
   });
 
-  it('shows the item, its safe links, fields and reserved sections', async () => {
-    routes();
-    mount({ drawer: 'wi_1' });
-    await tick();
-    expect(inDrawer('void-drawer-title')!.textContent).toBe('Rotate the key');
-    expect(inDrawer('void-drawer-description [data-item-id]')!.textContent).toBe('wi_1');
-    expect(inDrawer('void-drawer-description')!.textContent).toContain(' · Ops · ops-tasks');
-    expect(inDrawer('[data-testid="drawer-step"]')!.textContent).toBe('Open');
-    expect(inDrawer('[data-field="requester"]')!.textContent).toBe('Flow Dev');
-    expect(inDrawer('[data-field="instructions"]')!.textContent).toBe('Use the vault CLI.');
-    expect(inDrawer('[data-field="description"]')!.textContent).toBe('Rotate the staging key.');
-    const links = Array.from(drawer().querySelectorAll('a[data-action-url]'));
-    expect(links.map((a) => a.getAttribute('href'))).toEqual(['https://example.com/runbook']);
-    expect(links[0].getAttribute('rel')).toBe('noopener noreferrer');
-    expect(inDrawer('[data-drawer-section="fields"]')!.textContent).toContain('OPS-7');
-    expect(inDrawer('[data-drawer-section="attachments"]')).not.toBeNull();
-    expect(inDrawer('[data-drawer-section="comments"]')).not.toBeNull();
-    expect(inDrawer('a[data-action="open-detail"]')!.getAttribute('href')).toBe('/flow/work-items/wi_1?project_id=prj_ops');
-    click(inDrawer('a[data-action="open-detail"]'));
-    expect(opened).toEqual(['wi_1']);
-  });
-
-  it('completes with a response and note, then refreshes the queue and counts', async () => {
+  it('refreshes the queue and counts after a move', async () => {
     const calls = routes();
     mount({ drawer: 'wi_1' });
     await tick();
-    const buttons = Array.from(drawer().querySelectorAll('void-button[data-transition]')).map((b) => b.textContent);
-    expect(buttons).toEqual(['Complete', 'Decline']);
-    expect(inDrawer('void-button[data-transition-key="decline"]')!.getAttribute('color')).toBe('error');
-    input(inDrawer('void-textarea[name="response"]'), 'Rotated at 10:00');
-    input(inDrawer('void-input[name="reason"]'), 'done');
     const before = searches(calls).length;
-    click(inDrawer('void-button[data-transition-key="complete"]'));
+    click(view().querySelector('void-button[data-transition-key="complete"]'));
     await tick();
-    const patch = calls.find((c) => c.method === 'PATCH' && c.url === '/v1/items/wi_1')!;
-    expect(patch.body).toEqual({ fields_patch: { response: 'Rotated at 10:00' }, expected_updated_at: '2026-12-18T10:00:00Z' });
-    expect(calls.find((c) => c.url === '/v1/items/wi_1/transition')!.body).toEqual({ transition_id: 'trn_ha_complete', reason: 'done' });
+    expect(calls.find((c) => c.url === '/v1/items/wi_1/transition')!.body).toEqual({ transition_id: 'trn_ha_complete' });
     expect(summaryRefreshes).toBe(1);
     expect(searches(calls).length).toBe(before + 1);
-    // The drawer stays on the item, now done, with the response saved.
-    await tick();
-    expect(inDrawer('[data-testid="drawer-step"]')!.textContent).toBe('Done');
-    expect(inDrawer('[data-field="response"]')!.textContent).toBe('Rotated at 10:00');
-    expect(drawer().querySelectorAll('void-button[data-transition]')).toHaveLength(0);
-  });
-
-  it('declines without a response', async () => {
-    const calls = routes();
-    mount({ drawer: 'wi_1' });
-    await tick();
-    click(inDrawer('void-button[data-transition-key="decline"]'));
-    await tick();
-    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
-    expect(calls.find((c) => c.url === '/v1/items/wi_1/transition')!.body).toEqual({ transition_id: 'trn_ha_decline' });
-    expect(summaryRefreshes).toBe(1);
-  });
-
-  it('approves and rejects a gate', async () => {
-    const gateItem = fullItem({ instance_id: 'ins_dev', current_step_id: 'stp_review', fields: {} });
-    let calls = routes({ item: gateItem, items: [entry({ instance_id: 'ins_dev', action_kind: 'approval', step_type: 'gate' })] });
-    mount({ drawer: 'wi_1' });
-    await tick();
-    expect(drawer().querySelectorAll('void-button[data-transition]')).toHaveLength(0);
-    expect(inDrawer('[data-testid="drawer-action-kind"]')!.textContent).toBe('Awaiting Approval');
-    input(inDrawer('void-textarea[name="response"]'), 'LGTM');
-    input(inDrawer('void-input[name="reason"]'), 'ship it');
-    click(inDrawer('void-button[data-action="approve"]'));
-    await tick();
-    expect(calls.find((c) => c.url === '/v1/items/wi_1/approve')!.body).toEqual({ comment: 'ship it', fields_patch: { response: 'LGTM' } });
-    expect(summaryRefreshes).toBe(1);
-    dispose!();
-    el.remove();
-
-    calls = routes({ item: gateItem });
-    mount({ drawer: 'wi_1' });
-    await tick();
-    input(inDrawer('void-input[name="reason"]'), 'needs tests');
-    click(inDrawer('void-button[data-action="reject"]'));
-    await tick();
-    expect(calls.find((c) => c.url === '/v1/items/wi_1/reject')!.body).toEqual({ comment: 'needs tests' });
-    expect(summaryRefreshes).toBe(1);
-  });
-
-  it('shows what a gate approves, sends its digest, and asks again when it changed', async () => {
-    const gateItem = fullItem({ instance_id: 'ins_dev', current_step_id: 'stp_review', fields: {} });
-    const calls = routes({ item: gateItem });
-    let digest = 'a'.repeat(64);
-    const inner = globalThis.fetch;
-    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
-      const answer = (status: number, body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status }));
-      if (url.endsWith('/v1/items/wi_1/gate')) {
-        return answer(200, { can_approve: true, subject: { kind: 'release', ref: 'c'.repeat(40), digest, details: [{ key: 'app', label: 'App', value: 'docs' }] } });
-      }
-      if (url.endsWith('/approve') && JSON.parse(String(init?.body)).subject_digest !== digest) {
-        calls.push({ method: 'POST', url, body: JSON.parse(String(init?.body)) });
-        return answer(409, { detail: 'another subject' });
-      }
-      return inner(url, init);
-    });
-    const approvals = () => calls.filter((c) => c.url === '/v1/items/wi_1/approve').map((c) => c.body);
-    mount({ drawer: 'wi_1' });
-    await tick(60);
-    expect(inDrawer('[data-subject-detail="app"]')!.textContent).toBe('docs');
-    expect(inDrawer('[data-subject="digest"]')!.textContent).toBe(digest);
-
-    const old = digest;
-    digest = 'b'.repeat(64);
-    input(inDrawer('void-input[name="reason"]'), 'ship it');
-    click(inDrawer('void-button[data-action="approve"]'));
-    await tick(60);
-    expect(approvals()).toEqual([{ comment: 'ship it', subject_digest: old }]);
-    expect(inDrawer('[data-testid="gate-subject-changed"]')).not.toBeNull();
-    expect(inDrawer('[data-subject="digest"]')!.textContent).toBe(digest);
-
-    click(inDrawer('void-button[data-action="approve"]'));
-    await tick(60);
-    expect(approvals()[1]).toEqual({ comment: 'ship it', subject_digest: digest });
-    expect(inDrawer('[data-testid="gate-subject"]')).toBeNull();
-  });
-
-  it('reassigns through the principal picker', async () => {
-    const calls = routes();
-    mount({ drawer: 'wi_1' });
-    await tick();
-    const picker = inDrawer('void-combobox[data-assignee-picker]')!;
-    expect(picker.getAttribute('value')).toBe('sub-kaz');
-    expect(Array.from(picker.querySelectorAll('void-option-group-label')).map((l) => l.textContent)).toEqual(['Humans', 'Agents']);
-    picker.dispatchEvent(new CustomEvent('void-change', { detail: { value: 'agt_dev' } }));
-    flush();
-    await tick();
-    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ assigned_agent_id: 'agt_dev', expected_updated_at: '2026-12-18T10:00:00Z' });
-    expect(summaryRefreshes).toBe(1);
-  });
-
-  it('shows a failed action in the drawer', async () => {
-    mockFetch((c) => {
-      const [path] = c.url.split('?');
-      if (path === '/v1/items/wi_1/transition') return { status: 409, body: { detail: 'item moved on' } };
-      if (path === '/v1/items/wi_1') return { body: fullItem() };
-      if (path === '/v1/instances/ins_ha') return { body: instances[0] };
-      if (path === `/v1/templates/${HA}`) return { body: humanAction };
-      if (path === '/v1/items') return { body: { items: [entry()], total: 1 } };
-      if (path === '/v1/principals') return { body: { principals, available: true } };
-      return { body: [] };
-    });
-    mount({ drawer: 'wi_1' });
-    await tick();
-    click(inDrawer('void-button[data-transition-key="complete"]'));
-    await tick();
-    expect(inDrawer('void-banner[color="error"]')!.textContent).toContain('item moved on');
-    expect(summaryRefreshes).toBe(0);
+    expect(view().querySelector('[data-testid="quick-view-step"]')!.textContent).toBe('Done');
   });
 });

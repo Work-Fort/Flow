@@ -21,6 +21,8 @@ interface Props {
   actions: OverflowAction[];
   size?: 'sm' | 'md';
   disabled?: boolean;
+  /** A border like the buttons beside it; without one by default. */
+  variant?: 'ghost' | 'outline';
 }
 
 export function OverflowMenu(props: Props) {
@@ -53,7 +55,7 @@ export function OverflowMenu(props: Props) {
       <void-dropdown-menu align="end" data-overflow="">
         <void-dropdown-menu-trigger>
           <void-button
-            variant="ghost"
+            variant={props.variant ?? 'ghost'}
             size={props.size}
             data-action="more"
             aria-label="More actions"

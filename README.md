@@ -1933,7 +1933,7 @@ of the current visit to the gate count. Without Hive, only people whose sign-in 
 Weakening such a gate in its template takes a person who signed in themselves (403 otherwise): for example dropping a
 setting, adding an approver, needing fewer, or adding a way around the gate.
 
-The web UI shows the subject on the item page and in the action drawer, and sends
+The web UI shows the subject on the item page and in the quick view, and sends
 its digest with the approval. If the subject changed since it was shown, the UI
 loads the new one and asks again; it never approves the new one by itself.
 

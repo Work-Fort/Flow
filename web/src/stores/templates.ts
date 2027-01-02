@@ -116,6 +116,32 @@ export function requiresReason(t: Template | null | undefined, transitionId: str
   );
 }
 
+const REASON_ACTIONS = ['close_without_publishing', 'rework_open_pr', 'rework_from_review', 'require_reason'];
+
+/** Whether the server refuses this transition without a reason, whatever the hook that says so. */
+export function asksReason(t: Template | null | undefined, transitionId: string): boolean {
+  return (t?.integration_hooks ?? []).some((h) => h.transition_id === transitionId && REASON_ACTIONS.includes(h.action));
+}
+
+/**
+ * The one move that takes the work forward from a step: to the nearest later
+ * step, and not one that closes or turns down the work. Undefined when every
+ * move goes back or ends it.
+ */
+export function forwardTransition(t: Template | null | undefined, stepId: string): Transition | undefined {
+  const position = (id: string) => t?.steps?.find((s) => s.id === id)?.position ?? 0;
+  return outgoingTransitions(t, stepId)
+    .filter((tr) => position(tr.to_step_id) > position(stepId) && !isDestructiveTransition(t, tr) && !asksReason(t, tr.id))
+    .sort((a, b) => position(a.to_step_id) - position(b.to_step_id))[0];
+}
+
+/** The question for a move's reason: "Close Without Publishing" asks "Why close it without publishing?". */
+export function reasonQuestion(move: string): string {
+  // Names such as GitHub keep their capitals.
+  const [verb, ...rest] = move.trim().split(/\s+/).map((w) => (/^[A-Z][a-z]*$/.test(w) ? w.toLowerCase() : w));
+  return `Why ${[verb, 'it', ...rest].join(' ')}?`;
+}
+
 /** A timed-wake field a gate approval can set, with the step that reads it. */
 export interface GateWakeField {
   at_field: string;

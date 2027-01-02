@@ -548,3 +548,25 @@ export function parseMarkdown(text: string): Block[] {
     .map((l) => l.replace(/^[ \t]+/, (ws) => ws.replace(/\t/g, '    ')));
   return parseBlocks(lines, 0);
 }
+
+function inlineText(nodes: Inline[]): string {
+  return nodes.map((n) => (n.t === 'mention' ? `@${n.name}` : n.t === 'br' ? ' ' : 'v' in n ? n.v : inlineText(n.c))).join('');
+}
+
+/** The first line of Markdown as plain text, for a one-line preview. */
+export function previewText(text: string): string {
+  const find = (blocks: Block[]): string => {
+    for (const b of blocks) {
+      const found =
+        b.t === 'p' || b.t === 'heading' ? inlineText(b.c)
+        : b.t === 'code' ? b.v
+        : b.t === 'quote' ? find(b.c)
+        : b.t === 'list' ? find(b.items.flatMap((it) => it.c))
+        : b.t === 'table' ? b.head.map(inlineText).join(' ')
+        : '';
+      if (found.trim()) return found.trim();
+    }
+    return '';
+  };
+  return find(parseMarkdown(text.slice(0, 500)));
+}

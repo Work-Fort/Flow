@@ -22,6 +22,8 @@ interface Props {
   directory: PrincipalDirectory | undefined;
   /** One-line values (for a side column) or the ones that need the full width. */
   part: 'short' | 'long';
+  /** The caller writes the heading. */
+  bare?: boolean;
 }
 
 interface Entry {
@@ -97,9 +99,11 @@ export function ItemFields(props: Props) {
   return (
     <Show when={shown().length > 0}>
       <void-section aria-label="Fields" data-testid="item-fields">
-        <void-section-head>
-          <h2>Fields</h2>
-        </void-section-head>
+        <Show when={!props.bare}>
+          <void-section-head>
+            <h2>Fields</h2>
+          </void-section-head>
+        </Show>
         <Show when={props.part === 'short'}>
           <void-description-list justify="start" style={{ '--void-description-list-label-width': '8rem' }}>
             <dl>

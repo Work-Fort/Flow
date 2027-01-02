@@ -93,18 +93,43 @@ export function formatShortDateTime(iso: string | null | undefined, opts: Format
 export function formatLastSeen(d: Date, opts: FormatOptions & { now?: Date } = {}): string {
   const now = opts.now ?? new Date();
   const minutes = Math.floor((now.getTime() - d.getTime()) / 60_000);
-  const words = new Intl.RelativeTimeFormat(opts.locale, { numeric: 'auto' });
   // Clocks differ a little, so a moment ahead is now too.
   if (minutes < 1 && minutes > -5) return 'just now';
-  if (minutes >= 1 && minutes < 60) return words.format(-minutes, 'minute');
+  if (minutes >= 1 && minutes < 60) return new Intl.RelativeTimeFormat(opts.locale, { numeric: 'auto' }).format(-minutes, 'minute');
+  return formatDayTime(d.toISOString(), opts);
+}
+
+/** Whole days from `d` to `now` in the zone shown: 0 is today. */
+function daysAgo(d: Date, now: Date, timeZone?: string): number {
   const day = (x: Date) => {
-    const parts = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'numeric', day: 'numeric', timeZone: opts.timeZone }).formatToParts(x);
+    const parts = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'numeric', day: 'numeric', timeZone }).formatToParts(x);
     const of = (type: string) => Number(parts.find((p) => p.type === type)?.value);
     return Date.UTC(of('year'), of('month') - 1, of('day'));
   };
-  const days = (day(now) - day(d)) / 86_400_000;
-  if (days !== 0 && days !== 1) return formatShortDateTime(d.toISOString(), opts);
+  return (day(now) - day(d)) / 86_400_000;
+}
+
+/** The time of day only. */
+function formatTime(d: Date, opts: FormatOptions): string {
   const hourCycle = opts.hourCycle ?? hourCyclePreference();
-  const time = new Intl.DateTimeFormat(opts.locale, { hour: 'numeric', minute: '2-digit', timeZone: opts.timeZone, ...(hourCycle && { hourCycle }) });
-  return `${words.format(-days, 'day')} at ${time.format(d)}`;
+  return new Intl.DateTimeFormat(opts.locale, { hour: 'numeric', minute: '2-digit', timeZone: opts.timeZone, ...(hourCycle && { hourCycle }) }).format(d);
+}
+
+/**
+ * Formats an ISO 8601 timestamp for the middle of a sentence: "today at 9:04
+ * AM", "yesterday at 8:02 PM", and the short date and time before that.
+ */
+export function formatDayTime(iso: string, opts: FormatOptions & { now?: Date } = {}): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const days = daysAgo(d, opts.now ?? new Date(), opts.timeZone);
+  if (days !== 0 && days !== 1) return formatShortDateTime(iso, opts);
+  return `${new Intl.RelativeTimeFormat(opts.locale, { numeric: 'auto' }).format(-days, 'day')} at ${formatTime(d, opts)}`;
+}
+
+/** Formats when a message was sent: the time alone today, the short date and time before that. */
+export function formatMessageTime(iso: string, opts: FormatOptions & { now?: Date } = {}): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return daysAgo(d, opts.now ?? new Date(), opts.timeZone) === 0 ? formatTime(d, opts) : formatShortDateTime(iso, opts);
 }
