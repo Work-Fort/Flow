@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { flowAPI } from '../client';
+import type { TemplatePatch } from '../lib/template-setup';
 
 export interface StepApproval {
   mode: string;
@@ -48,9 +49,38 @@ export interface Transition {
 }
 
 export interface IntegrationHook {
+  id?: string;
+  template_id?: string;
   transition_id: string;
+  event?: string;
   adapter_type: string;
   action: string;
+  config?: unknown;
+}
+
+/** Something that an imported workflow lets the fort choose (`workfort.flow.v1.WorkflowBundleSlot`). */
+export interface TemplateSlot {
+  key: string;
+  /** "role", "agent", "channel" or "job". */
+  kind: string;
+  label?: string;
+  description?: string;
+  /** The workflow also works while it is empty. */
+  optional?: boolean;
+}
+
+/** An action of a suggested rule; the kinds without a slot are passed on as they are. */
+export interface StarterRuleAction {
+  post?: { channel?: string; mentions?: string[]; [field: string]: unknown };
+  gate_card?: { channel?: string; [field: string]: unknown };
+  wake?: { agent_id: string; prompt: string };
+  [kind: string]: unknown;
+}
+
+export interface StarterRule {
+  key: string;
+  do: StarterRuleAction[];
+  [field: string]: unknown;
 }
 
 export interface Template {
@@ -61,6 +91,9 @@ export interface Template {
   steps: Step[] | null;
   transitions: Transition[] | null;
   integration_hooks?: IntegrationHook[] | null;
+  /** Only of an imported template, and only when it is read by itself. */
+  slots?: TemplateSlot[];
+  starter_rules?: StarterRule[];
   ui_config?: unknown;
   created_at: string;
   updated_at: string;
@@ -68,6 +101,10 @@ export interface Template {
 
 export function fetchTemplate(id: string): Promise<Template> {
   return flowAPI.get<Template>(`/v1/templates/${encodeURIComponent(id)}`);
+}
+
+export function patchTemplate(id: string, patch: TemplatePatch): Promise<Template> {
+  return flowAPI.patch<Template>(`/v1/templates/${encodeURIComponent(id)}`, patch);
 }
 
 export function orderedSteps(t: Template | null | undefined): Step[] {

@@ -2506,6 +2506,17 @@ are `ImportTemplateRequest` and `ImportTemplateResponse` in Proto's
   hook with one doesn't run. Fill them with `PATCH /v1/templates/{id}`. For a
   gate that only takes people, that takes a person who signed in.
 - Suggested rules are kept with the template and Flow runs none of them.
+- `GET /v1/templates/{id}` of an imported template also has `slots` (what the
+  workflow lets the fort choose: `key`, `kind`, `label`, `description`,
+  `optional`) and `starter_rules` (the suggested rules, with `slot:<key>` for
+  what has to be chosen). Lists of templates leave both out.
+- The web UI fills the slots at `/forts/<fort>/flow/boards/setup/<template>`
+  (ID or key), which is where "Set up" in the App Store leads. "Start" saves the
+  choices in the template, then adds an instance with the suggested rules and,
+  for a workflow with `git-forge` hooks, its repository. An optional slot may
+  stay empty: what needs it stays off. The template is shared by its boards, so
+  a later board only asks for what is still empty and for what its rules need.
+  This takes `template:write` and `instance:write`.
 - Texts of the hooks of an imported template take the placeholders of rules,
   such as `{{item.title}}`, and no `text/template` syntax.
 

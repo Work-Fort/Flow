@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { flowAPI } from '../client';
+import type { StarterRule } from './templates';
 
 export interface IntegrationConfig {
   id?: string;
@@ -32,4 +33,16 @@ export async function fetchInstances(projectId?: string | null): Promise<Instanc
 
 export function fetchInstance(id: string): Promise<Instance> {
   return flowAPI.get<Instance>(`/v1/instances/${encodeURIComponent(id)}`);
+}
+
+export interface CreateInstanceBody {
+  template_id: string;
+  team_id: string;
+  name: string;
+  integration_configs?: IntegrationConfig[];
+  rules?: StarterRule[];
+}
+
+export function createInstance(body: CreateInstanceBody): Promise<Instance> {
+  return flowAPI.post<Instance>('/v1/instances', body);
 }

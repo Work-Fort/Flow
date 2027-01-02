@@ -379,7 +379,11 @@ func registerTemplateRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		return &TemplateOutput{Body: templateToResponse(t)}, nil
+		out := &TemplateOutput{Body: templateToResponse(t)}
+		if err := addTemplateSetup(ctx, store, t, &out.Body); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		return out, nil
 	})
 
 	huma.Register(api, huma.Operation{
