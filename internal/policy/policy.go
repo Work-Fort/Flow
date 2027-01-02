@@ -47,10 +47,12 @@ var KnownCapabilities = map[string]struct{}{
 	"agent:schedule":      {},
 	// Schedules and agent wakes of other agents. Callers manage their own
 	// schedules and wakes without them.
-	CapScheduleRead:   {},
-	CapScheduleWrite:  {},
-	CapAgentWake:      {},
-	"vocabulary:read": {},
+	CapScheduleRead:  {},
+	CapScheduleWrite: {},
+	CapAgentWake:     {},
+	// Telling agents that a resource was shared with them (global).
+	CapWakeResourceShare: {},
+	"vocabulary:read":    {},
 	// CapVocabularyWrite allows creating, changing and deleting vocabularies.
 	CapVocabularyWrite: {},
 	"audit:read":       {},
@@ -160,6 +162,11 @@ const (
 	// not reading or acknowledging their wakes, nor their schedules. It is
 	// privileged because a wake tells an agent in free text what to do.
 	CapAgentWake = "agent:wake"
+	// CapWakeResourceShare lets the service that owns a resource tell an agent
+	// that it was shared with it or taken back (POST /v1/resource-share-events),
+	// and nothing else. Flow writes the text, and which services own which kinds
+	// of resource doesn't depend on the policy.
+	CapWakeResourceShare = "wake:resource_share"
 )
 
 // Capabilities for agent providers and network settings.

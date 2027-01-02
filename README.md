@@ -1580,6 +1580,7 @@ the channel, and the next message tries again.
 | `GET /v1/agents/me/wakes/stream` | The caller's wakes as server-sent events (also `/v1/agents/{agent_id}/wakes/stream` and `/v1/wakes/stream?agent_id=`). |
 | `POST /v1/wakes/{wake_id}/ack` | Acknowledge a wake (204, idempotent). |
 | `POST /v1/wakes` | Wake an agent now. Another agent than the caller takes `agent:wake`. |
+| `POST /v1/resource-share-events` | Tell an agent that a resource was shared with it or taken back; see [Resource shares](#resource-shares). |
 
 A stream first replays the agent's unacknowledged wakes after `Last-Event-ID` (or `?last_event_id=`; all of them
 without one), then sends new ones as they are queued, and a `: keepalive` comment while idle. Each frame is
@@ -1619,6 +1620,47 @@ caller has `policy:operate`. A change is checked against the schedule before and
 
 Outside accounts (see [Sign-in issuers and names](#sign-in-issuers-and-names)) cannot create or change schedules or
 create wakes.
+
+### Resource shares
+
+The service that owns a live resource (a browser, a device, a printer) reports with `POST /v1/resource-share-events` that
+it shared the resource with an agent, or took it back. Flow turns that into a private wake for this one agent (reason
+`resource_share`). It uses no chat. Body and answer are Proto's `workfort.flow.v1.CreateResourceShareEventRequest` and
+`CreateResourceShareEventResponse`.
+
+```json
+{"action": "shared", "resource_kind": "browser", "resource_id": "rdev_0a1b2c3d", "recipient_agent_id": "agt_1",
+ "sharer": "sam", "scope": "session", "version": "grant-7", "expires_at": "2027-01-02T12:00:00Z"}
+```
+
+- **Who may call:** a service that signs in with a client certificate or an API key under its own name, and that has
+  `wake:resource_share` in a rule for all projects. Each service only reports the kinds that it owns: `service-nexus`
+  `browser`, `adb` and `serial`, `service-replicator` `printer`. Anything else is a 403, whatever the policy says.
+- **Fields:** Flow writes the text of the notice itself. All values are short tokens without spaces; `resource_id` takes
+  only letters, digits, `-` and `_`, so it can't be an address or a URL. `sharer` may only be left out of a revocation, and
+  `scope` always. Unknown fields, such as a `prompt`, and a `recipient_agent_id` that isn't the canonical ID of an agent in
+  Hive are refused with 400. While Hive can't be read, a share gets a 503 and can be sent again.
+- **Once per grant:** a second event with the same source, `resource_id`, `recipient_agent_id` and `version` answers
+  `coalesced`. Flow remembers a grant for 90 days after its last event. Sharing again after a revocation needs a new
+  `version`.
+- **Revocation:** `revoked` cancels the `shared` notice of the same `version` that the agent hasn't acknowledged, and a
+  `shared` event that comes later is `suppressed`. Only an agent with an open wake stream is told.
+- **`online_only`:** nothing is queued for an agent without an open wake stream (`ignored_offline`), and the agent is never
+  started. Every revocation counts as `online_only`.
+- **Workers:** an identity that ephemeral workers run as is never told or started (`suppressed`). Neither is an agent
+  that is switched off in Hive, nor one whose access has already ended.
+
+| `status` | |
+| --- | --- |
+| `delivered` | The agent has an open wake stream and gets the notice. `wake_id` is set. |
+| `queued` | The notice waits, and the agent is being started. `wake_id` is set. |
+| `coalesced`, `suppressed`, `ignored_offline` | No new notice; see above. |
+
+With several Flow processes behind one address, each only knows the wake streams that are open on itself.
+
+```json
+{"project": "*", "principals": ["service-nexus"], "capabilities": ["wake:resource_share"]}
+```
 
 ### Instance events
 
@@ -3563,7 +3605,7 @@ capability on those projects and never a privileged one. To give a privileged ca
 rule. Privileged are `policy:read`, `policy:operate`, `policy:super_admin`, `provider:manage`, `audit:read`,
 `worker_trace:read`, [`usage:read`](#usage-ranges), [`worker_lease:read`](#worker-leases) (never given by `*`), [`peer:intake`](#peer-intakes) (never given by `*`), [`settings:read` and `settings:write`](#runtime-settings) (only in rules for all projects), `agent_control:delegate_hold`, `agent_control:delegate_release`
 (these two are never given by `*`, see [Holding for a person](#holding-for-a-person)), `provisioning:delegate_create`, `provisioning:delegate_cleanup` (never given by `*`, see [Project setup and publishing](#project-setup-and-publishing)), `bot:manage`, `forge:merge`, `schedule:write`, `agent:schedule`, `agent:wake`,
-`runtime:agents:write`, `webhook:receive:sharkfin`, `webhook:receive:combine` and the
+[`wake:resource_share`](#resource-shares), `runtime:agents:write`, `webhook:receive:sharkfin`, `webhook:receive:combine` and the
 [`ceremony:` capabilities](#hardware-key-ceremonies) (`ceremony:deliver` is never given by `*`). Earlier versions also gave
 `audit:read`, `worker_trace:read`, `agent_control:delegate`, `bot:manage`, `forge:merge`, `schedule:write` and
 `agent:schedule` with `*` on one project, so before upgrading, check the rules that this lists, and name what their

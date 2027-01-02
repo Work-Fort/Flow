@@ -24,3 +24,12 @@ func (s *Store) PurgeAgentWakes(ctx context.Context, now, ackedBefore time.Time)
 // purgeableWakes selects expired wakes and old acknowledged ones; both sides have
 // an index.
 const purgeableWakes = `expires_at <= ? OR (acked_at IS NOT NULL AND acked_at < ?)`
+
+// PurgeResourceShares implements domain.ScheduleStore.
+func (s *Store) PurgeResourceShares(ctx context.Context, before time.Time) (int64, error) {
+	n, err := s.deleteInBatches(ctx, "resource_shares", `updated_at < ?`, domain.NormalizeTimestamp(before))
+	if err != nil {
+		return n, fmt.Errorf("purge resource shares: %w", err)
+	}
+	return n, nil
+}

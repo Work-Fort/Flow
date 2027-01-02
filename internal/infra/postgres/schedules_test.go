@@ -9,7 +9,8 @@ import (
 	"github.com/Work-Fort/Flow/internal/infra/storetest"
 )
 
-func TestSchedules(t *testing.T) { storetest.RunSchedules(t, openTestStore) }
+func TestSchedules(t *testing.T)      { storetest.RunSchedules(t, openTestStore) }
+func TestResourceShares(t *testing.T) { storetest.RunResourceShares(t, openTestStore) }
 
 // The schedules store is one file shared by both dialects.
 func TestSchedulesSourceMatchesSQLite(t *testing.T) {

@@ -22,6 +22,9 @@ const (
 	// WakeReasonWork: work waits for the agent: an item was assigned to it, or
 	// one entered a gate or review step of an instance it leads.
 	WakeReasonWork = "work"
+	// WakeReasonResourceShare: a resource was shared with the agent, or taken
+	// back. Flow writes the prompt itself.
+	WakeReasonResourceShare = "resource_share"
 )
 
 // Events of a WakeReasonWork wake, in its context's "event".
@@ -139,10 +142,13 @@ type AgentWake struct {
 	FiredAt    time.Time
 	Labels     map[string]string
 	// Context is a JSON object or nil.
-	Context   json.RawMessage
-	AckedAt   *time.Time
-	ExpiresAt time.Time
-	CreatedAt time.Time
+	Context json.RawMessage
+	// OnlineOnly: the wake is only for an open wake stream. It never starts the
+	// agent.
+	OnlineOnly bool
+	AckedAt    *time.Time
+	ExpiresAt  time.Time
+	CreatedAt  time.Time
 }
 
 // ScheduleStore keeps the schedules and the wakes waiting for their agents.
@@ -176,6 +182,16 @@ type ScheduleStore interface {
 	// ListPendingAgentWakes returns the agent's unacknowledged wakes that
 	// have not expired at now and come after afterSeq, in order.
 	ListPendingAgentWakes(ctx context.Context, agentID string, afterSeq int64, now time.Time) ([]*AgentWake, error)
+	// EnqueueResourceShare records that k was shared and, if it is the first
+	// time and k isn't revoked, stores w like EnqueueAgentWake. w was stored if
+	// the record's SharedWakeID is w's.
+	EnqueueResourceShare(ctx context.Context, k ResourceShareKey, w *AgentWake) (*ResourceShareRecord, error)
+	// RevokeResourceShare records that k was revoked, acknowledges its shared
+	// wake if that still waits, and stores w, unless w is nil or an earlier
+	// call stored one. w was stored if the record's RevokedWakeID is w's.
+	RevokeResourceShare(ctx context.Context, k ResourceShareKey, w *AgentWake) (*ResourceShareRecord, error)
+	// PurgeResourceShares deletes the records that no event touched since before.
+	PurgeResourceShares(ctx context.Context, before time.Time) (int64, error)
 	// ListAgentsWithPendingWakes returns the agents that have unacknowledged
 	// wakes which have not expired at now.
 	ListAgentsWithPendingWakes(ctx context.Context, now time.Time) ([]string, error)

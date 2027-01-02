@@ -37,3 +37,13 @@ func (s *Store) PurgeAgentWakes(ctx context.Context, now, ackedBefore time.Time)
 	n, _ := res.RowsAffected()
 	return n, nil
 }
+
+// PurgeResourceShares implements domain.ScheduleStore.
+func (s *Store) PurgeResourceShares(ctx context.Context, before time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, q(`DELETE FROM resource_shares WHERE updated_at < ?`), domain.NormalizeTimestamp(before))
+	if err != nil {
+		return 0, fmt.Errorf("purge resource shares: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}

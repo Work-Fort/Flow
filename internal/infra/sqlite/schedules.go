@@ -21,7 +21,7 @@ const scheduleColumns = `id, name, agent_id, project_id, instance_id, cron_expr,
 	work_item_json, work_item_id, only_in_step_id, created_by, created_at, updated_at`
 
 const agentWakeColumns = `seq, wake_id, agent_id, schedule_id, work_item_id, name, reason, prompt, fired_at,
-	labels_json, context_json, acked_at, expires_at, created_at`
+	labels_json, context_json, online_only, acked_at, expires_at, created_at`
 
 func nullTime(t *time.Time) sql.NullTime {
 	if t == nil || t.IsZero() {
@@ -237,14 +237,6 @@ func (s *Store) ClaimScheduleRun(ctx context.Context, id string, dueAt time.Time
 }
 
 func (s *Store) EnqueueAgentWake(ctx context.Context, w *domain.AgentWake, supersede bool) error {
-	labels, err := labelsText(w.Labels)
-	if err != nil {
-		return fmt.Errorf("enqueue wake: encode labels: %w", err)
-	}
-	now := domain.NormalizeTimestamp(time.Now())
-	w.CreatedAt = now
-	w.FiredAt = domain.NormalizeTimestamp(w.FiredAt)
-	w.ExpiresAt = domain.NormalizeTimestamp(w.ExpiresAt)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("enqueue wake: %w", err)
@@ -253,24 +245,39 @@ func (s *Store) EnqueueAgentWake(ctx context.Context, w *domain.AgentWake, super
 	if supersede && w.ScheduleID != "" {
 		if _, err := tx.ExecContext(ctx, q(`UPDATE agent_wakes SET acked_at = ?
 			WHERE agent_id = ? AND schedule_id = ? AND work_item_id = ? AND acked_at IS NULL`),
-			now, w.AgentID, w.ScheduleID, w.WorkItemID); err != nil {
+			domain.NormalizeTimestamp(time.Now()), w.AgentID, w.ScheduleID, w.WorkItemID); err != nil {
 			return fmt.Errorf("enqueue wake: supersede: %w", err)
 		}
 	}
+	if err := insertAgentWake(ctx, tx, w); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("enqueue wake: %w", err)
+	}
+	return nil
+}
+
+// insertAgentWake stores w in tx and sets its Seq and CreatedAt.
+func insertAgentWake(ctx context.Context, tx *sql.Tx, w *domain.AgentWake) error {
+	labels, err := labelsText(w.Labels)
+	if err != nil {
+		return fmt.Errorf("enqueue wake: encode labels: %w", err)
+	}
+	w.CreatedAt = domain.NormalizeTimestamp(time.Now())
+	w.FiredAt = domain.NormalizeTimestamp(w.FiredAt)
+	w.ExpiresAt = domain.NormalizeTimestamp(w.ExpiresAt)
 	if err := tx.QueryRowContext(ctx, q(`INSERT INTO agent_wakes
-		(wake_id, agent_id, schedule_id, work_item_id, name, reason, prompt, fired_at, labels_json, context_json, acked_at, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) RETURNING seq`),
+		(wake_id, agent_id, schedule_id, work_item_id, name, reason, prompt, fired_at, labels_json, context_json, online_only, acked_at, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) RETURNING seq`),
 		w.WakeID, w.AgentID, w.ScheduleID, w.WorkItemID, w.Name, w.Reason, w.Prompt, w.FiredAt, labels, string(w.Context),
-		w.ExpiresAt, w.CreatedAt).Scan(&w.Seq); err != nil {
+		w.OnlineOnly, w.ExpiresAt, w.CreatedAt).Scan(&w.Seq); err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: wake %q", domain.ErrAlreadyExists, w.WakeID)
 		}
 		return fmt.Errorf("enqueue wake: %w", err)
 	}
 	w.AckedAt = nil
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("enqueue wake: %w", err)
-	}
 	return nil
 }
 
@@ -279,7 +286,7 @@ func scanAgentWake(r rowScanner) (*domain.AgentWake, error) {
 	var labels, wctx string
 	var acked sql.NullTime
 	if err := r.Scan(&w.Seq, &w.WakeID, &w.AgentID, &w.ScheduleID, &w.WorkItemID, &w.Name, &w.Reason, &w.Prompt, &w.FiredAt,
-		&labels, &wctx, &acked, &w.ExpiresAt, &w.CreatedAt); err != nil {
+		&labels, &wctx, &w.OnlineOnly, &acked, &w.ExpiresAt, &w.CreatedAt); err != nil {
 		return nil, err
 	}
 	w.AckedAt, w.Context = timePtr(acked), rawFromText(wctx)
@@ -323,7 +330,7 @@ func (s *Store) ListPendingAgentWakes(ctx context.Context, agentID string, after
 
 func (s *Store) ListAgentsWithPendingWakes(ctx context.Context, now time.Time) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, q(`SELECT DISTINCT agent_id FROM agent_wakes
-		WHERE acked_at IS NULL AND expires_at > ? ORDER BY agent_id`), domain.NormalizeTimestamp(now))
+		WHERE acked_at IS NULL AND expires_at > ? AND online_only = ? ORDER BY agent_id`), domain.NormalizeTimestamp(now), false)
 	if err != nil {
 		return nil, fmt.Errorf("list agents with pending wakes: %w", err)
 	}

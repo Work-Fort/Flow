@@ -594,6 +594,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	}
 	registerScheduleRoutes(api, mux, scheduleSvc, authz, cfg.WakeKeepAlive)
 	if cfg.Store != nil {
+		registerResourceShareRoutes(mux, resourceShareAPI{svc: scheduleSvc, authz: authz, principals: principals, runsWorkers: svc.RunsWorkers})
 		registerInstanceEventRoute(mux, cfg.Store, svc, authz, cfg.WakeKeepAlive)
 	}
 	switch {
