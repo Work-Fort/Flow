@@ -12,17 +12,19 @@ const (
 	WorkerExitReasonSignInRejected = "sign_in_rejected"
 	WorkerExitReasonLimitReached   = "limit_reached"
 	WorkerExitReasonReaped         = "reaped"
+	WorkerExitReasonPreempted      = "preempted"
 	WorkerExitReasonUnknown        = "unknown"
 )
 
 // WorkerExitReasons lists every worker exit reason.
 var WorkerExitReasons = []string{
 	WorkerExitReasonClean, WorkerExitReason255, WorkerExitReasonOther, WorkerExitReasonSignInRejected,
-	WorkerExitReasonLimitReached, WorkerExitReasonReaped, WorkerExitReasonUnknown,
+	WorkerExitReasonLimitReached, WorkerExitReasonReaped, WorkerExitReasonPreempted, WorkerExitReasonUnknown,
 }
 
 // WorkerExitReason classifies a worker's death. code is nil when the runtime
-// reported none; reaped means that the runtime said it removed the worker.
+// reported none; reaped means that the runtime said it removed the worker. It does
+// not know of preemptions (WorkerExitReasonPreempted).
 func WorkerExitReason(code *int, reaped bool) string {
 	switch {
 	case code == nil && reaped:

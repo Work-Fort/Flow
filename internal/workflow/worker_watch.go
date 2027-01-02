@@ -40,7 +40,10 @@ type workerWatch struct {
 	tailAt  time.Time
 
 	event        *domain.WorkerEvent // exited or reaped, as reported by the runtime
-	missingSince time.Time           // when the VM was first found gone
+	missingSince time.Time           // when the worker was first found gone, or preempted
+
+	preempted bool                      // the runtime said that the host was taken away
+	receipt   *domain.CheckpointReceipt // for the worker's unpushed work, if one came
 
 	limitReported bool // the quota service was told that its account ran out
 }
@@ -72,6 +75,19 @@ func (w *workerState) noteEvent(itemID, spawnID string, ev domain.WorkerEvent) {
 	if wt.event == nil || wt.event.Type != domain.WorkerEventReaped {
 		wt.event = &ev
 	}
+	wt.preempted = wt.preempted || ev.Preempted()
+	if ev.Checkpoint != nil {
+		wt.receipt = ev.Checkpoint
+	}
+}
+
+// knownPreemption returns whether the runtime said that the worker's host was taken
+// away, and the receipt that came with any event about the worker.
+func (w *workerState) knownPreemption(itemID, spawnID string) (bool, *domain.CheckpointReceipt) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	wt := w.watch(itemID, spawnID)
+	return wt.preempted, wt.receipt
 }
 
 // knownEvent returns the remembered runtime event, or nil.
@@ -100,9 +116,10 @@ func (w *workerState) savedTail(itemID, spawnID string) (string, time.Time) {
 	return wt.tail, wt.tailAt
 }
 
-// awaitReason reports whether the death of a vanished worker should wait for
-// the runtime event with the reason. Without an event source, or without a
-// periodic sweep to come back to it, there is nothing to wait for.
+// awaitReason reports whether the death of a vanished or preempted worker should
+// wait for the runtime event with the reason, or with the checkpoint receipt.
+// Without an event source, or without a periodic sweep to come back to it, there
+// is nothing to wait for.
 func (w *workerState) awaitReason(itemID, spawnID string) bool {
 	if w.watcher == nil || w.livenessInterval <= 0 {
 		return false
@@ -110,7 +127,7 @@ func (w *workerState) awaitReason(itemID, spawnID string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	wt := w.watch(itemID, spawnID)
-	if wt.event != nil {
+	if wt.event != nil && !wt.event.Announced() {
 		return false
 	}
 	if wt.missingSince.IsZero() {

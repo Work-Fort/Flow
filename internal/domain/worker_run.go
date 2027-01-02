@@ -25,6 +25,8 @@ const (
 	WorkerRunTimeout WorkerRunOutcome = "timeout"
 	// WorkerRunCrashed: the worker ended or vanished while its item needed it.
 	WorkerRunCrashed WorkerRunOutcome = "crashed"
+	// WorkerRunPreempted: the worker's host was reclaimed or drained.
+	WorkerRunPreempted WorkerRunOutcome = "preempted"
 	// WorkerRunFailed: the worker could not be started.
 	WorkerRunFailed WorkerRunOutcome = "failed"
 	// WorkerRunUnknown: Flow did not see how the worker ended.

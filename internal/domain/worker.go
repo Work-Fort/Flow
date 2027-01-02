@@ -36,6 +36,10 @@ func WorkerStateDead(state string) bool {
 const (
 	WorkerEventExited = "exited"
 	WorkerEventReaped = "reaped"
+	// WorkerEventPreempted and WorkerEventInterrupted say that the worker's host is
+	// being reclaimed or drained. The worker may still run.
+	WorkerEventPreempted   = "preempted"
+	WorkerEventInterrupted = "interrupted"
 )
 
 // LocalWorkerPrincipalPrefix starts the identity of every worker on the local
@@ -102,7 +106,7 @@ type WorkerLogsOpts struct {
 
 // WorkerEvent is a lifecycle notification from the worker runtime.
 type WorkerEvent struct {
-	Type   string // WorkerEventExited or WorkerEventReaped
+	Type   string // one of the WorkerEvent constants
 	VMName string
 	VMID   string
 	// WorkItemID is empty when the driver cannot map the VM to a work item.
@@ -111,6 +115,27 @@ type WorkerEvent struct {
 	ExitCode   *int
 	Reason     string
 	Timestamp  time.Time
+
+	// FortID, RunID (WorkerSpec.RunID) and SpawnAttemptID name the worker more
+	// closely. They are empty if the runtime did not say; an event whose value is
+	// not the current worker's is ignored.
+	FortID         string
+	RunID          string
+	SpawnAttemptID string
+	// Checkpoint is the worker's receipt for its unpushed work, if it came along.
+	Checkpoint *CheckpointReceipt
+}
+
+// Announced reports whether the event comes before the worker's end, which another
+// event reports.
+func (e *WorkerEvent) Announced() bool {
+	return e.Type == WorkerEventPreempted || e.Type == WorkerEventInterrupted
+}
+
+// Preempted reports whether the event says that the worker's host was, or is being,
+// taken away.
+func (e *WorkerEvent) Preempted() bool {
+	return e.Announced() || WorkerPreempted(e.Reason)
 }
 
 // WorkerInspector is an optional extension of WorkerLauncher that reports on
