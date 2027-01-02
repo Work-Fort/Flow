@@ -2494,6 +2494,11 @@ are `ImportTemplateRequest` and `ImportTemplateResponse` in Proto's
   for the approved catalogs and reads the entry and the workflow on every call,
   without credentials and without following redirects. Without Pylon nothing
   can be imported.
+- While the catalog pauses new installs of the workflow (`installs_paused` in its
+  `security_scan`), the import and the dry run are refused with 409
+  `installs_paused`, whatever the caller saw before. It works again once the
+  catalog has a fixed version or a waiver. Templates that were imported before
+  stay as they are and keep working.
 - A dry run checks everything, answers with what the workflow can do and every
   text that it would send, and adds no template. Import with the `entry_digest`
   and `bundle_digest` of the dry run, and what is added is what was reviewed.
@@ -2508,6 +2513,32 @@ are `ImportTemplateRequest` and `ImportTemplateResponse` in Proto's
 - Suggested rules are kept with the template and Flow runs none of them.
 - Texts of the hooks of an imported template take the placeholders of rules,
   such as `{{item.title}}`, and no `text/template` syntax.
+
+### Security advisories of imported workflows
+
+Flow reads `advisories.json` of every catalog that Pylon approves: at its start,
+after the computer slept and every `--advisory-interval` (env
+`FLOW_ADVISORY_INTERVAL`, default `1h`, `0` turns it off). After a failure it tries
+again after a minute, and then less and less often. It compares the whole feed
+with the templates itself. The request has no credentials and no query, and is the
+same whatever is imported, so a catalog never learns what a fort has.
+
+`GET /v1/templates/{id}/advisories` takes `template:read` and answers with the
+advisories that affect the template, as an `AdvisoryFeed` of Proto's
+`armory/v1/advisory.proto`. They are matched by the digests of the entry and the
+workflow, so older versions and workflows that the catalog no longer has count
+too. A fixed version (`RESOLVED`) or a waiver (`WAIVED`) doesn't end an advisory for
+what is installed; only `WITHDRAWN` does. An empty list means no known problem.
+If Flow can't tell, the answer is a problem, never an empty list:
+
+| Status | `code` | Meaning |
+|---|---|---|
+| 409 | `provenance_unknown` | Flow doesn't know which published workflow the template is from, such as for one that was made here, or has no digests of it |
+| 503 | `advisories_unavailable` | the catalog's feed was never read, or the last time was more than 7 days ago |
+
+The first time that an advisory affects a template, Flow also writes a warning to
+its log and an audit event `template_advisory`; once for each advisory and
+template, also after a restart. An advisory changes and stops nothing.
 
 ## Config as code
 
@@ -3122,7 +3153,7 @@ the log has the cause whenever a check changes state.
 | `loop:<name>` | for each background loop this Flow runs or has switched off | the loop has not ticked for 3 intervals plus the time one pass may take (1 to 10 minutes, by loop) |
 
 The checks of dependencies run in the background every `--health-check-interval` (env `FLOW_HEALTH_CHECK_INTERVAL`,
-default `30s`), each with a 5 second limit. The loops are `schedules`, `rule-schedules`, `stale-sweep`, `github-events`,
+default `30s`), each with a 5 second limit. The loops are `schedules`, `rule-schedules`, `stale-sweep`, `advisories`, `github-events`,
 `github-sync`, `worker-reconciler`, `worker-liveness`, `lease-renewer`, `audit-retention`, `push-wakes` and `oidc-refresh`. A loop
 that is switched off (interval 0) counts as healthy. Event streams (the Wake Controller, Nexus worker events) have no
 ticks and are not covered.

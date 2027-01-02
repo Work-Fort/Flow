@@ -7,12 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +36,10 @@ type CatalogStub struct {
 	// swapped are bytes to serve in place of the bundle with a digest.
 	swapped map[string][]byte
 	secrets []string
+	// feed is the body of /advisories.json; nil answers 404.
+	feed []byte
+	// asked are the requests to the catalog.
+	asked []string
 }
 
 // NewCatalogStub starts a catalog without workflows, which is approved.
@@ -109,6 +115,7 @@ func (c *CatalogStub) Publish(id, version string, bundle []byte, extra map[strin
 	// Members that the digest doesn't cover.
 	hashed := maps.Clone(entry)
 	delete(hashed, "bundle_url")
+	delete(hashed, "security_scan")
 	entryDigest = sha256Digest(canonicalJSON(hashed))
 	if entry["bundle_url"] == nil {
 		entry["bundle_url"] = "/bundles/" + strings.TrimPrefix(bundleDigest, "sha256:") + ".json"
@@ -118,6 +125,22 @@ func (c *CatalogStub) Publish(id, version string, bundle []byte, extra map[strin
 	defer c.mu.Unlock()
 	c.entries[id], c.bundles[bundleDigest] = entry, bundle
 	return entryDigest, bundleDigest
+}
+
+// Advise publishes the advisories as the whole feed of the catalog.
+func (c *CatalogStub) Advise(advisories ...map[string]any) {
+	feed := canonicalJSON(map[string]any{"schema_version": 1, "generated_at": "2027-01-02T03:04:05Z", "advisories": append([]map[string]any{}, advisories...)})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.feed = feed
+}
+
+// Requests returns what the catalog, not Pylon, was asked: the method, the address, the
+// size of the body and If-None-Match.
+func (c *CatalogStub) Requests() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.asked)
 }
 
 // Withdraw takes the workflow id back. Its bundle stays where it is.
@@ -167,6 +190,17 @@ func (c *CatalogStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Get(h); v != "" {
 			c.secrets = append(c.secrets, h+": "+v)
 		}
+	}
+	c.asked = append(c.asked, fmt.Sprintf("%s %s %d %s", r.Method, r.URL.RequestURI(), r.ContentLength, r.Header.Get("If-None-Match")))
+	if r.URL.Path == "/advisories.json" && c.feed != nil {
+		etag := `"` + sha256Digest(c.feed) + `"`
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = w.Write(c.feed)
+		return
 	}
 	if id, ok := strings.CutPrefix(r.URL.Path, "/api/v1/workflows/"); ok && c.entries[id] != nil {
 		_ = json.NewEncoder(w).Encode(map[string]any{"workflow": map[string]any{"workflow": c.entries[id]}})

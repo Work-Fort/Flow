@@ -168,6 +168,10 @@ type ServerConfig struct {
 	// without Hive.
 	ModelIssueInterval time.Duration
 	ModelIssues        domain.ModelIssueSource
+	// AdvisoryInterval is how often the security advisories of CatalogSources are read
+	// and compared with the imported templates (<= 0 turns it off). Requires
+	// BackgroundCtx.
+	AdvisoryInterval time.Duration
 	// StaleSweepInterval is how often the item.stale rules of instances
 	// are checked; 0 disables them.
 	StaleSweepInterval time.Duration
@@ -450,11 +454,13 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	svc = svc.WithMedia(cfg.Media)
 	pub := publication.New(cfg.Store, actions, svc.TeamDirectory()).WithCheck(svc.CheckPeerPublication)
 	svc = svc.WithChangePublisher(pub)
+	advisories := workflow.TemplateAdvisories{Store: cfg.Store, Sources: cfg.CatalogSources, Catalog: cfg.WorkflowCatalog, Loops: cfg.Loops}
 
 	if cfg.BackgroundCtx != nil {
 		cfg.spawn(func() { svc.RunGitHubEvents(cfg.BackgroundCtx, cfg.GitHubEventsInterval) })
 		cfg.spawn(func() { svc.RunRuleSchedules(cfg.BackgroundCtx, cfg.RuleScheduleInterval) })
 		cfg.spawn(func() { svc.RunModelIssues(cfg.BackgroundCtx, cfg.ModelIssueInterval) })
+		cfg.spawn(func() { advisories.Run(cfg.BackgroundCtx, cfg.AdvisoryInterval) })
 		cfg.spawn(func() { svc.RunStaleSweep(cfg.BackgroundCtx, cfg.StaleSweepInterval) })
 		cfg.spawn(func() { svc.RunFleetPause(cfg.BackgroundCtx) })
 		svc.StartAutoStart(cfg.BackgroundCtx)
@@ -521,6 +527,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 	registerTemplateImportRoute(mux, workflow.TemplateImporter{
 		Store: cfg.Store, Sources: cfg.CatalogSources, Catalog: cfg.WorkflowCatalog, Evaluators: cfg.Evaluators, Version: cfg.Version,
 	}, authz)
+	registerTemplateAdvisoriesRoute(mux, advisories, authz)
 	registerInstanceRoutes(api, cfg.Store, svc, authz)
 	registerBoardRoutes(api, cfg.Store, authz)
 	registerWorkItemRoutes(api, cfg.Store, svc, authz)

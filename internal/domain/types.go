@@ -393,6 +393,7 @@ const (
 	AuditEventForgeUnapprovedMerge  AuditEventType = "forge_unapproved_merge"
 	AuditEventForgeHookFailed       AuditEventType = "forge_hook_failed"
 	AuditEventTemplateImported      AuditEventType = "template_imported"
+	AuditEventTemplateAdvisory      AuditEventType = "template_advisory"
 	AuditEventReleasePromoted       AuditEventType = "release_promoted"
 	AuditEventGitHubWebhookReceived AuditEventType = "github_webhook_received"
 	AuditEventGitHubPRSynced        AuditEventType = "github_pr_synced"
