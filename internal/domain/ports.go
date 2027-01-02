@@ -635,6 +635,9 @@ type WorkerSpec struct {
 	// the item left. Only a WorkerReleaser supports it. A launcher with several
 	// nodes returns ErrWorkspaceLost when that workspace is gone.
 	KeepWorkspace bool
+	// Recovery is the commit that an earlier, preempted worker of the item saved,
+	// if any. The worker gets it in its env; launchers ignore it.
+	Recovery *RecoveryPoint
 	// WorkspaceNode is the node of that earlier worker, and so of its workspace.
 	WorkspaceNode string
 	// ExcludedCandidates are routing candidate IDs that ran out of quota for

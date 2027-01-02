@@ -70,7 +70,7 @@ type workerHistory struct {
 	latest      *domain.AuditEvent
 	spawned     *domain.AuditEvent // latest worker_spawned
 	spawnFailed *domain.AuditEvent // latest worker_spawn_failed
-	death       *domain.AuditEvent // latest worker_exited / worker_reaped
+	death       *domain.AuditEvent // latest worker_exited / worker_reaped / worker_preempted
 	// deadSinceSpawn and stopped, the latest worker_stopped, describe the
 	// current generation.
 	deadSinceSpawn bool
@@ -90,7 +90,7 @@ func (h *workerHistory) add(e *domain.AuditEvent) {
 	switch e.Type {
 	case domain.AuditEventWorkerSpawned:
 		h.up = true
-	case domain.AuditEventWorkerExited, domain.AuditEventWorkerReaped, domain.AuditEventWorkerTornDown:
+	case domain.AuditEventWorkerExited, domain.AuditEventWorkerReaped, domain.AuditEventWorkerPreempted, domain.AuditEventWorkerTornDown:
 		h.up = false
 	}
 	switch e.Type {
@@ -100,7 +100,7 @@ func (h *workerHistory) add(e *domain.AuditEvent) {
 		h.spawnFailed, h.deadSinceSpawn, h.stopped = e, false, nil
 	case domain.AuditEventWorkerSpawnQueued:
 		h.deadSinceSpawn, h.stopped = false, nil
-	case domain.AuditEventWorkerExited, domain.AuditEventWorkerReaped:
+	case domain.AuditEventWorkerExited, domain.AuditEventWorkerReaped, domain.AuditEventWorkerPreempted:
 		h.death, h.deadSinceSpawn, h.crashed = e, true, true
 	case domain.AuditEventWorkerStopped:
 		h.stopped = e
@@ -184,7 +184,7 @@ type WorkerInfo struct {
 	// waiting_for_runtime (Nexus cannot be reached),
 	// waiting_for_person (a person is assigned), spawn_failed,
 	// start_pending (a start is running, or Flow runs it again after a restart),
-	// exited, reaped, stopped, torn_down, missing or unknown (runtime unreachable).
+	// exited, reaped, preempted, stopped, torn_down, missing or unknown (runtime unreachable).
 	State string               `json:"state"`
 	Live  *domain.WorkerStatus `json:"live,omitempty"`
 	// ToolVM is the VM in which the worker's tools run, if it has one. Only
@@ -225,6 +225,12 @@ type WorkerInfo struct {
 	CrashLogSavedAt *time.Time `json:"crash_log_saved_at,omitempty"`
 	// CrashLogError says why no crash log was saved.
 	CrashLogError string `json:"crash_log_error,omitempty"`
+	// Checkpoint says what became of the unpushed work of the latest worker that
+	// ended, if its host was taken away.
+	Checkpoint *domain.Checkpoint `json:"checkpoint,omitempty"`
+	// Recovery is the commit that the item's next worker is told to go on from, if an
+	// earlier one saved its work. Only InspectItemWorker sets it.
+	Recovery *domain.RecoveryPoint `json:"recovery,omitempty"`
 
 	// WaitingForBlockers are the open blockers of an item that is in a worker
 	// step without a worker. Only InspectItemWorker sets it.
@@ -309,7 +315,7 @@ type WorkerQueueInfo struct {
 	SlotShare    int `json:"slot_share,omitempty"`
 }
 
-// deathPayload is the payload of worker_exited / worker_reaped.
+// deathPayload is the payload of worker_exited / worker_reaped / worker_preempted.
 type deathPayload struct {
 	WorkItemID string     `json:"work_item_id"`
 	VMName     string     `json:"vm_name,omitempty"`
@@ -340,6 +346,7 @@ type deathPayload struct {
 	// SignInShare is the folder of the routed account that needs a sign-in
 	// (exit WorkerExitSignInRejected); the item's next worker skips it.
 	SignInShare string `json:"sign_in_share,omitempty"`
+	preemption
 }
 
 func timePtr(t time.Time) *time.Time {
@@ -397,7 +404,7 @@ func (s *Service) buildWorkerState(ctx context.Context, cfg runtimeInstanceConfi
 		info.LastExitCode, info.ExitReason = p.ExitCode, p.ExitReason
 		info.ExitedAt = timePtr(e.OccurredAt)
 		info.CrashLogAvailable, info.CrashLogError = p.LogTail != "", p.LogError
-		info.CrashLogSavedAt = p.LogSavedAt
+		info.CrashLogSavedAt, info.Checkpoint = p.LogSavedAt, p.Checkpoint
 	}
 	info.WorkSave = h.savedWork()
 	if e := h.stopped; e != nil {
@@ -610,6 +617,11 @@ func (s *Service) InspectItemWorker(ctx context.Context, workItemID string) (*Wo
 	}
 	if info.Runs, err = s.store.ListWorkerRuns(ctx, item.ID); err != nil {
 		return nil, err
+	}
+	if past, err := s.preemptions(ctx, item, workerStepKeys(tmpl, cfg)); err != nil {
+		return nil, err
+	} else {
+		info.Recovery = past.recovery
 	}
 	info.WipBranch = s.wipBranch(ctx, inst, cfg, item)
 	info.ToolVM = s.toolVMInfo(ctx, cfg, item)
@@ -884,8 +896,14 @@ func (s *Service) sweepWorkers(ctx context.Context, unattributed *domain.WorkerE
 // HandleWorkerEvent checks the worker a runtime event is about at once. An
 // event that names no work item triggers a full sweep.
 func (s *Service) HandleWorkerEvent(ctx context.Context, ev domain.WorkerEvent) {
-	if err := s.NexusVMStopped(ctx, ev.VMID); err != nil {
-		log.Warn("worker event: VM stop not recorded", "vm", ev.VMID, "err", err)
+	if ev.FortID != "" && ev.FortID != s.fortID {
+		log.Warn("worker event ignored: it is not about this Fort", "vm", ev.VMID, "type", ev.Type)
+		return
+	}
+	if !ev.Announced() { // otherwise it may still run
+		if err := s.NexusVMStopped(ctx, ev.VMID); err != nil {
+			log.Warn("worker event: VM stop not recorded", "vm", ev.VMID, "err", err)
+		}
 	}
 	if s.workers == nil || s.workers.inspector == nil {
 		return
@@ -923,6 +941,12 @@ func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.Workflow
 		return
 	}
 	spawnID := h.spawned.ID
+	if ev != nil {
+		if why := s.eventMisdirected(ctx, ev, item.ID, h.spawned); why != "" {
+			log.Warn("worker event ignored", "work_item", item.ID, "vm", ev.VMID, "type", ev.Type, "reason", why)
+			return
+		}
+	}
 	if ev != nil && !eventIsStale(ev, h.spawned) {
 		w.noteEvent(item.ID, spawnID, *ev)
 	}
@@ -961,7 +985,8 @@ func (s *Service) checkWorkerLiveness(ctx context.Context, inst *domain.Workflow
 // worker generation that was found dead is still current, snapshots the
 // crash log, records worker_exited/worker_reaped, removes the VM and clones
 // (never the master drives) and posts one notice. A worker whose provider
-// rejected its key is handled by requeueRejectedWorker instead.
+// rejected its key is handled by requeueRejectedWorker instead, and one whose host
+// was taken away by resumePreempted.
 func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowInstance, cfg runtimeInstanceConfig, itemID, spawnID string) {
 	item, err := s.store.GetWorkItem(ctx, itemID)
 	if err != nil {
@@ -991,6 +1016,9 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	}
 	if missing && s.workers.awaitReason(itemID, spawnID) {
 		return // stopped a moment ago and removed since; the sweep comes back
+	}
+	if !missing && domain.WorkerPreempted(st.ExitReason) && s.workers.awaitReason(itemID, spawnID) {
+		return // its checkpoint receipt comes with the event; the sweep comes back
 	}
 	if missing {
 		if _, err := s.store.GetQueuedSpawn(ctx, itemID); err == nil {
@@ -1049,6 +1077,9 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 		s.failoverExhaustedWorker(ctx, inst, cfg, item, typ, p, route)
 		return
 	}
+	if !signInRejected && !limitReached && s.notePreemption(&p) && s.resumePreempted(ctx, inst, cfg, item, node, &p, route) {
+		return
+	}
 
 	// Persist the teardown first so a crash from here on still removes the
 	// VM and clones; then record the death, which is the dedup marker.
@@ -1082,6 +1113,9 @@ func (s *Service) handleWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	if p.ExitReason != "" {
 		details = append(details, "reason: "+chatReason(p.ExitReason, p.Node))
 	}
+	if p.Preempted {
+		details = append(details, fmt.Sprintf("its host was taken away %d times in a row, so Flow does not start it again by itself", p.Preemptions))
+	}
 	if len(details) > 0 {
 		what += " (" + strings.Join(details, ", ") + ")"
 	}
@@ -1102,7 +1136,11 @@ func (s *Service) recordWorkerDeath(ctx context.Context, inst *domain.WorkflowIn
 	_ = s.endLeases(ctx, p.WorkItemID)
 	s.recordAudit(ctx, inst, domain.AuditEvent{Type: typ, WorkflowID: inst.ID, Payload: mustMarshalJSON(p)})
 	s.endStartedRun(ctx, p.WorkItemID, runEndOfDeath(p))
-	s.metrics.WorkerExited(inst.ID, domain.WorkerExitReason(p.ExitCode, p.RuntimeEvent == domain.WorkerEventReaped))
+	reason := domain.WorkerExitReason(p.ExitCode, p.RuntimeEvent == domain.WorkerEventReaped)
+	if p.Preempted {
+		reason = domain.WorkerExitReasonPreempted
+	}
+	s.metrics.WorkerExited(inst.ID, reason)
 }
 
 // snapshotWorkerLogs returns the tail of a worker's logs, at most maxLines lines

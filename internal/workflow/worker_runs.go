@@ -27,21 +27,32 @@ const (
 	EnvProjectID = "FLOW_PROJECT_ID"
 )
 
+// EnvRecoveryBranch and EnvRecoveryCommit name the commit that an earlier worker of
+// the item pushed when its host was taken away. They are not set if there is none.
+const (
+	EnvRecoveryBranch = "FLOW_RECOVERY_BRANCH"
+	EnvRecoveryCommit = "FLOW_RECOVERY_COMMIT"
+)
+
 // reservedRunEnv are the variables that say which run a worker is, and what
 // Flow and the worker's runner know about it. No config may set them.
-var reservedRunEnv = []string{EnvWorkerRunID, EnvTeamID, EnvProjectID, domain.EnvIsolatedTranscripts, domain.EnvAllotSingleRun}
+var reservedRunEnv = []string{EnvWorkerRunID, EnvTeamID, EnvProjectID, EnvRecoveryBranch, EnvRecoveryCommit, domain.EnvIsolatedTranscripts, domain.EnvAllotSingleRun}
 
 // withRunOf gives spec the run of start, in its env too, over anything that was
 // configured. domain.EnvIsolatedTranscripts is left to the launcher, which knows
 // what it mounts.
 func withRunOf(spec, start domain.WorkerSpec) domain.WorkerSpec {
-	env := make(map[string]string, len(spec.Env)+3)
+	env := make(map[string]string, len(spec.Env)+5)
 	maps.Copy(env, spec.Env)
 	for _, k := range reservedRunEnv {
 		delete(env, k)
 	}
-	spec.RunID, spec.TeamID, spec.ProjectID = start.RunID, start.TeamID, start.ProjectID
-	for k, v := range map[string]string{EnvWorkerRunID: spec.RunID, EnvTeamID: spec.TeamID, EnvProjectID: spec.ProjectID} {
+	spec.RunID, spec.TeamID, spec.ProjectID, spec.Recovery = start.RunID, start.TeamID, start.ProjectID, start.Recovery
+	set := map[string]string{EnvWorkerRunID: spec.RunID, EnvTeamID: spec.TeamID, EnvProjectID: spec.ProjectID}
+	if r := spec.Recovery; r != nil {
+		set[EnvRecoveryBranch], set[EnvRecoveryCommit] = r.Branch, r.CommitSHA
+	}
+	for k, v := range set {
 		if v != "" {
 			env[k] = v
 		}
@@ -220,7 +231,10 @@ func runEndOfMove(tmpl *domain.WorkflowTemplate, fromStepID, toStepID, transitio
 
 func runEndOfDeath(p deathPayload) domain.WorkerRunEnd {
 	end := domain.WorkerRunEnd{Outcome: domain.WorkerRunCrashed, EndedAt: p.StoppedAt, ExitCode: p.ExitCode, Reason: p.ExitReason}
-	if timedOut(p) {
+	switch {
+	case p.Preempted:
+		end.Outcome = domain.WorkerRunPreempted
+	case timedOut(p):
 		end.Outcome = domain.WorkerRunTimeout
 	}
 	return end

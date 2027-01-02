@@ -76,3 +76,21 @@ func TestDecodeWorkerEvent_OlderNamesAndUnreadable(t *testing.T) {
 		t.Fatalf("log has the body: %q", out)
 	}
 }
+
+func TestDecodeWorkerEvent_Preemption(t *testing.T) {
+	d := &Driver{}
+	ev, ok := d.decodeWorkerEvent("n", "exited", []byte(`{"type":"exited","vmId":"vm-1","vmName":"worker-wi-9","exitCode":143,"reason":"cloud_interrupted",
+		"metadata":{"fort_id":"fort_a","worker_run_id":"run_1","spawn_attempt_id":"spa_1",
+		"checkpoint_receipt":{"status":"pushed","work_item_id":"wi_9","branch":"wip/wi_9","commit_sha":"abc","saved_at":"2027-01-02T10:00:00Z"}}}`))
+	if !ok || !ev.Preempted() || ev.Announced() || ev.FortID != "fort_a" || ev.RunID != "run_1" || ev.SpawnAttemptID != "spa_1" {
+		t.Fatalf("event = %+v, %v", ev, ok)
+	}
+	if r := ev.Checkpoint; r == nil || r.Status != "pushed" || r.WorkItemID != "wi_9" || r.Branch != "wip/wi_9" || r.CommitSHA != "abc" {
+		t.Errorf("receipt = %+v", r)
+	}
+	// A malformed receipt saves nothing, and the event still counts.
+	ev, ok = d.decodeWorkerEvent("n", "vm.preempted", []byte(`{"vmId":"vm-1","vmName":"worker-wi-9","metadata":{"checkpoint_receipt":{"status":1,"work_item_id":"wi_9"}}}`))
+	if !ok || !ev.Preempted() || !ev.Announced() || domain.VerifyCheckpoint(ev.Checkpoint, "wi_9").Status != domain.CheckpointUnverified {
+		t.Errorf("event = %+v, %v", ev, ok)
+	}
+}

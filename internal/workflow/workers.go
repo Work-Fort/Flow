@@ -603,12 +603,7 @@ func (s *Service) forgetStart(ctx context.Context, itemID, token string) {
 	if err := s.store.DeleteQueuedSpawnToken(context.WithoutCancel(ctx), itemID, token); err != nil {
 		log.Warn("worker start record not removed; the start is checked again after a restart", "work_item", itemID, "err", err)
 	}
-	w := s.workers
-	w.mu.Lock()
-	if w.starting[itemID] == token {
-		delete(w.starting, itemID)
-	}
-	w.mu.Unlock()
+	s.workers.disownStart(itemID, token)
 }
 
 // ownsStart reports whether an operation of this process runs the start q.
@@ -1071,6 +1066,9 @@ func (s *Service) workerSpawned(ctx context.Context, inst *domain.WorkflowInstan
 	if spec.AgentProvider != "" {
 		payload["agent_provider"] = spec.AgentProvider
 		payload["agent_provider_id"], payload["agent_provider_generation"] = spec.AgentProviderID, spec.AgentProviderGeneration
+	}
+	if spec.Recovery != nil {
+		payload["recovery"] = spec.Recovery
 	}
 	if spec.TraceAttemptID != "" {
 		payload["trace_attempt_id"] = spec.TraceAttemptID

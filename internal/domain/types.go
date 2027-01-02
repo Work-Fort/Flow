@@ -424,6 +424,10 @@ const (
 	// AuditEventWorkerReaped records a worker that disappeared (reaped by the
 	// runtime or removed externally) while its work item still needed it.
 	AuditEventWorkerReaped AuditEventType = "worker_reaped"
+	// AuditEventWorkerPreempted records, instead of the two above, a worker whose
+	// host was reclaimed or drained and that Flow starts again by itself. The
+	// payload says what is known about its unpushed work.
+	AuditEventWorkerPreempted AuditEventType = "worker_preempted"
 	// AuditEventWorkerRestarted and AuditEventWorkerStopped record operator
 	// actions; a stop suppresses silent-death notices until the next spawn.
 	AuditEventWorkerRestarted AuditEventType = "worker_restarted"
@@ -557,7 +561,7 @@ const (
 // history.
 var WorkerLifecycleEvents = []AuditEventType{
 	AuditEventWorkerSpawned, AuditEventWorkerSpawnFailed, AuditEventWorkerSpawnQueued, AuditEventWorkerTornDown,
-	AuditEventWorkerExited, AuditEventWorkerReaped, AuditEventWorkerRestarted, AuditEventWorkerStopped,
+	AuditEventWorkerExited, AuditEventWorkerReaped, AuditEventWorkerPreempted, AuditEventWorkerRestarted, AuditEventWorkerStopped,
 }
 
 // AuditEvent is a single durable record of an agent-pool lifecycle

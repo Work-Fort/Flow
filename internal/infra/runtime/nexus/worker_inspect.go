@@ -19,6 +19,7 @@ import (
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"github.com/Work-Fort/Proto/wire"
 	"github.com/charmbracelet/log"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/feedlog"
@@ -412,11 +413,38 @@ func parseSSE(r io.Reader, fn func(eventType string, data []byte) bool) error {
 	return sc.Err()
 }
 
-// decodeWorkerEvent maps one Nexus VM event to a WorkerEvent; only exited and
-// reaped events of worker VMs pass. Events are read with their Proto type
-// (workfort.nexus.v1.VmEvent, sent by Nexus as ProtoJSON); the names older
-// Nexus nodes used (name, last_exit_code, exit_reason, time, Unix-second
-// timestamps) are still read. An event that can't be read is logged.
+// Keys of VmEvent.metadata that bind an event to one worker and carry the receipt
+// for its unpushed work. Proto has no fields for them.
+const (
+	metaFortID         = "fort_id"
+	metaWorkerRunID    = "worker_run_id"
+	metaSpawnAttemptID = "spawn_attempt_id"
+	metaCheckpoint     = "checkpoint_receipt"
+)
+
+// addEventMetadata adds what an event's metadata says about the worker. A value
+// that is not text counts as empty, so a malformed receipt fails its check
+// (domain.VerifyCheckpoint).
+func addEventMetadata(ev *domain.WorkerEvent, meta *structpb.Struct) {
+	text := func(s *structpb.Struct, key string) string {
+		return strings.TrimSpace(s.GetFields()[key].GetStringValue())
+	}
+	ev.FortID, ev.RunID, ev.SpawnAttemptID = text(meta, metaFortID), text(meta, metaWorkerRunID), text(meta, metaSpawnAttemptID)
+	receipt := meta.GetFields()[metaCheckpoint].GetStructValue()
+	if receipt == nil {
+		return
+	}
+	ev.Checkpoint = &domain.CheckpointReceipt{
+		Status: text(receipt, "status"), WorkItemID: text(receipt, "work_item_id"), Branch: text(receipt, "branch"),
+		CommitSHA: text(receipt, "commit_sha"), Reason: text(receipt, "reason"), SavedAt: text(receipt, "saved_at"),
+	}
+}
+
+// decodeWorkerEvent maps one Nexus VM event to a WorkerEvent; only exited,
+// reaped, preempted and interrupted events of worker VMs pass. Events are read
+// with their Proto type (workfort.nexus.v1.VmEvent, sent by Nexus as ProtoJSON);
+// the names older Nexus nodes used (name, last_exit_code, exit_reason, time,
+// Unix-second timestamps) are still read. An event that can't be read is logged.
 func (d *Driver) decodeWorkerEvent(node, eventType string, data []byte) (domain.WorkerEvent, bool) {
 	var m nexusv1.VmEvent
 	protoErr := wire.Unmarshal(data, &m)
@@ -448,7 +476,9 @@ func (d *Driver) decodeWorkerEvent(node, eventType string, data []byte) (domain.
 	if protoErr != nil {
 		feedlog.Unparsed(feedlog.NexusVMEvents, typ, protoErr, "node", node)
 	}
-	if typ != domain.WorkerEventExited && typ != domain.WorkerEventReaped {
+	switch typ {
+	case domain.WorkerEventExited, domain.WorkerEventReaped, domain.WorkerEventPreempted, domain.WorkerEventInterrupted:
+	default:
 		return domain.WorkerEvent{}, false
 	}
 	vmID := firstNonEmpty(m.GetVmId(), raw.VMID)
@@ -478,6 +508,7 @@ func (d *Driver) decodeWorkerEvent(node, eventType string, data []byte) (domain.
 	case raw.Time.t != nil:
 		ev.Timestamp = *raw.Time.t
 	}
+	addEventMetadata(&ev, m.GetMetadata())
 	return ev, true
 }
 

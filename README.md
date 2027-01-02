@@ -678,6 +678,25 @@ gets 90 seconds, instead of the usual 10, to commit and push it to the branch `w
 - The push itself needs a worker image whose Adjutant saves work when it is asked to stop. Flow has no other way to
   rescue unpushed work.
 
+#### Workers whose host is taken away
+
+A cloud host can be reclaimed, or a node drained, while a worker runs on it. If Nexus reports such an exit (`preempted`,
+`interrupted` or `cloud_interrupted`), Flow starts the worker again by itself, once per worker, on any node and in a fresh
+workspace. Crashes, memory and time limits, and rejected accounts are handled as before, and a worker that someone stopped
+stays stopped.
+
+- After 5 such exits in a row Flow reports the next one like a crash and leaves the restart to you. A restart by a person,
+  or the item leaving its worker steps, starts the count anew.
+- The `worker_preempted` audit event has the `checkpoint`: what the worker's receipt says about its unpushed work. Its
+  `status` is `pushed`, `clean`, `failed`, or `unverified` if there is no valid receipt. Only `pushed` means that work was
+  saved.
+- The next worker gets the latest commit known to be saved as `FLOW_RECOVERY_BRANCH` and `FLOW_RECOVERY_COMMIT`, until the
+  item leaves its worker steps. `flow items worker inspect <item>` shows both as `CHECKPOINT` and `RECOVERY` (JSON
+  `checkpoint`, `recovery`).
+- Flow reads the receipt from `metadata.checkpoint_receipt` of the Nexus VM event, in the format of Adjutant's
+  `ADJUTANT_CHECKPOINT_RECEIPT_FILE`. The event can also have `metadata.fort_id`, `worker_run_id` and `spawn_attempt_id`;
+  Flow ignores an event in which one of them is not its own (`--fort-id`) or not the current worker's.
+
 #### Agent providers
 
 An agent provider is a model service and the API key or sign-in workers use for it. Flow stores providers in its
@@ -3271,7 +3290,7 @@ only.
 
 There are also the standard `go_*` and `process_*` metrics. `instance` and `step` are keys (the ID where an object has
 no key), never titles, people or channels. `reason` is one of `exit_0`, `exit_255`, `exit_other`, `sign_in_rejected`,
-`limit_reached`, `reaped` (removed by the runtime) and `unknown` (gone without an exit code). Counters start at 0 when
+`limit_reached`, `reaped` (removed by the runtime), `preempted` (its host was taken away) and `unknown` (gone without an exit code). Counters start at 0 when
 Flow starts. While the database is down, the metrics per instance are missing and the rest is still served.
 
 ### Usage ranges

@@ -290,7 +290,7 @@ func (s *Service) launchWorker(ctx context.Context, spec domain.WorkerSpec, runn
 	if spec, err = s.addPendingRun(ctx, spec, runningVM); err != nil {
 		return domain.WorkerHandle{}, spec, err
 	}
-	spec = withSpawnAttempt(spec)
+	spec = withSpawnAttempt(s.withRecovery(ctx, spec))
 	started, attempt := false, spec.SpawnAttemptID
 	spec.BeforeStart = func(ctx context.Context, at domain.WorkerPlacement) {
 		started = true

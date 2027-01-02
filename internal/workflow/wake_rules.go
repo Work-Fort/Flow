@@ -451,7 +451,7 @@ func (s *Service) RunStaleSweep(ctx context.Context, interval time.Duration) {
 }
 
 // exitedWorkerStates are the worker states of a worker that is gone.
-var exitedWorkerStates = []string{"exited", "reaped", "missing", "spawn_failed"}
+var exitedWorkerStates = []string{"exited", "reaped", "preempted", "missing", "spawn_failed"}
 
 // SweepStaleItems fires the item.stale rules of every active instance for the
 // active items that have been without activity, or without a worker, for

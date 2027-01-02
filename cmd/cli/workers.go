@@ -59,6 +59,8 @@ type workerVM struct {
 	ExitReason      string          `json:"exit_reason,omitempty"`
 	ExitedAt        *time.Time      `json:"exited_at,omitempty"`
 	SavedLog        *workerLogVM    `json:"saved_log,omitempty"`
+	Checkpoint      *checkpointVM   `json:"checkpoint,omitempty"`
+	Recovery        *recoveryVM     `json:"recovery,omitempty"`
 	WorkSave        *workerSaveVM   `json:"work_save,omitempty"`
 	WipBranch       *workerWipVM    `json:"wip_branch,omitempty"`
 	OperatorStopped bool            `json:"operator_stopped"`
@@ -120,6 +122,22 @@ type workerLogVM struct {
 	WorkerEnded string     `json:"worker_ended"`
 	SavedAt     *time.Time `json:"saved_at,omitempty"`
 	Error       string     `json:"error,omitempty"`
+}
+
+// checkpointVM mirrors checkpoint in GET /v1/items/{id}/worker.
+type checkpointVM struct {
+	Status    string     `json:"status"`
+	Branch    string     `json:"branch,omitempty"`
+	CommitSHA string     `json:"commit_sha,omitempty"`
+	Reason    string     `json:"reason,omitempty"`
+	SavedAt   *time.Time `json:"saved_at,omitempty"`
+}
+
+// recoveryVM mirrors recovery in GET /v1/items/{id}/worker.
+type recoveryVM struct {
+	Branch    string     `json:"branch"`
+	CommitSHA string     `json:"commit_sha"`
+	SavedAt   *time.Time `json:"saved_at,omitempty"`
 }
 
 // workerSaveVM says whether an operator-stopped worker pushed its unpushed work.
@@ -462,6 +480,12 @@ func newItemsWorkerInspectCmd(opts *cliOptions) *cobra.Command {
 			row("EXIT_REASON", w.ExitReason)
 			if w.ExitedAt != nil {
 				row("EXITED", fmtTime(w.ExitedAt))
+			}
+			if c := w.Checkpoint; c != nil {
+				row("CHECKPOINT", strings.TrimSuffix(c.Status+": "+oneLine(c.Reason, 300), ": "))
+			}
+			if r := w.Recovery; r != nil {
+				row("RECOVERY", r.Branch+" "+r.CommitSHA)
 			}
 			if l := w.SavedLog; l != nil {
 				what := strings.TrimSuffix("none: "+oneLine(l.Error, 300), ": ")
