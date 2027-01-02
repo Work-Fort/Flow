@@ -4,8 +4,8 @@
 import { For, Show } from 'solid-js';
 import { adoptStyles } from '../lib/adopt-styles';
 import { formatDateTime, formatLastSeen } from '../lib/datetime';
-import { initials } from '../lib/media';
-import type { MentionProfile, PersonProfile, PresenceStatus } from '../lib/sharkfin-presence';
+import type { MentionProfile, PersonProfile } from '../lib/sharkfin-presence';
+import { PrincipalAvatar } from './principal-avatar';
 
 // A mention can be bold, in italics or in a heading: its card is not.
 const CSS = `
@@ -63,21 +63,42 @@ const CSS = `
 }
 `;
 
-const STATUS: Record<PresenceStatus, string> = { online: 'Online', away: 'Away', offline: 'Offline' };
+const isBot = (type: string) => type === 'service' || type === 'bot';
+
+interface Presence {
+  dot: 'online' | 'away' | 'offline';
+  label: string;
+}
+
+/** The dot and the word for somebody's state, the same as in Chat. */
+function presence(p: PersonProfile): Presence {
+  if (p.type === 'agent') {
+    // Waking comes first: an agent that starts may not be connected yet.
+    if (p.state === 'waking') return { dot: 'offline', label: 'Waking' };
+    if (!p.online) return { dot: 'offline', label: 'Offline' };
+    if (p.state === 'working' || p.state === 'active') return { dot: 'online', label: 'Working' };
+    // Connected without a state is idle too.
+    return { dot: 'away', label: 'Idle' };
+  }
+  if (!p.online) return { dot: 'offline', label: 'Offline' };
+  if (!isBot(p.type) && (p.state === 'idle' || p.state === 'away')) return { dot: 'away', label: 'Away' };
+  return { dot: 'online', label: 'Online' };
+}
 
 /** The mark of what somebody is, as in Chat. */
 function TypeBadge(props: { type: string }) {
-  const bot = () => props.type === 'service' || props.type === 'bot';
+  const bot = () => isBot(props.type);
   const agent = () => props.type === 'agent';
   return (
-    <void-badge size="sm" variant="outline" color={agent() ? 'info' : bot() ? 'warning' : 'success'}>
-      {agent() ? 'Agent' : bot() ? 'bot' : 'user'}
+    <void-badge size="sm" variant="outline" color={agent() ? 'info' : bot() ? 'warning' : undefined}>
+      {agent() ? 'agent' : bot() ? 'bot' : 'user'}
     </void-badge>
   );
 }
 
 function Person(props: { profile: PersonProfile }) {
   const p = () => props.profile;
+  const shown = () => presence(p());
   const details = () =>
     [
       { label: 'Model', value: p().model },
@@ -86,16 +107,16 @@ function Person(props: { profile: PersonProfile }) {
   return (
     <>
       <div class="flow-profile-card__head">
-        <void-avatar size="sm" initials={initials(p().username)} alt="" aria-hidden="true"></void-avatar>
+        <PrincipalAvatar name={p().username} />
         <span class="flow-profile-card__name">{p().username}</span>
         <TypeBadge type={p().type} />
       </div>
       <Show when={p().heldHandle}>
         <div class="flow-profile-card__muted">Holds @{p().heldHandle}</div>
       </Show>
-      <div class="flow-profile-card__status" data-status={p().status}>
-        <void-status-dot status={p().status} aria-hidden="true"></void-status-dot>
-        <span>{STATUS[p().status]}</span>
+      <div class="flow-profile-card__status" data-status={shown().dot}>
+        <void-status-dot status={shown().dot} aria-hidden="true"></void-status-dot>
+        <span>{shown().label}</span>
         <Show when={p().workItem}>
           <span class="flow-profile-card__work-item">{p().workItem}</span>
         </Show>
