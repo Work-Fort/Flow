@@ -9,10 +9,13 @@
 // Runs on the main thread over text of any length, so every scan is linear
 // (or bounded) and nesting is capped.
 
+import { splitMentions } from './mentions';
+
 export type Inline =
   | { t: 'text'; v: string }
   | { t: 'br' }
   | { t: 'code'; v: string }
+  | { t: 'mention'; name: string }
   | { t: 'em' | 'strong' | 'del'; c: Inline[] }
   | { t: 'link'; href: string; external: boolean; c: Inline[] };
 
@@ -153,6 +156,17 @@ function trimUrl(url: string): string {
     else if (!/[?!.,:;*_~'"\]]/.test(c)) break;
   }
   return url.slice(0, end);
+}
+
+/** Finds the mentions in text. A link keeps its text whole, and code is no text. */
+function withMentions(list: Inline[]): Inline[] {
+  return list.flatMap((n, i): Inline[] => {
+    if (n.t === 'text') {
+      const atStart = i === 0 || list[i - 1].t === 'br';
+      return splitMentions(n.v, atStart).map((s): Inline => ('mention' in s ? { t: 'mention', name: s.mention } : { t: 'text', v: s.text }));
+    }
+    return n.t === 'em' || n.t === 'strong' || n.t === 'del' ? [{ ...n, c: withMentions(n.c) }] : [n];
+  });
 }
 
 /** Parses the inline Markdown of one block. */
@@ -347,7 +361,7 @@ export function parseInline(s: string): Inline[] {
     text(c);
     i++;
   }
-  return settle(out);
+  return withMentions(settle(out));
 }
 
 // --- blocks ---------------------------------------------------------------

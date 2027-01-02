@@ -4,6 +4,7 @@
 import { createMemo } from 'solid-js';
 import { Dynamic, type JSX } from '@solidjs/web';
 import { parseMarkdown, safeLink, type Block, type Inline, type ListItem } from '../lib/markdown';
+import { MentionChip } from './mention-chip';
 
 /** Above this, text is shown as written: rendering it would stall the page. */
 const MAX_LENGTH = 200_000;
@@ -77,6 +78,8 @@ export function Markdown(props: Props) {
           return <br />;
         case 'code':
           return <code>{n.v}</code>;
+        case 'mention':
+          return <MentionChip name={n.name} />;
         case 'em':
           return <em>{inline(n.c)}</em>;
         case 'strong':
