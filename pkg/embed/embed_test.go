@@ -443,15 +443,24 @@ func TestReloadPolicy(t *testing.T) {
 func TestStartFails(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*embed.Config){
-		"no DSN":            func(c *embed.Config) { c.DatabaseDSN = " " },
-		"two databases":     func(c *embed.Config) { c.DSN = "other.db" },
-		"bad policy":        func(c *embed.Config) { c.PolicyContent = `{"flow": 1}` },
-		"two policies":      func(c *embed.Config) { c.PolicyFile = "policy.hujson" },
-		"no policy file":    func(c *embed.Config) { c.PolicyContent, c.PolicyFile = "", "/nonexistent/policy.hujson" },
-		"issuers alone":     func(c *embed.Config) { c.ExtraIssuers = []embed.Issuer{{URL: "https://issuer.invalid"}} },
-		"secret alone":      func(c *embed.Config) { c.MediaSigningSecret = "x" },
-		"bad nexus url":     func(c *embed.Config) { c.Nexus = &embed.Nexus{URLs: []string{"nexus"}} },
-		"bad nexus timeout": func(c *embed.Config) { c.Nexus = &embed.Nexus{WorkerTimeout: time.Millisecond} },
+		"no DSN":         func(c *embed.Config) { c.DatabaseDSN = " " },
+		"two databases":  func(c *embed.Config) { c.DSN = "other.db" },
+		"bad policy":     func(c *embed.Config) { c.PolicyContent = `{"flow": 1}` },
+		"two policies":   func(c *embed.Config) { c.PolicyFile = "policy.hujson" },
+		"no policy file": func(c *embed.Config) { c.PolicyContent, c.PolicyFile = "", "/nonexistent/policy.hujson" },
+		"issuers alone":  func(c *embed.Config) { c.ExtraIssuers = []embed.Issuer{{URL: "https://issuer.invalid"}} },
+		"secret alone":   func(c *embed.Config) { c.MediaSigningSecret = "x" },
+		"two media stores": func(c *embed.Config) {
+			c.MediaInDatabase, c.MediaSigningSecret, c.MediaS3 = true, "x", &embed.MediaS3Config{Endpoint: "https://s3.invalid", Bucket: "b"}
+		},
+		"media alone": func(c *embed.Config) { c.MediaInDatabase = true },
+		"no bucket":   func(c *embed.Config) { c.MediaSigningSecret, c.MediaS3 = "x", &embed.MediaS3Config{} },
+		"direct, no keys": func(c *embed.Config) {
+			c.MediaSigningSecret, c.MediaS3 = "x", &embed.MediaS3Config{Endpoint: "https://s3.invalid", Bucket: "b", Direct: true}
+		},
+		"negative upload limit": func(c *embed.Config) { c.MediaMaxUploadBytes = -1 },
+		"bad nexus url":         func(c *embed.Config) { c.Nexus = &embed.Nexus{URLs: []string{"nexus"}} },
+		"bad nexus timeout":     func(c *embed.Config) { c.Nexus = &embed.Nexus{WorkerTimeout: time.Millisecond} },
 		"bad OIDC CA": func(c *embed.Config) {
 			c.OIDCIssuer, c.OIDCClientCAFile = "https://issuer.invalid", "/nonexistent/ca.pem"
 		},

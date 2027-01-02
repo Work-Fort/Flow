@@ -63,3 +63,13 @@ func TestWorkItemMedia(t *testing.T) {
 func TestModelIssueRules(t *testing.T) {
 	storetest.RunModelIssueRules(t, openTestStore)
 }
+
+func TestAttachmentUploads(t *testing.T) {
+	s := openTestStore(t)
+	db, err := sql.Open("pgx", dsn(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	storetest.RunAttachmentUploads(t, db, s)
+}

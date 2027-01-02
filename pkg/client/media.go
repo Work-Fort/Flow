@@ -4,11 +4,15 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -134,28 +138,151 @@ func (c *APIClient) GetAttachment(ctx context.Context, itemID, attachmentID stri
 }
 
 // OpenAttachment opens the bytes of a, from GetAttachment or ListAttachments,
-// through its signed download URL. ctx bounds the download; the caller closes
-// the reader.
+// through its signed download URL, also when they are in an object storage. ctx
+// bounds the download; the caller closes the reader.
 func (c *APIClient) OpenAttachment(ctx context.Context, a *Attachment) (io.ReadCloser, error) {
-	// The URL is relative to Flow's base URL. Anything else could send the
-	// caller's credentials to another host.
-	if !strings.HasPrefix(a.DownloadURL, "/") {
-		return nil, fmt.Errorf("attachment %s has no download URL relative to Flow", a.ID)
+	// The caller's credentials are for Flow only, so they go to no other address.
+	target := a.DownloadURL
+	if strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "//") {
+		resp, err := c.stream(ctx, target, "*/*", func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse })
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusOK {
+			return resp.Body, nil
+		}
+		_ = resp.Body.Close()
+		to, err := resp.Location()
+		if resp.StatusCode < 300 || err != nil {
+			return nil, fmt.Errorf("download attachment %s: unexpected status %d", a.ID, resp.StatusCode)
+		}
+		target = to.String()
+	} else if !strings.HasPrefix(target, "https://") {
+		return nil, fmt.Errorf("attachment %s has no download URL", a.ID)
 	}
-	resp, err := c.Stream(ctx, a.DownloadURL, "*/*")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("download attachment %s: bad URL", a.ID)
+	}
+	resp, err := c.doStorage(req)
+	if err != nil {
+		return nil, fmt.Errorf("download attachment %s: %w", a.ID, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("download attachment %s: unexpected status %d", a.ID, resp.StatusCode)
+		return nil, fmt.Errorf("download attachment %s: unexpected status %d of the object storage", a.ID, resp.StatusCode)
 	}
 	return resp.Body, nil
 }
 
+// doStorage sends a request to the object storage, without any credentials of the
+// caller. Its errors don't have the URL, which is a secret.
+func (c *APIClient) doStorage(req *http.Request) (*http.Response, error) {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if c.opts != nil && c.opts.CACert != "" {
+		// The storage may have a public certificate or one of the same CA as Flow.
+		pool, err := x509.SystemCertPool()
+		if err != nil {
+			pool = x509.NewCertPool()
+		}
+		pem, err := os.ReadFile(c.opts.CACert)
+		if err != nil {
+			return nil, fmt.Errorf("read CA certificate: %w", err)
+		}
+		pool.AppendCertsFromPEM(pem)
+		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	}
+	// One request per client: don't keep its connection.
+	tr.DisableKeepAlives = true
+	resp, err := (&http.Client{Transport: tr}).Do(req)
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	return resp, err
+}
+
 // UploadAttachment streams a file to a work item as an attachment; size is
-// -1 when unknown.
+// -1 when unknown. The file goes straight to Flow's object storage if that takes it,
+// else through Flow.
 func (c *APIClient) UploadAttachment(ctx context.Context, itemID, filename, contentType string, r io.Reader, size int64) (*Attachment, error) {
+	if size >= 0 {
+		a, err := c.uploadDirect(ctx, itemID, filename, contentType, r, size)
+		if !errors.Is(err, errNoDirectUploads) {
+			return a, err
+		}
+	}
+	return c.uploadThroughFlow(ctx, itemID, filename, contentType, r, size)
+}
+
+// errNoDirectUploads means that Flow takes the file itself. Nothing was read of it.
+var errNoDirectUploads = errors.New("no direct uploads")
+
+// commitTries is how often a commit is sent when the answer is lost.
+const commitTries = 4
+
+func (c *APIClient) uploadDirect(ctx context.Context, itemID, filename, contentType string, r io.Reader, size int64) (*Attachment, error) {
+	path := itemPath(itemID, "/attachments/uploads")
+	in, err := wire.Marshal(&flowv1.InitWorkItemAttachmentUploadRequest{Filename: filename, ContentType: contentType, SizeBytes: size})
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.DoJSON(ctx, http.MethodPost, path, json.RawMessage(in), nil)
+	var refused *APIError
+	// 404 and 405 are from a Flow that doesn't know the route. If the item is what is
+	// missing, the other upload says so.
+	if errors.As(err, &refused) && (refused.StatusCode == http.StatusNotFound || refused.StatusCode == http.StatusMethodNotAllowed || refused.StatusCode == http.StatusNotImplemented) {
+		return nil, errNoDirectUploads
+	}
+	if err != nil {
+		return nil, err
+	}
+	var up flowv1.InitWorkItemAttachmentUploadResponse
+	if err := wire.Unmarshal(raw, &up); err != nil {
+		return nil, fmt.Errorf("the answer is not an InitWorkItemAttachmentUploadResponse: %w", err)
+	}
+	body := io.NopCloser(r)
+	if size == 0 {
+		body = http.NoBody // else Go sends no Content-Length
+	}
+	req, err := http.NewRequestWithContext(ctx, up.GetMethod(), up.GetUploadUrl(), body)
+	if err != nil {
+		return nil, fmt.Errorf("upload %s: Flow gave a bad upload URL", filename)
+	}
+	req.ContentLength = size
+	for k, v := range up.GetHeaders() {
+		if !strings.EqualFold(k, "Content-Length") { // set from the size
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := c.doStorage(req)
+	if err != nil {
+		return nil, fmt.Errorf("upload %s: %w", filename, err)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, fmt.Errorf("upload %s: the object storage answered %d", filename, resp.StatusCode)
+	}
+	for try := 1; ; try++ {
+		var a Attachment
+		_, err := c.DoJSON(ctx, http.MethodPost, path+"/"+url.PathEscape(up.GetUploadId())+"/commit", struct{}{}, &a)
+		if err == nil {
+			return &a, nil
+		}
+		// The same commit can be sent again: it makes one attachment.
+		if errors.As(err, &refused) && refused.StatusCode < http.StatusInternalServerError || try == commitTries {
+			return nil, fmt.Errorf("upload %s: %w", filename, err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(try) * time.Second):
+		}
+	}
+}
+
+func (c *APIClient) uploadThroughFlow(ctx context.Context, itemID, filename, contentType string, r io.Reader, size int64) (*Attachment, error) {
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}

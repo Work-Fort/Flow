@@ -72,6 +72,18 @@ func mapDomainErr(err error) error {
 		return huma.NewError(http.StatusBadGateway, err.Error())
 	case errors.Is(err, workflow.ErrReportTooLarge):
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
+	// Before the rest, which it can wrap. What the storage said names its address.
+	case errors.Is(err, workflow.ErrStorageUnavailable):
+		log.Warn("object storage", "err", err)
+		return huma.NewError(http.StatusServiceUnavailable, workflow.ErrStorageUnavailable.Error()+"; try again")
+	case errors.Is(err, workflow.ErrDirectUploadsOff):
+		return huma.NewError(http.StatusNotImplemented, err.Error())
+	case errors.Is(err, workflow.ErrUploadRateLimited):
+		return huma.NewError(http.StatusTooManyRequests, err.Error())
+	case errors.Is(err, workflow.ErrUploadIncomplete):
+		return huma.NewError(http.StatusConflict, err.Error())
+	case errors.Is(err, domain.ErrMediaQuotaExceeded):
+		return huma.NewError(http.StatusInsufficientStorage, domain.ErrMediaQuotaExceeded.Error())
 	case errors.Is(err, workflow.ErrAttachmentTooLarge):
 		return huma.NewError(http.StatusRequestEntityTooLarge, err.Error())
 	case errors.Is(err, domain.ErrHandInRefused), errors.Is(err, domain.ErrGateSubjectRefused), errors.Is(err, domain.ErrSignatureRequired):

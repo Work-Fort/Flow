@@ -131,3 +131,18 @@ func TestModelIssueRules(t *testing.T) {
 		return s
 	})
 }
+
+func TestAttachmentUploads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "flow.db")
+	s, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	storetest.RunAttachmentUploads(t, db, s)
+}

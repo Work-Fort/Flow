@@ -38,8 +38,14 @@ type WorkItemAttachment struct {
 	SizeBytes   int64
 	StorageKey  string
 	// SHA256 is the lowercase hex digest of the bytes; empty for attachments
-	// stored before Flow recorded it.
+	// stored before Flow recorded it, and for direct uploads, whose bytes Flow never
+	// sees.
 	SHA256 string
+	// InlineSafe is whether Flow saw from the bytes that the file is a picture
+	// that a browser may show in place. ContentType alone is only a claim.
+	InlineSafe bool
+	// QuotaID names the storage quota reservation of the file, or is empty.
+	QuotaID string
 	// SharkfinAttachmentID is the Sharkfin attachment it was copied from.
 	SharkfinAttachmentID string
 	Source               string

@@ -27,6 +27,7 @@ const (
 	OIDCRefresh      = "oidc-refresh"
 	PendingWakes     = "pending-wakes"
 	PushWakes        = "push-wakes"
+	MediaSweep       = "media-sweep"
 )
 
 const (

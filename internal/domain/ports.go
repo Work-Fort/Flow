@@ -295,6 +295,8 @@ type Store interface {
 	NotificationStore
 	PushStore
 	WorkItemMediaStore
+	AttachmentUploadStore
+	MediaObjectStore
 	PolicyStore
 	LocalSeedStore
 	AgentProviderStore

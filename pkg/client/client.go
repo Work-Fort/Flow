@@ -531,6 +531,10 @@ func (c *APIClient) Do(ctx context.Context, method, reqPath string, body any) ([
 // and returns the open response for status < 400; the caller closes its body.
 // Larger statuses yield *APIError.
 func (c *APIClient) Stream(ctx context.Context, reqPath, accept string) (*http.Response, error) {
+	return c.stream(ctx, reqPath, accept, nil)
+}
+
+func (c *APIClient) stream(ctx context.Context, reqPath, accept string, redirect func(*http.Request, []*http.Request) error) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+reqPath, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
@@ -549,6 +553,9 @@ func (c *APIClient) Stream(ctx context.Context, reqPath, accept string) (*http.R
 	}
 	hc := *c.httpClient
 	hc.Timeout = 0
+	if redirect != nil {
+		hc.CheckRedirect = redirect
+	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("request GET %s: %w", reqPath, err)

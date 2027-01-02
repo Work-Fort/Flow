@@ -40,6 +40,8 @@ type minimalBotStore struct {
 	domain.AgentNetworkStore
 	domain.WorkerResourceStore
 	domain.ScheduleStore
+	domain.AttachmentUploadStore // unused
+	domain.MediaObjectStore      // unused
 
 	minimalFakeStore
 	bots []*domain.Bot

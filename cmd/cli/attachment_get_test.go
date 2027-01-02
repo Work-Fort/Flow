@@ -91,7 +91,7 @@ func TestCLI_ItemsAttachmentGet(t *testing.T) {
 	}
 	size = 9
 	for u, want := range map[string]string{
-		"/media/att_1?expired": "media url expired", "": "no download URL", "https://other.example/x": "no download URL", ".other.example/x": "no download URL",
+		"/media/att_1?expired": "media url expired", "": "no download URL", "http://other.example/x": "no download URL", "//other.example/x": "no download URL", ".other.example/x": "no download URL",
 	} {
 		downloadURL = u
 		if _, err := get("-o", "short"); err == nil || !strings.Contains(err.Error(), want) {

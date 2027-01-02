@@ -2011,7 +2011,8 @@ Create the item, upload the file, then move the item into the gate, with the fil
 example `"subject": {"kind": "document", "ref": "{{field.sha256}}"}`). From then on the attachment with that digest
 cannot be deleted (409), also after the decision. Attachments are never replaced: a new upload is another attachment.
 Flow does not check that an attachment with the digest exists; the approver's client compares the file it shows. An
-attachment stored before Flow recorded digests stays as soon as the item has a subject with a SHA-256.
+attachment stored before Flow recorded digests, or [uploaded directly](#direct-uploads-and-downloads), which Flow has no
+digest of, stays as soon as the item has a subject with a SHA-256.
 
 #### Releasing a web app bundle
 
@@ -2109,7 +2110,8 @@ roles there.
 
 Work items carry files (renders, screenshots, logs) and a discussion. Flow keeps
 the bytes in its media store: by default files under `<state-dir>/media`, so no
-new flag is needed, or an S3-compatible bucket.
+new flag is needed, or its database, or an S3-compatible bucket, which clients can
+[use directly](#direct-uploads-and-downloads).
 
 ```sh
 flow items attach <item-id> ./render.mp4          # or --sharkfin att_... to copy a Sharkfin attachment
@@ -2127,7 +2129,8 @@ existing directory; `-o -` writes to standard output.
 
 | Endpoint | Capability | |
 |---|---|---|
-| `POST /v1/items/{id}/attachments` | `work_item:create` | `multipart/form-data` (the first file part), a raw body with `?filename=`, or JSON `{"sharkfin_attachment_id": "att_..."}` to [copy a Sharkfin attachment](#copying-sharkfin-attachments). Streams; `413` above `--media-max-upload-bytes`. |
+| `POST /v1/items/{id}/attachments` | `work_item:create` | `multipart/form-data` (the first file part), a raw body with `?filename=`, or JSON `{"sharkfin_attachment_id": "att_..."}` to [copy a Sharkfin attachment](#copying-sharkfin-attachments). Streams; `413` above `--media-max-upload-bytes`. With `--media-s3-direct` only the JSON form works; a file gets `409`. |
+| `POST .../attachments/uploads`, `POST .../attachments/uploads/{upload_id}/commit` | `work_item:create` | A [direct upload](#direct-uploads-and-downloads); `501` when files go through Flow. |
 | `GET /v1/items/{id}/attachments` | `work_item:read` | `workfort.flow.v1.ListWorkItemAttachmentsResponse` as ProtoJSON: `{"attachments": [...]}`, oldest first (`{}` when there are none), of metadata with signed `url` (inline), `download_url` and `url_expires_at`. `size_bytes` is a string, left out for an empty file. Earlier releases answered with a bare array and a number; `flow` CLIs before v0.138.0 read only that. |
 | `GET .../attachments/{att_id}` | `work_item:read` | One attachment, with signed URLs; `size_bytes` is a number. |
 | `GET .../attachments/{att_id}/url`, `POST .../attachments/urls` | `work_item:read` | Fresh signed URLs (`disposition`, `ttl_seconds` up to 86400), for `void-expire` refreshes. |
@@ -2177,8 +2180,54 @@ the same gateway (`.../api/flow` and `.../api/sharkfin`) and shows no reactions 
 | `--media-signing-secret-file` | The secret signing `/media` URLs (or `FLOW_MEDIA_SIGNING_SECRET`). Default `<state-dir>/media-signing.key`, created (`0600`) on the first start. Never logged. |
 | `--media-url-ttl` | Lifetime of signed URLs (default `15m`). |
 | `--media-max-upload-bytes` | Size limit of one attachment (default 2 GiB). |
-| `--media-s3-endpoint`, `--media-s3-bucket`, `--media-s3-prefix`, `--media-s3-region`, `--media-s3-ca-cert` | Keep files in an S3-compatible bucket (path-style, default prefix `flow-media/`). Playback still streams through Flow's `/media`. |
+| `--media-s3-endpoint`, `--media-s3-bucket`, `--media-s3-prefix`, `--media-s3-region`, `--media-s3-ca-cert` | Keep files in an S3-compatible bucket (path-style, default prefix `flow-media/`). Playback streams through Flow's `/media`, unless the next flag is set. |
+| `--media-s3-direct` | Clients upload and download [straight from the bucket](#direct-uploads-and-downloads) (default off). |
 | `--media-s3-credentials-file` | YAML/JSON `access_key` and `secret_key` (or `FLOW_MEDIA_S3_ACCESS_KEY` and `FLOW_MEDIA_S3_SECRET_KEY`). |
+| `--media-in-database` | Keep files in Flow's database instead, SQLite or Postgres, in parts of 1 MiB. |
+| `--media-uploads-per-minute` | How many direct uploads one caller may start in a minute (default 120, negative: no limit). |
+| `--media-sweep-interval` | How often stored files that no attachment refers to are deleted (default `1m`, `0` disables it). |
+
+Changing where files are kept doesn't move those that are there.
+
+Flow deletes the file of an attachment through a queue in its database. The queue also gets the files of attachments that
+go with their work item, and of uploads that were never finished, and a file stays in it until the storage confirms that
+it is gone. A failed deletion is tried again, after at most an hour.
+
+### Direct uploads and downloads
+
+With `--media-s3-direct`, files go between the client and the bucket, by presigned URLs, and not through Flow or its disk.
+`flow items attach`, the web UI and the Go client (`pkg/client`) do this by themselves, and upload through Flow where it
+is off. The messages are those of `workfort.flow.v1`, as ProtoJSON:
+
+1. `POST /v1/items/{id}/attachments/uploads` with `filename`, `content_type`, `size_bytes` and, if known, `sha256`. The
+   answer (`201`) has the `upload_id` and the `upload_url`, `method` and `headers` of the next request. Errors: `413`
+   above the size limit (at most 5 GiB, whatever `--media-max-upload-bytes` says), `429` after too many uploads, `507`
+   when the storage quota is full.
+2. Send the file to `upload_url` with exactly these headers, and no credentials, within 15 minutes. Size, type and key are
+   signed, and that the object is new. Browsers set `Content-Length` themselves.
+3. `POST .../uploads/{upload_id}/commit`, as the same caller. It answers with the attachment, and can be sent again:
+   the answer is then the same attachment. `409`: the file is not there, or not as announced. `503`: the bucket didn't
+   answer; nothing is lost, try again. `404`: there is no such upload of this caller, or it expired.
+
+Flow checks that the object has the announced size and copies it, inside the bucket, to a key that no upload URL is ever
+made for. The copy is of the very object that was checked, so sending another file to the same URL later changes nothing.
+Of PNG, JPEG, WebP and GIF pictures Flow reads the first 4 KiB, and only what is such a picture can show inline. All
+other files are downloads. Flow reads nothing else, so it has no SHA-256 of these files: a `sha256` is passed to the
+bucket to check, and not recorded.
+
+`/media` URLs work as before, but answer with a redirect (`302`) to a presigned URL of the bucket, valid no longer than
+the `/media` URL and at most 15 minutes.
+
+The bucket needs:
+
+- an endpoint that clients can reach, with a certificate that they trust
+- `If-None-Match: *` for `PUT`, and `x-amz-copy-source-if-match` for copies
+- for the web UI, CORS rules that allow Flow's origin `GET`, `HEAD` and `PUT` with the headers `Content-Type`,
+  `If-None-Match`, `Range` and `x-amz-checksum-sha256`. A `Content-Security-Policy` in front of Flow must allow the
+  endpoint in `connect-src`, `img-src` and `media-src`.
+
+Flow's keys are `<prefix>/flow/pending/...` and `<prefix>/flow/blobs/...`. Flows that share a bucket need different
+prefixes. Copies of Sharkfin attachments and Nexus artifacts still go through Flow, which then stores them in the bucket.
 
 ### Copying Sharkfin attachments
 
@@ -3957,6 +4006,12 @@ err = errors.Join(srv.Shutdown(ctx), m.Close(ctx))
   for the daemon.
 - `HTTPTransport` takes the requests to Pylon, Hive, Sharkfin and Combine, so that they can be answered in the process.
 - Without `Nexus`, Flow starts no workers or jobs.
+- `MediaS3` keeps attachments in a bucket, below `Prefix`, which defaults to the `FortID`; with its `Direct`, files go
+  [straight to and from the bucket](#direct-uploads-and-downloads). `MediaInDatabase` keeps them in the database. Both need
+  a `MediaSigningSecret`, or a `DataDir` or `MediaDir` to keep one in.
+- `MediaQuota` accounts for the bytes of all attachments in a quota that other services of the fort can share. Flow
+  reserves the size before an upload starts, commits it with the attachment, and releases it once the file is deleted. It
+  repeats calls after errors, so each must be idempotent for its ID.
 - `Logger` gets the start and stop of the module. Flow's other messages still go to the default logger of
   `github.com/charmbracelet/log`, which the whole process shares.
 - Build with `-tags ui`, after `mise run build:web`, to include the web UI.
@@ -3973,7 +4028,7 @@ cmd/
   mcp-bridge/    -- stdio-to-HTTP MCP bridge
   admin/         -- CLI admin commands
 domain/          -- Core types, port interfaces, business rules
-media/           -- Work item attachment store (disk or S3) and signed /media URLs
+media/           -- Work item attachment store (disk, database or S3) and signed /media URLs
 infra/
   combine/       -- Combine Git forge adapter
   github/        -- GitHub Git forge adapter (future)

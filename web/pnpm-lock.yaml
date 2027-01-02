@@ -24,8 +24,8 @@ importers:
         specifier: 0.95.0
         version: 0.95.0(@solidjs/web@2.0.6(solid-js@2.0.6))(lit@3.3.3)(solid-js@2.0.6)
       '@workfort/proto':
-        specifier: 0.208.0
-        version: 0.208.0
+        specifier: 0.216.0
+        version: 0.216.0
       solid-js:
         specifier: ^2.0.6
         version: 2.0.6
@@ -500,8 +500,8 @@ packages:
       vue:
         optional: true
 
-  '@workfort/proto@0.208.0':
-    resolution: {integrity: sha512-5vc2PjZGYmjXinr+x2LYMXh9J65YD9Le6hLIU6d4H0kkJWzqok69LaKKnmSojsY31WuxXhVByFFvBI4G4yVXxg==}
+  '@workfort/proto@0.216.0':
+    resolution: {integrity: sha512-acQyrpfrRrua1i667GnfVc7Wl6ygdqg12k8tQ3cGa3dIZv2Bp9EeyxvkK3+xHwYrOqKvh3rlJYPSMU0PkDofVA==}
 
   adm-zip@0.6.3:
     resolution: {integrity: sha512-f3vcU7RXMwe4j+wyQuFDukdS7intYeaFXfvMf5SfnxjwCmCt3QafEGvrsQvOcyK9SWPyJGXlib4NzxMPKNa1Bg==}
@@ -1256,7 +1256,7 @@ snapshots:
       '@solidjs/web': 2.0.6(solid-js@2.0.6)
       solid-js: 2.0.6
 
-  '@workfort/proto@0.208.0':
+  '@workfort/proto@0.216.0':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
 

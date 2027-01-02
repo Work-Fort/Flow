@@ -51,6 +51,8 @@ type minimalFakeStore struct {
 	domain.WorkerResourceStore
 	domain.MilestoneStore // unused
 	domain.ScheduleStore
+	domain.AttachmentUploadStore // unused
+	domain.MediaObjectStore      // unused
 
 	projects  []*domain.Project
 	bots      []*domain.Bot
