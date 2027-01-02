@@ -1163,7 +1163,7 @@ func TestUploadsWithoutDirectStorage(t *testing.T) {
 				}
 				_ = r.Close()
 				f.remove(t, f.item, a.ID)
-				f.wantQuota(t, 0, 0)
+				f.empty(t) // the sweeper may have taken the file first
 			}
 			if _, err := c.UploadAttachment(t.Context(), f.item, "big", "", strings.NewReader(strings.Repeat("x", uploadQuota+1)), uploadQuota+1); err == nil || !strings.Contains(err.Error(), "507") {
 				t.Errorf("upload above the quota: %v", err)
