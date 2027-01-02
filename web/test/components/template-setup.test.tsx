@@ -56,6 +56,7 @@ const marked = (el: Element) =>
   Array.from(el.querySelectorAll('[data-row]'))
     .filter((r) => r.querySelector('void-field')!.getAttribute('error'))
     .map((r) => r.getAttribute('data-row'));
+const hint = (el: Element, row: string) => el.querySelector(`[data-row="${row}"] void-field`)!.getAttribute('error');
 const act = (el: Element, name: string) => click(el.querySelector(`[data-action="${name}"]`));
 const writes = (calls: Call[]) => calls.filter((c) => c.method !== 'GET');
 
@@ -99,6 +100,15 @@ describe('TemplateSetup', () => {
     act(el, 'start');
     await tick();
     expect(marked(el)).toEqual(['team', 'slot-manager', 'slot-finance', 'slot-buyer', 'slot-news', 'repository']);
+    expect(['team', 'slot-manager', 'slot-finance', 'slot-buyer', 'slot-news', 'repository'].map((r) => hint(el, r))).toEqual([
+      'Choose a team.',
+      'Choose a person or group.',
+      'Choose a group.',
+      'Choose an agent.',
+      'Choose a channel.',
+      'Choose a repository.',
+    ]);
+    expect(field(el, 'slot-finance')!.getAttribute('placeholder')).toBe('Choose a group');
     chooseAll(el);
     input(field(el, 'name'), ' ');
     expect(marked(el)).toEqual(['name']);
@@ -107,6 +117,30 @@ describe('TemplateSetup', () => {
     await tick();
     expect(writes(calls)).toEqual([]);
     expect(started).toEqual([]);
+  });
+
+  it('goes to the first missing field on Start, with its list closed', async () => {
+    const { el } = await mount();
+    document.body.append(el);
+    try {
+      chooseAll(el);
+      input(field(el, 'slot-finance'), '');
+      input(field(el, 'repository'), '');
+      // jsdom has no components: stand in for the field that the combobox renders, and the list that opens on focus.
+      const combobox = field(el, 'slot-finance') as HTMLElement & { open?: boolean };
+      const inner = combobox.appendChild(document.createElement('input'));
+      inner.addEventListener('focus', () => { combobox.open = true; });
+      const scrolled = vi.fn();
+      el.querySelector('[data-row="slot-finance"]')!.scrollIntoView = scrolled;
+      act(el, 'start');
+      expect(document.activeElement).toBe(inner);
+      expect(combobox.open).toBe(false);
+      expect(scrolled).toHaveBeenCalledTimes(1);
+      click(inner);
+      expect(combobox.open).toBe(true);
+    } finally {
+      el.remove();
+    }
   });
 
   it('saves the choices, then adds the board with its rules and repository', async () => {
@@ -140,7 +174,8 @@ describe('TemplateSetup', () => {
     chooseAll(el);
     act(el, 'start');
     await tick();
-    expect(el.querySelector('[data-error="start"]')!.textContent).toContain('instance:write is missing');
+    expect(el.querySelector('[data-error="start"] void-banner-title')!.textContent).toBe('Purchases could not be started. Try again.');
+    expect(el.querySelector('[data-error="start"] void-banner-description')!.textContent).toBe('instance:write is missing');
     expect(field(el, 'team')!.getAttribute('value')).toBe('team_1');
     delete override['POST /v1/instances'];
     act(el, 'start');

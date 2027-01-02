@@ -6,6 +6,7 @@ import { createMemo, createSignal, flush, For, onCleanup, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web';
 import { useBusy } from '../lib/busy';
 import { adoptStyles } from '../lib/adopt-styles';
+import { FlowAPIError } from '../client';
 import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
 import { createResource } from '../lib/resource';
@@ -43,11 +44,12 @@ const CSS = `
 .flow-setup void-row > void-field { flex: 0 1 18rem; min-inline-size: 0; }
 .flow-setup-end { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--void-space-3); }
 .flow-setup-end > void-actions { margin-inline-start: auto; }
+.flow-setup-missing { color: var(--void-color-text-muted); }
 @media (max-width: 47.99rem) {
   .flow-setup void-row { flex-flow: column nowrap; align-items: stretch; }
   .flow-setup void-row-text, .flow-setup void-row > void-field { flex: none; }
   .flow-setup-end > * { flex: 1 1 100%; }
-  .flow-setup-end > void-actions { flex-direction: column; align-items: stretch; }
+  .flow-setup-end void-button { flex: 1 1 0; }
 }
 `;
 
@@ -97,6 +99,8 @@ const KINDS: Record<string, { placeholder: string; none: string }> = {
 const byLabel = (a: Choice, b: Choice) => a.label.localeCompare(b.label);
 const slotRow = (key: string) => `slot-${key}`;
 const reason = (e: unknown) => (e instanceof ProvisioningFailure ? e.message : errorText(e));
+/** What a service said about a failure; empty when none answered. */
+const serviceReason = (e: unknown) => (e instanceof ProvisioningFailure || e instanceof FlowAPIError ? reason(e) : '');
 
 function principalChoice(p: Principal, binding: Binding): Choice {
   const name = principalName(p);
@@ -193,7 +197,7 @@ export function TemplateSetup(props: Props) {
             label: s.label || s.key,
             description: s.description,
             optional: s.optional,
-            placeholder: words.placeholder,
+            placeholder: kind === 'role' && groups[0]!.choices.length === 0 ? 'Choose a group' : words.placeholder,
             groups: s.optional ? [{ choices: [{ value: NONE, label: words.none }] }, ...groups] : groups,
             agent: kind === 'agent',
           };
@@ -226,19 +230,36 @@ export function TemplateSetup(props: Props) {
   const valueOf = (row: Row) => values()[row.id] ?? (row.optional ? NONE : '');
   const chosen = (row: Row) => row.groups.flatMap((g) => g.choices).find((c) => c.value === valueOf(row));
 
-  const missing = createMemo((): { id: string; label: string }[] => [
+  const missingText = (label: string) => `${label} is still missing.`;
+  const missing = createMemo((): { id: string; label: string; placeholder?: string }[] => [
     ...(boardName().trim() ? [] : [{ id: 'name', label: 'Name' }]),
     ...sections().flatMap((s) => s.rows).filter((r) => !chosen(r)),
   ]);
-  const missingText = (label: string) => `${label} is still missing.`;
   const errorOf = (id: string) => {
     const m = tried() ? missing().find((x) => x.id === id) : undefined;
-    return m && missingText(m.label);
+    return m && (m.placeholder ? `${m.placeholder}.` : missingText(m.label));
   };
 
   function choose(id: string, value: string) {
     setValues((v) => ({ ...v, [id]: value }));
     setFailure(null);
+  }
+
+  /** Brings a field into view with its label and error, and puts the focus in it. */
+  function showField(id: string) {
+    const row = root?.querySelector(`[data-row="${id}"]`);
+    const control = row?.querySelector<HTMLElement & { open?: boolean }>(`[name="${id}"]`);
+    // The components render a native field and cannot take focus themselves.
+    (control?.querySelector('input') ?? control)?.focus({ preventScroll: true });
+    // Focus opens the list of a combobox, which would cover the error.
+    if (control?.open) control.open = false;
+    row?.scrollIntoView?.({ block: 'center' });
+  }
+
+  /** A combobox opens as it gets the focus. One that has it already, as after `showField`, opens on a press too. */
+  function openOnPress(e: Event) {
+    const combobox = e.currentTarget as HTMLElement & { open?: boolean };
+    if (!starting() && !combobox.open && (e.target as Element).matches('input')) combobox.open = true;
   }
 
   async function start() {
@@ -248,7 +269,7 @@ export function TemplateSetup(props: Props) {
     flush();
     const first = missing()[0];
     if (first) {
-      root?.querySelector<HTMLElement>(`[name="${first.id}"]`)?.focus();
+      showField(first.id);
       return;
     }
     const rows = sections().flatMap((s) => s.rows);
@@ -272,7 +293,7 @@ export function TemplateSetup(props: Props) {
       });
       if (!aborter.signal.aborted) props.onStarted(board.id);
     } catch (e) {
-      setFailure(reason(e));
+      setFailure(serviceReason(e));
     } finally {
       setStarting(false);
     }
@@ -305,7 +326,7 @@ export function TemplateSetup(props: Props) {
         show-arrow
         value={valueOf(row)}
         disabled={starting()}
-        ref={listen('void-change', (e: Event) => choose(row.id, eventValue(e)))}
+        ref={[listen('void-change', (e: Event) => choose(row.id, eventValue(e))), listen('click', openOnPress)]}
       >
         <Show when={chosen(row)?.person || (row.agent && chosen(row)?.binding)}>
           <void-combobox-start>
@@ -406,12 +427,14 @@ export function TemplateSetup(props: Props) {
             </For>
             <Show when={failure() !== null}>
               <void-banner color="error" role="alert" data-error="start">
-                <void-banner-title>Could not start {boardName()}.</void-banner-title>
-                <void-banner-description>{failure()}</void-banner-description>
+                <void-banner-title>{boardName().trim()} could not be started. Try again.</void-banner-title>
+                <Show when={failure()}>
+                  <void-banner-description>{failure()}</void-banner-description>
+                </Show>
               </void-banner>
             </Show>
             <div class="flow-setup-end">
-              <span data-void-type="caption" role="status" data-missing="">{missing()[0] ? missingText(missing()[0]!.label) : ''}</span>
+              <span class="flow-setup-missing" data-void-type="body" role="status" data-missing="">{missing()[0] ? missingText(missing()[0]!.label) : ''}</span>
               <void-actions>
                 <void-button variant="outline" data-action="not-now" disabled={starting()} onClick={() => props.onLeave()}>Not now</void-button>
                 <void-button variant="filled" data-action="start" disabled={starting()} onClick={() => void start()}>
