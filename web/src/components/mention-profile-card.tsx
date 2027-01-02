@@ -90,8 +90,8 @@ function TypeBadge(props: { type: string }) {
   const bot = () => isBot(props.type);
   const agent = () => props.type === 'agent';
   return (
-    <void-badge size="sm" variant="outline" color={agent() ? 'info' : bot() ? 'warning' : 'success'}>
-      {agent() ? 'Agent' : bot() ? 'bot' : 'user'}
+    <void-badge size="sm" variant="outline" color={agent() ? 'info' : bot() ? 'warning' : undefined}>
+      {agent() ? 'agent' : bot() ? 'bot' : 'user'}
     </void-badge>
   );
 }

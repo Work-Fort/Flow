@@ -51,18 +51,27 @@ describe('MentionProfileCard status', () => {
 });
 
 describe('MentionProfileCard avatar', () => {
-  const avatar = (username: string) => {
+  it.each([['workfort-lead', 'WL'], ['flow-dev', 'FD']])('has the initials of %s on the color Voidable picks for the name', (username, letters) => {
     const el = show('agent', true, 'idle', username).querySelector<HTMLElement>('void-avatar')!;
-    const seen = { initials: el.getAttribute('initials'), background: el.style.background };
-    dispose!();
-    return seen;
-  };
+    expect(el.getAttribute('initials')).toBe(letters);
+    expect(el.getAttribute('color')).toBe('auto');
+    expect(el.getAttribute('color-key')).toBe(username);
+    expect(el.style.background).toBe('');
+    expect(el.style.color).toBe('');
+  });
+});
 
-  it('has the initials on a color that belongs to the name', () => {
-    const lead = avatar('workfort-lead');
-    expect(lead.initials).toBe('WL');
-    expect(lead.background).toMatch(/^oklch\(/);
-    expect(avatar('workfort-lead')).toEqual(lead);
-    expect(avatar('flow-dev').background).not.toBe(lead.background);
+describe('MentionProfileCard type', () => {
+  const cases: [type: string, text: string, color: string | null][] = [
+    ['agent', 'agent', 'info'],
+    ['service', 'bot', 'warning'],
+    ['bot', 'bot', 'warning'],
+    // Without a color the badge has the accent color.
+    ['user', 'user', null],
+  ];
+  it.each(cases)('%s: "%s" in color %s', (type, text, color) => {
+    const el = show(type, true, '').querySelector('void-badge')!;
+    expect(el.textContent).toBe(text);
+    expect(el.getAttribute('color')).toBe(color);
   });
 });
