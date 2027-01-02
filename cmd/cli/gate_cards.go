@@ -39,11 +39,14 @@ The answer mentions you, or the handles given with --reply-to instead.
 
 --attachment takes Sharkfin attachments Flow may read, --item-attachment files
 attached to the item itself (flow items attach), or latest_video for its newest
-video. The first video plays inside the card.`,
+video. The first video, or else the first picture, is shown inside the card.
+--option-attachment takes either kind of ID and shows the file with that option.`,
 		Example: `  flow items gate-card wi_123 --for kaz
   flow items gate-card wi_123 --channel review --question "Publish episode 4?" \
     --option approve:Publish --option reject:"Needs work" --other reject --attachment att_abc
-  flow items gate-card wi_123 --item-attachment latest_video`,
+  flow items gate-card wi_123 --item-attachment latest_video
+  flow items gate-card wi_123 --option approve:"Layout A" --option approve:"Layout B" \
+    --option-attachment A=att_abc --option-attachment B=att_def`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			in := flowclient.GateCardInput{Channel: channel, Question: question, For: forHandles, ReplyTo: replyTo, AttachmentIDs: attachments, ItemAttachmentIDs: itemAttachments}
@@ -97,7 +100,7 @@ video. The first video plays inside the card.`,
 	cmd.Flags().StringVar(&channel, "channel", "", "Channel to post in (default: the instance's notify channel)")
 	cmd.Flags().StringVar(&question, "question", "", "Question text (default: one naming the item and its step)")
 	cmd.Flags().StringArrayVar(&options, "option", nil, "Option as ACTION[@TRANSITION]:LABEL (repeatable, in order)")
-	cmd.Flags().StringArrayVar(&optionAttachments, "option-attachment", nil, "Attachment shown with an option, as OPTION_ID=att_... (repeatable)")
+	cmd.Flags().StringArrayVar(&optionAttachments, "option-attachment", nil, "Attachment shown with an option, as OPTION_ID=att_... (repeatable): one of the item itself (or latest_video), or a Sharkfin attachment that you may read")
 	cmd.Flags().StringVar(&other, "other", "", "What a free-text answer does: reject or none")
 	cmd.Flags().StringArrayVar(&forHandles, "for", nil, "Only this handle's answers count (repeatable)")
 	cmd.Flags().StringArrayVar(&replyTo, "reply-to", nil, "Who the answer mentions instead of you: a user, mention group or project handle (repeatable, max 10)")

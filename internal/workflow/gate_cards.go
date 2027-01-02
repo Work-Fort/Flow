@@ -52,7 +52,8 @@ type CreateGateCardRequest struct {
 	// Options default to a single Approve option, with a free-text answer
 	// that rejects (AllowOther true, OtherAction reject). An option's ID
 	// defaults to its letter (A, B, ...); its TransitionID may be a
-	// transition key and is stored as the ID.
+	// transition key and is stored as the ID. Its AttachmentID is an
+	// attachment of the work item, GateCardLatestVideo or a chat attachment.
 	Options []domain.GateCardOption
 	// AllowOther and OtherAction: see domain.GateCard. Nil AllowOther is
 	// false, except with the default options.
@@ -66,7 +67,8 @@ type CreateGateCardRequest struct {
 	// AttachmentIDs are chat attachments to show with the question. Flow
 	// downloads and uploads them again (also the options' ones), so it
 	// owns what it posts. The first video among AttachmentIDs and
-	// ItemAttachmentIDs, in that order, plays inside the card.
+	// ItemAttachmentIDs, in that order, or else the first picture, is shown
+	// inside the card.
 	AttachmentIDs []string
 	// ItemAttachmentIDs are attachments of the work item itself, or
 	// GateCardLatestVideo, shown after AttachmentIDs. Flow uploads them
@@ -198,10 +200,27 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	if files > maxGateCardAttachments {
 		return nil, fmt.Errorf("%w: at most %d attachments, those of options included", domain.ErrValidation, maxGateCardAttachments)
 	}
-	// So are the caller's rights to read each of the chat's.
+	var ofItem []*domain.WorkItemAttachment
+	if files > len(req.AttachmentIDs) {
+		if ofItem, err = s.store.ListWorkItemAttachments(ctx, w.ID); err != nil {
+			return nil, err
+		}
+	}
+	// An option shows a file of this item, which needs no rights in the chat,
+	// or else a chat attachment. The caller's rights to read each of the
+	// chat's are checked before anything is uploaded too.
 	chatIDs := slices.Clone(req.AttachmentIDs)
-	for _, o := range card.Options {
-		if o.AttachmentID != "" {
+	optionFile := make([]*domain.WorkItemAttachment, len(card.Options))
+	for i, o := range card.Options {
+		if o.AttachmentID == "" {
+			continue
+		}
+		optionFile[i] = findItemAttachment(ofItem, o.AttachmentID)
+		switch {
+		case optionFile[i] != nil:
+		case o.AttachmentID == GateCardLatestVideo:
+			return nil, errNoVideoAttachment(w.ID)
+		default:
 			chatIDs = append(chatIDs, o.AttachmentID)
 		}
 	}
@@ -213,7 +232,7 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 			return nil, err
 		}
 	}
-	fromItem, err := s.gateCardItemAttachments(ctx, w.ID, req.ItemAttachmentIDs)
+	fromItem, err := s.gateCardItemAttachments(ctx, w.ID, ofItem, req.ItemAttachmentIDs, optionFile)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +251,12 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 		if o.AttachmentID == "" {
 			continue
 		}
-		copies, err := s.copyGateCardAttachments(ctx, req.Person, card.Channel, []string{o.AttachmentID})
+		var copies []gateCardAttachment
+		if a := optionFile[i]; a != nil {
+			copies, err = s.uploadItemAttachments(ctx, card.Channel, []*domain.WorkItemAttachment{a})
+		} else {
+			copies, err = s.copyGateCardAttachments(ctx, req.Person, card.Channel, []string{o.AttachmentID})
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -249,9 +273,14 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	}
 	for _, a := range attachments {
 		q.AttachmentIDs = append(q.AttachmentIDs, a.id)
-		if a.video && q.MediaID == "" {
-			q.MediaID = a.id
-		}
+	}
+	// Chat views that show only the card hide what is not inside it.
+	inCard := slices.IndexFunc(attachments, func(a gateCardAttachment) bool { return a.video })
+	if inCard < 0 {
+		inCard = slices.IndexFunc(attachments, func(a gateCardAttachment) bool { return a.image })
+	}
+	if inCard >= 0 {
+		q.MediaID = attachments[inCard].id
 	}
 	for i, o := range card.Options {
 		q.Options = append(q.Options, domain.ChatQuestionOption{ID: o.ID, Label: o.Label, AttachmentID: o.AttachmentID, Video: optionVideo[i]})
@@ -410,6 +439,11 @@ func gateCardOptions(tmpl *domain.WorkflowTemplate, step *domain.Step, in []doma
 type gateCardAttachment struct {
 	id    string
 	video bool
+	image bool
+}
+
+func newGateCardAttachment(id, contentType, filename string) gateCardAttachment {
+	return gateCardAttachment{id: id, video: isVideo(contentType, filename), image: isImage(contentType, filename)}
 }
 
 // isVideo reports whether a file is a video: by its media type, or by its
@@ -426,11 +460,44 @@ func isVideo(contentType, filename string) bool {
 	return false
 }
 
+// isImage reports whether a file is a picture that a card can show: by its
+// media type, or by its file extension when the type says nothing. SVG is
+// not, because it can carry scripts.
+func isImage(contentType, filename string) bool {
+	mt, _, err := mime.ParseMediaType(contentType)
+	if err == nil && mt != "application/octet-stream" {
+		return strings.HasPrefix(mt, "image/") && mt != "image/svg+xml"
+	}
+	switch strings.ToLower(path.Ext(filename)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif":
+		return true
+	}
+	return false
+}
+
+// findItemAttachment returns the attachment of list, an item's attachments
+// oldest first, that id names: by its ID, or the newest video for
+// GateCardLatestVideo. It returns nil if there is none.
+func findItemAttachment(list []*domain.WorkItemAttachment, id string) *domain.WorkItemAttachment {
+	for _, a := range slices.Backward(list) {
+		if a.ID == id || id == GateCardLatestVideo && isVideo(a.ContentType, a.Filename) {
+			return a
+		}
+	}
+	return nil
+}
+
+func errNoVideoAttachment(workItemID string) error {
+	return fmt.Errorf("%w: %s has no video attachment", domain.ErrValidation, workItemID)
+}
+
 // gateCardItemAttachments resolves ids (attachment IDs of the item, or
-// GateCardLatestVideo) and checks them against the chat's upload limit. An
-// attachment named twice is returned once.
-func (s *Service) gateCardItemAttachments(ctx context.Context, workItemID string, ids []string) ([]*domain.WorkItemAttachment, error) {
-	if len(ids) == 0 {
+// GateCardLatestVideo) among list, the item's attachments. An attachment named
+// twice is returned once. It checks them, and those of optionFiles that are not
+// nil, against the chat's upload limit.
+func (s *Service) gateCardItemAttachments(ctx context.Context, workItemID string, list []*domain.WorkItemAttachment, ids []string, optionFiles []*domain.WorkItemAttachment) ([]*domain.WorkItemAttachment, error) {
+	check := slices.DeleteFunc(slices.Clone(optionFiles), func(a *domain.WorkItemAttachment) bool { return a == nil })
+	if len(ids) == 0 && len(check) == 0 {
 		return nil, nil
 	}
 	if err := s.requireMedia(); err != nil {
@@ -440,23 +507,13 @@ func (s *Service) gateCardItemAttachments(ctx context.Context, workItemID string
 	if !ok {
 		return nil, fmt.Errorf("%w: the chat provider can't take attachments", domain.ErrInvalidState)
 	}
-	list, err := s.store.ListWorkItemAttachments(ctx, workItemID)
-	if err != nil {
-		return nil, err
-	}
 	var out []*domain.WorkItemAttachment
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
-		var found *domain.WorkItemAttachment
-		// Oldest first, so the last match is the newest.
-		for _, a := range list {
-			if a.ID == id || id == GateCardLatestVideo && isVideo(a.ContentType, a.Filename) {
-				found = a
-			}
-		}
+		found := findItemAttachment(list, id)
 		switch {
 		case found == nil && id == GateCardLatestVideo:
-			return nil, fmt.Errorf("%w: %s has no video attachment", domain.ErrValidation, workItemID)
+			return nil, errNoVideoAttachment(workItemID)
 		case found == nil:
 			return nil, fmt.Errorf("%w: attachment %q is not an attachment of %s", domain.ErrValidation, id, workItemID)
 		case !slices.Contains(out, found):
@@ -470,7 +527,7 @@ func (s *Service) gateCardItemAttachments(ctx context.Context, workItemID string
 	if !cfg.Enabled {
 		return nil, fmt.Errorf("%w: the chat takes no attachments", domain.ErrInvalidState)
 	}
-	for _, a := range out {
+	for _, a := range append(check, out...) {
 		if cfg.MaxUploadBytes > 0 && a.SizeBytes > cfg.MaxUploadBytes {
 			return nil, fmt.Errorf("%w for the chat: %s (%s) is %d bytes, the limit is %d",
 				ErrAttachmentTooLarge, a.ID, a.Filename, a.SizeBytes, cfg.MaxUploadBytes)
@@ -495,7 +552,7 @@ func (s *Service) uploadItemAttachments(ctx context.Context, channel string, lis
 		if err != nil {
 			return nil, fmt.Errorf("upload item attachment %s: %w", a.ID, err)
 		}
-		out = append(out, gateCardAttachment{id: id, video: isVideo(a.ContentType, a.Filename)})
+		out = append(out, newGateCardAttachment(id, a.ContentType, a.Filename))
 	}
 	return out, nil
 }
@@ -565,7 +622,7 @@ func (s *Service) copyChatAttachment(ctx context.Context, p domain.TokenPerson, 
 	if err != nil {
 		return gateCardAttachment{}, err
 	}
-	return gateCardAttachment{id: newID, video: isVideo(f.ContentType, f.Filename)}, nil
+	return newGateCardAttachment(newID, f.ContentType, f.Filename), nil
 }
 
 // ListGateCards returns an item's gate cards, newest first.

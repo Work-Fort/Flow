@@ -447,9 +447,9 @@ func TestGateCards_VideoFromItem(t *testing.T) {
 		!slices.Equal(q.AttachmentIDs, []string{ups[0].ID, ups[1].ID}) || q.Media != ups[1].ID {
 		t.Fatalf("question = %+v, uploads = %+v", q, ups)
 	}
-	// An image alone: no media.
+	// An image alone is shown inside the card.
 	post(map[string]any{"item_attachment_ids": []string{still.ID}}, http.StatusCreated)
-	if q = last(2); q.Media != "" || len(q.AttachmentIDs) != 1 {
+	if q = last(2); len(q.AttachmentIDs) != 1 || q.Media != q.AttachmentIDs[0] {
 		t.Fatalf("question = %+v", q)
 	}
 	// Sharkfin refuses media: the card is posted without.
@@ -476,6 +476,18 @@ func TestGateCards_VideoFromItem(t *testing.T) {
 		t.Fatalf("question = %+v", q)
 	}
 
+	// One file of the item per option, each shown with its option.
+	before := len(env.Sharkfin.Uploads())
+	option := func(label, id string) map[string]any {
+		return map[string]any{"label": label, "action": "approve", "attachment_id": id}
+	}
+	post(map[string]any{"options": []any{option("Still", still.ID), option("Cut", cut.ID)}}, http.StatusCreated)
+	q, ups = last(5), env.Sharkfin.Uploads()[before:]
+	if len(ups) != 2 || string(ups[0].Body) != "png" || string(ups[1].Body) != "cut-bytes" || len(q.Options) != 2 ||
+		q.Options[0].Image != ups[0].ID || q.Options[1].Media != ups[1].ID || !slices.Equal(q.AttachmentIDs, []string{ups[0].ID, ups[1].ID}) {
+		t.Fatalf("question = %+v, uploads = %+v", q, ups)
+	}
+
 	// Refused, without a card.
 	if body := post(map[string]any{"item_attachment_ids": []string{foreign.ID}}, http.StatusBadRequest); !strings.Contains(body, "not an attachment of "+wi) {
 		t.Fatalf("other item's attachment: %s", body)
@@ -484,7 +496,7 @@ func TestGateCards_VideoFromItem(t *testing.T) {
 	if body := post(map[string]any{"item_attachment_ids": []string{cut.ID}}, http.StatusRequestEntityTooLarge); !strings.Contains(body, "limit is 4") {
 		t.Fatalf("too large: %s", body)
 	}
-	last(4)
+	last(5)
 }
 
 func TestGateCards_RuleLatestVideo(t *testing.T) {

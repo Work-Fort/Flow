@@ -17,8 +17,8 @@ const (
 	GateCardResolved   = "resolved"
 	GateCardSuperseded = "superseded"
 
-	// GateCardLatestVideo, in GateCardInput.ItemAttachmentIDs, is the
-	// newest video attached to the item.
+	// GateCardLatestVideo, in GateCardInput.ItemAttachmentIDs or
+	// GateCardOption.AttachmentID, is the newest video attached to the item.
 	GateCardLatestVideo = "latest_video"
 )
 
@@ -31,7 +31,8 @@ type GateCardOption struct {
 	Action string `json:"action"`
 	// TransitionID (ID or key) is the approval transition out of the gate.
 	TransitionID string `json:"transition_id,omitempty"`
-	// AttachmentID is a Sharkfin attachment shown with the option.
+	// AttachmentID, shown with the option, is an attachment of the work item
+	// itself, GateCardLatestVideo or a Sharkfin attachment.
 	AttachmentID string `json:"attachment_id,omitempty"`
 }
 
@@ -49,7 +50,7 @@ type GateCardInput struct {
 	// caller.
 	ReplyTo []string `json:"reply_to,omitempty"`
 	// AttachmentIDs are Sharkfin attachments. The first video among them and
-	// ItemAttachmentIDs plays inside the card.
+	// ItemAttachmentIDs, or else the first picture, is shown inside the card.
 	AttachmentIDs []string `json:"attachment_ids,omitempty"`
 	// ItemAttachmentIDs are attachments of the work item itself, or
 	// GateCardLatestVideo.
