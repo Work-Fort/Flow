@@ -18,6 +18,8 @@ export interface QueueFilters {
   state?: string;
   action_kind?: string;
   sort?: string;
+  /** Action Queue: how far ahead it looks (`86400s`, or `all`), when that is not the person's own default. */
+  due_within?: string;
   offset?: string;
 }
 
@@ -33,6 +35,7 @@ export const QUEUE_FILTER_KEYS = [
   'state',
   'action_kind',
   'sort',
+  'due_within',
   'offset',
 ] as const satisfies readonly (keyof QueueFilters)[];
 

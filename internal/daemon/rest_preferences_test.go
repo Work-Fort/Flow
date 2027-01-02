@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -112,6 +113,65 @@ func TestActionSummary_DueSoon(t *testing.T) {
 	if status, body := e.do(&nobody, http.MethodGet, "/v1/me/action-summary", ""); status != http.StatusOK ||
 		!sameJSON(body, `{"assigned_count":0,"approval_count":0,"total_count":0,"due_soon_count":0,"ceremony_count":0}`) {
 		t.Errorf("empty summary = %d %s", status, body)
+	}
+}
+
+// due_within keeps overdue items and items without a due time, and its total
+// follows the other filters. Ann's wi_rev and wi_rev_both have no due_at.
+func TestSearchWorkItems_DueWithin(t *testing.T) {
+	e := newActionEnv(t, nil)
+	now := time.Now()
+	for _, w := range []struct{ id, title, due string }{
+		{"wi_due_over", "Alpha overdue", now.Add(-48 * time.Hour).Format(time.RFC3339)},
+		{"wi_due_soon", "Alpha soon", now.Add(20 * time.Hour).Format(time.RFC3339)},
+		// Later than wi_due_soon, though its text sorts before.
+		{"wi_due_zone", "Beta other zone", now.Add(22 * time.Hour).In(time.FixedZone("", -12*3600)).Format(time.RFC3339)},
+		{"wi_due_later", "Alpha later", now.Add(5 * 24 * time.Hour).Format(time.RFC3339)},
+		{"wi_due_bad", "Alpha unreadable", "0 someday"},
+	} {
+		if err := e.store.CreateWorkItem(context.Background(), &domain.WorkItem{
+			ID: w.id, InstanceID: "ins_ha", Title: w.title, CurrentStepID: "stp_ha_open", AssignedAgentID: "ann",
+			Priority: domain.PriorityLow, Fields: json.RawMessage(fmt.Sprintf(`{"due_at":%q}`, w.due)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.store.PatchWorkItem(context.Background(), "wi_ha_mine", &domain.WorkItemPatch{Fields: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	undated := []string{"wi_due_bad", "wi_ha_mine", "wi_rev", "wi_rev_both"}
+	for _, c := range []struct {
+		query string
+		want  []string
+	}{
+		{"", append([]string{"wi_due_later", "wi_due_over", "wi_due_soon", "wi_due_zone"}, undated...)},
+		{"&due_within=168h", append([]string{"wi_due_later", "wi_due_over", "wi_due_soon", "wi_due_zone"}, undated...)},
+		{"&due_within=86400s", append([]string{"wi_due_over", "wi_due_soon", "wi_due_zone"}, undated...)},
+		{"&due_within=21h", append([]string{"wi_due_over", "wi_due_soon"}, undated...)},
+		{"&due_within=0s", append([]string{"wi_due_over"}, undated...)},
+		{"&due_within=24h&q=alpha", []string{"wi_due_bad", "wi_due_over", "wi_due_soon"}},
+		{"&due_within=168h&q=alpha", []string{"wi_due_bad", "wi_due_later", "wi_due_over", "wi_due_soon"}},
+		{"&due_within=24h&priority=low", []string{"wi_due_bad", "wi_due_over", "wi_due_soon", "wi_due_zone"}},
+		{"&due_within=24h&action_kind=approval", []string{"wi_rev", "wi_rev_both"}},
+	} {
+		items, total := e.search(annIdentity, "needs_my_action=true&limit=50"+c.query)
+		want := slices.Sorted(slices.Values(c.want))
+		if got := sortedIDs(items); !slices.Equal(got, want) || total != len(want) {
+			t.Errorf("%q: %v (total %d), want %v", c.query, got, total, want)
+		}
+	}
+	// The total counts the window, not the page.
+	if items, total := e.search(annIdentity, "action_kind=assigned&due_within=24h&limit=1"); len(items) != 1 || total != 6 {
+		t.Errorf("one row of the window: %d rows, total %d, want 1 of 6", len(items), total)
+	}
+	items, _ := e.search(annIdentity, "needs_my_action=true&priority=low&sort=due_asc&limit=50")
+	if got, want := entryIDs(items), []string{"wi_due_over", "wi_due_soon", "wi_due_zone", "wi_due_later", "wi_due_bad"}; !slices.Equal(got, want) {
+		t.Errorf("due_asc = %v, want %v", got, want)
+	}
+	for _, q := range []string{"due_within=24h", "needs_my_action=true&due_within=-1h", "needs_my_action=true&due_within=3d"} {
+		if status, body := e.do(&annIdentity, http.MethodGet, "/v1/items?"+q, ""); status != http.StatusUnprocessableEntity {
+			t.Errorf("%s: %d %s, want 422", q, status, body)
+		}
 	}
 }
 

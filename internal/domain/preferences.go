@@ -10,8 +10,8 @@ import (
 // UserPreferences are one user's preferences. A nil field is not set: its
 // default applies.
 type UserPreferences struct {
-	// BadgeDueWithin limits the action badge to items due within this window
-	// from now. Nil counts every item.
+	// BadgeDueWithin limits the action badge, and what the action queue shows
+	// at first, to items due within this window from now. Nil is no limit.
 	BadgeDueWithin *time.Duration
 	// NoticeMentions are the kinds of chat notice that may tag the user.
 	NoticeMentions NoticeMentions
@@ -75,4 +75,13 @@ func ItemDueAt(fields json.RawMessage) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+// EntersDueWindow returns when an item with these fields comes within the given
+// time of its due_at; a moment that has passed means it is within it now, as an
+// overdue item is. It reports false for an item without a readable due_at, which
+// is always within it.
+func EntersDueWindow(fields json.RawMessage, within time.Duration) (time.Time, bool) {
+	due, ok := ItemDueAt(fields)
+	return due.Add(-within), ok
 }

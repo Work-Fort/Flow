@@ -14,14 +14,15 @@ const failure = { status: 500, body: { detail: 'boom' } };
 describe('windowOptions', () => {
   it('offers the presets, and a stored window that is not one of them', () => {
     expect(windowOptions(null)).toEqual([
-      { value: 'any', label: 'Any time' },
-      { value: '3600', label: '1 hour' },
       { value: '86400', label: '24 hours' },
       { value: '259200', label: '3 days' },
-      { value: '604800', label: '1 week' },
+      { value: '604800', label: 'Week' },
+      { value: '2592000', label: 'Month' },
+      { value: 'any', label: 'All' },
     ]);
     expect(windowOptions(86400)).toHaveLength(5);
-    expect(windowOptions(0).at(-1)).toEqual({ value: '0', label: 'Only overdue' });
+    expect(windowOptions(432000).map((o) => o.label)).toEqual(['24 hours', '3 days', '5 days', 'Week', 'Month', 'All']);
+    expect(windowOptions(0)[0]).toEqual({ value: '0', label: 'Only overdue' });
   });
 
   it('names a window in its largest whole unit', () => {
@@ -59,7 +60,7 @@ describe('/flow/settings', () => {
     await tick();
     flush();
   };
-  const select = () => el!.querySelector<HTMLSelectElement>('select[aria-label="Count items due within"]');
+  const select = () => el!.querySelector<HTMLSelectElement>('select[aria-label="Show items that are due within"]');
   const choose = async (value: string) => {
     input(select(), value);
     await settle();
@@ -80,16 +81,17 @@ describe('/flow/settings', () => {
     await open('86400s');
     expect(el!.querySelector('a[data-nav="settings"]')!.getAttribute('aria-current')).toBe('page');
     expect(el!.querySelector('h1')!.textContent).toBe('Settings');
-    expect(el!.querySelector('h2')!.textContent).toBe('Action badge');
-    expect(el!.textContent).toContain('Overdue items and items with no due date always count.');
+    expect(el!.querySelector('h2')!.textContent).toBe('Action Queue');
+    expect(el!.textContent).toContain('Overdue items and items without a due date always show. You can look further ahead at any time.');
     expect(select()!.value).toBe('86400');
+    expect(select()!.closest('void-card')).not.toBeNull();
     expect(el!.textContent).not.toContain('Saved');
     expect(retry()).toBeUndefined();
   });
 
   it('saves a preset and refreshes the badge', async () => {
     const calls = await open();
-    expect(selectedLabel()).toBe('Any time');
+    expect(selectedLabel()).toBe('All');
     expect(badge()).toBe('7');
     const before = summaries(calls);
     await choose('86400');
@@ -100,12 +102,12 @@ describe('/flow/settings', () => {
     expect(badge()).toBe('2');
   });
 
-  it('clears the window with Any time', async () => {
+  it('clears the window with All', async () => {
     const calls = await open('3600s');
     expect(badge()).toBe('2');
     await choose('any');
     expect(patches(calls)).toEqual([{ clear_badge_due_within: true }]);
-    expect(selectedLabel()).toBe('Any time');
+    expect(selectedLabel()).toBe('All');
     expect(badge()).toBe('7');
   });
 
@@ -126,16 +128,16 @@ describe('/flow/settings', () => {
 
   it('saves one choice at a time and ends on the last', async () => {
     const calls = await open();
-    input(select(), '3600');
+    input(select(), '86400');
     input(select(), '259200');
     input(select(), '604800');
     expect(patches(calls)).toHaveLength(1);
     await settle();
     expect(patches(calls)).toEqual([
-      { preferences: { badge_due_within: '3600s' } },
+      { preferences: { badge_due_within: '86400s' } },
       { preferences: { badge_due_within: '604800s' } },
     ]);
-    expect(selectedLabel()).toBe('1 week');
+    expect(selectedLabel()).toBe('Week');
   });
 
   it('offers another try when loading fails', async () => {
@@ -163,7 +165,7 @@ describe('/flow/settings', () => {
     click(retry());
     await settle();
     expect(patches(calls)).toHaveLength(2);
-    expect(selectedLabel()).toBe('1 week');
+    expect(selectedLabel()).toBe('Week');
     expect(el!.textContent).toContain('Saved');
     expect(el!.textContent).not.toContain('Could not save this setting.');
     expect(summaries(calls)).toBe(before + 1);

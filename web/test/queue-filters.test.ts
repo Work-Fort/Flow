@@ -5,6 +5,7 @@ import {
   quickFilter,
   actionBadge,
   buildSearchQuery,
+  clearFacets,
   effectiveFilters,
   filterChips,
   pageOffset,
@@ -18,7 +19,14 @@ const principals = [
 
 describe('buildSearchQuery', () => {
   it('asks for the caller\'s items in needs mode', () => {
-    expect(buildSearchQuery('needs', {})).toEqual({ needs_my_action: true, limit: 25 });
+    expect(buildSearchQuery('needs', {})).toEqual({ needs_my_action: true, sort: 'due_asc', limit: 25 });
+    expect(buildSearchQuery('needs', { sort: 'priority_desc' })).toMatchObject({ sort: 'priority_desc' });
+  });
+
+  it('looks as far ahead as it is told, in needs mode only', () => {
+    expect(buildSearchQuery('needs', { due_within: 'all' }, 86400, 1)).toEqual({ needs_my_action: true, sort: 'due_asc', due_within: '86400s', limit: 1 });
+    expect(buildSearchQuery('needs', { due_within: '86400s' }, null).due_within).toBeUndefined();
+    expect(buildSearchQuery('all', { due_within: '86400s' }, 86400)).toEqual({ state: 'open', limit: 25 });
   });
 
   it('passes every facet through under its API name', () => {
@@ -49,7 +57,7 @@ describe('buildSearchQuery', () => {
   });
 
   it('only applies the action type in needs mode', () => {
-    expect(buildSearchQuery('needs', { action_kind: 'approval' })).toEqual({ action_kind: 'approval', needs_my_action: true, limit: 25 });
+    expect(buildSearchQuery('needs', { action_kind: 'approval' })).toEqual({ action_kind: 'approval', needs_my_action: true, sort: 'due_asc', limit: 25 });
     expect(buildSearchQuery('all', { action_kind: 'approval' })).toEqual({ state: 'open', limit: 25 });
     expect(effectiveFilters('all', { action_kind: 'assigned', priority: 'low' })).toEqual({ priority: 'low' });
   });
@@ -63,7 +71,7 @@ describe('buildSearchQuery', () => {
 
 describe('quick filter', () => {
   it('names what the queue shows', () => {
-    expect(quickFilter('needs', { assignee: 'me' })).toBe('needs');
+    expect(quickFilter('needs', { assignee: 'me' })).toBeUndefined();
     expect(quickFilter('all', {})).toBe('open');
     expect(quickFilter('all', { state: 'open', assignee: 'me' })).toBe('mine');
     // "All open" would be wrong once closed items show too.
@@ -79,13 +87,13 @@ describe('quick filter', () => {
   });
 
   it('switches and keeps the other facets', () => {
-    expect(applyQuickFilter('mine', { priority: 'high', state: 'closed', offset: '25' })).toEqual({ mode: 'all', filters: { priority: 'high', assignee: 'me' } });
-    expect(applyQuickFilter('needs', { assignee: 'me' })).toEqual({ mode: 'needs', filters: {} });
-    expect(applyQuickFilter('open', { assignee: 'agt_1' })).toEqual({ mode: 'all', filters: { assignee: 'agt_1' } });
+    expect(applyQuickFilter('mine', { priority: 'high', state: 'closed', offset: '25' })).toEqual({ priority: 'high', assignee: 'me' });
+    expect(applyQuickFilter('open', { assignee: 'me' })).toEqual({});
+    expect(applyQuickFilter('open', { assignee: 'agt_1' })).toEqual({ assignee: 'agt_1' });
   });
 
   it('has no chip for what the quick filter shows', () => {
-    expect(filterChips('all', { assignee: 'me', state: 'open', priority: 'low' })).toEqual([{ key: 'priority', label: 'Priority: low' }]);
+    expect(filterChips('all', { assignee: 'me', state: 'open', priority: 'low' })).toEqual([{ key: 'priority', label: 'Priority: Low' }]);
     expect(filterChips('all', { assignee: 'me', state: 'closed' }).map((c) => c.key)).toEqual(['assignee', 'state']);
   });
 });
@@ -109,11 +117,18 @@ describe('setFacet', () => {
   });
 });
 
+describe('clearFacets', () => {
+  it('keeps how far ahead the queue looks', () => {
+    expect(clearFacets({ q: 'a', priority: 'high', due_within: 'all' })).toEqual({ due_within: 'all' });
+    expect(clearFacets({ q: 'a' })).toEqual({});
+  });
+});
+
 describe('filterChips', () => {
   it('labels every active facet with resolved names, in URL order', () => {
     const chips = filterChips(
       'needs',
-      { q: 'bug', assignee: 'sub-ada', project_id: 'prj_1', instance_id: 'ins_x', template_id: 'tpl_1', action_kind: 'approval', sort: 'due_asc', offset: '25' },
+      { q: 'bug', assignee: 'sub-ada', project_id: 'prj_1', instance_id: 'ins_x', template_id: 'tpl_1', action_kind: 'approval', sort: 'priority_desc', due_within: '86400s', offset: '25' },
       {
         principals,
         projects: new Map([['prj_1', 'Flow']]),
@@ -127,7 +142,7 @@ describe('filterChips', () => {
       { key: 'instance_id', label: 'Workflow: ins_x' },
       { key: 'template_id', label: 'Template: human-action' },
       { key: 'action_kind', label: 'Action: Awaiting my approval' },
-      { key: 'sort', label: 'Sort: Due soonest' },
+      { key: 'sort', label: 'Sort: Priority' },
     ]);
   });
 

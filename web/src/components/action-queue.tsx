@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Cross-project issue queue: the Action Queue (`/flow/inbox`, items waiting
 // for the caller) and All Issues (`/flow/work-items`), filtered by facets
-// that live in the URL, with a quick view to act on an item.
+// that live in the URL, with a quick view to act on an item. The Action Queue
+// is grouped by due day and opens with the person's own due window; its buttons
+// look further ahead without changing that setting.
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { QuickView } from './quick-view';
 import { AssigneeFilter, usePrincipals } from './assignee-picker';
 import { flowAPI } from '../client';
 import type { QueueFilters } from '../lib/deeplink';
+import { adoptStyles } from '../lib/adopt-styles';
+import { fromDueWithin, horizons, toDueWithin } from '../lib/badge-window';
 import { formatDateTime, formatShortDate, formatShortDateTime } from '../lib/datetime';
+import { dueText, dueTitle, groupByDue, readDue, type DueGroup } from '../lib/due-groups';
 import { errorText } from '../lib/errors';
 import { eventValue, listen } from '../lib/events';
+import { priorityName } from '../lib/item-columns';
+import { createMediaQuery } from '../lib/media-query';
 import { parseTags } from '../lib/tags';
 import {
   ACTION_KINDS,
@@ -17,6 +24,8 @@ import {
   applyQuickFilter,
   buildSearchQuery,
   clearFacets,
+  defaultSort,
+  effectiveFilters,
   filterChips,
   pageOffset,
   PRIORITIES,
@@ -34,21 +43,23 @@ import { toneColor } from '../lib/step-tone';
 import { VISUALLY_HIDDEN } from '../lib/visually-hidden';
 import type { Instance } from '../stores/instances';
 import { assigneeLabel } from '../stores/principals';
+import { preferencesAPI, type BadgeWindow } from '../stores/preferences';
 import type { Project } from '../stores/projects';
-import { searchAPI, timestampISO, type ActionSummary, type SearchEntry } from '../stores/search';
+import { searchAPI, timestampISO, type SearchEntry } from '../stores/search';
 import type { Template } from '../stores/templates';
 import { workItemsAPI, type WorkItem } from '../stores/work-items';
+import { AddDueDate } from './add-due-date';
 import { FilterChips, FilterPopover } from './primitives/filter-popover';
 import { ItemID } from './primitives/item-id';
 import { ItemLink } from './primitives/item-link';
 import { PriorityLabel } from './priority-label';
+import { PHONE, QUEUE_CSS } from './queue-styles';
 import { TagList } from './tag-list';
 
 /** The built-in human-action template and its one-click completion. */
 export const HUMAN_ACTION = { template: 'tpl_builtin_human_action', open: 'stp_ha_open', complete: 'trn_ha_complete' } as const;
 
 export interface QueueNavigation {
-  mode?: QueueMode;
   filters?: QueueFilters;
   /** `null` closes the quick view. */
   drawerItemId?: string | null;
@@ -58,7 +69,6 @@ interface Props {
   mode: QueueMode;
   filters: QueueFilters;
   drawerItemId: string | null;
-  summary: ActionSummary | undefined;
   /** Applies a queue change; `push` adds a history entry, `replace` does not. */
   onNavigate: (change: QueueNavigation, history: 'push' | 'replace') => void;
   /** Re-reads the caller's action counts (after acting on an item). */
@@ -70,7 +80,13 @@ interface Props {
   onOpenBoard: () => void;
 }
 
+/** A day of the Action Queue; without a label, a list in another order. */
+type Section = DueGroup<SearchEntry>;
+
 const SEARCH_DEBOUNCE_MS = 300;
+
+/** A count that fits the three digits its button has room for. */
+const countText = (n: number | undefined) => (n === undefined ? '' : n > 999 ? '1k+' : String(n));
 
 async function listOrEmpty<T>(path: string): Promise<T[]> {
   try {
@@ -118,17 +134,64 @@ const asOptions = <T extends { id: string; name: string }>(list: readonly T[] | 
 const plain = (list: readonly string[]) => list.map((v) => ({ value: v, label: v }));
 
 export function ActionQueue(props: Props) {
+  adoptStyles(QUEUE_CSS);
+  const phone = createMediaQuery(PHONE);
+  /** The buttons beside the title, Search and Filters are large enough for a finger. */
+  const touch = () => props.mode === 'needs' && phone();
   const directory = usePrincipals();
   const [projects] = createResource(() => listOrEmpty<Project>('/v1/projects'));
   const [instances] = createResource(() => listOrEmpty<Instance>('/v1/instances'));
   const [templates] = createResource(() => listOrEmpty<Template>('/v1/templates'));
 
   const [version, setVersion] = createSignal(0);
-  const query = createMemo(() => buildSearchQuery(props.mode, props.filters));
+  const [preference] = createResource(() => props.mode === 'needs', () => preferencesAPI.getBadgeWindow());
+  /** The person's own default; everything shows when it can't be read. Undefined until loaded. */
+  const savedWindow = (): BadgeWindow | undefined => {
+    const own = preference();
+    return own === undefined && preference.error ? null : own;
+  };
+  const shownWindow = (): BadgeWindow | undefined => {
+    const picked = fromDueWithin(props.filters.due_within);
+    return picked === undefined ? savedWindow() : picked;
+  };
+  const segments = createMemo(() => horizons(savedWindow(), shownWindow()));
+  /** Shows another window. The saved default stays as it is. */
+  function lookAhead(window: BadgeWindow | undefined) {
+    if (window === undefined || window === shownWindow()) return;
+    setFilter('due_within', window === savedWindow() ? undefined : toDueWithin(window), 'push');
+  }
+
+  const query = createMemo(() => {
+    if (props.mode === 'all') return buildSearchQuery('all', props.filters);
+    const window = shownWindow();
+    return window === undefined ? null : buildSearchQuery('needs', props.filters, window);
+  });
   const [results] = createResource(
-    () => ({ q: query(), v: version() }),
+    () => query() && { q: query()!, v: version() },
     (src) => searchAPI.search(src.q)
   );
+
+  // How many items each window has under the same filters: the total of its
+  // one-row search.
+  const countKey = createMemo(() => JSON.stringify([setFacet(setFacet(props.filters, 'offset', undefined), 'due_within', undefined), segments().map((h) => h.window)]));
+  const [counts] = createResource(
+    () => props.mode === 'needs' && shownWindow() !== undefined && { key: countKey(), v: version() },
+    async ({ key }) => {
+      const [filters, windows] = JSON.parse(key) as [QueueFilters, BadgeWindow[]];
+      try {
+        return new Map(await Promise.all(windows.map(async (w) => [w, (await searchAPI.search(buildSearchQuery('needs', filters, w, 1))).total ?? 0] as const)));
+      } catch {
+        return undefined;
+      }
+    }
+  );
+  /** Items the window leaves out. */
+  const later = () => {
+    const window = shownWindow();
+    if (props.mode !== 'needs' || window === undefined || window === null) return 0;
+    return Math.max(0, (counts()?.get(null) ?? 0) - (counts()?.get(window) ?? 0));
+  };
+  const range = () => (props.mode === 'needs' ? segments().find((h) => h.window === shownWindow())?.range : undefined);
   const refresh = () => {
     setVersion((v) => v + 1);
     props.onSummaryChanged();
@@ -144,14 +207,12 @@ export function ActionQueue(props: Props) {
   const quick = () => quickFilter(props.mode, props.filters);
   // The search box and the quick filter are in the toolbar itself.
   const secondary = () => chips().filter((c) => c.key !== 'q').length;
-  const needsLabel = (label: string) => (props.summary?.total_count ? `${label} (${props.summary.total_count})` : label);
   function pickQuick(value: string) {
     if (!QUICK_FILTERS.some((o) => o.value === value) || value === quick()) return;
-    const next = applyQuickFilter(value as QuickFilter, props.filters);
-    props.onNavigate({ ...next, drawerItemId: null }, 'push');
+    props.onNavigate({ filters: applyQuickFilter(value as QuickFilter, props.filters), drawerItemId: null }, 'push');
   }
   /** Drops every filter but the quick one. */
-  const clearAll = () => props.onNavigate({ filters: quick() === 'mine' ? { assignee: 'me' } : clearFacets() }, 'push');
+  const clearAll = () => props.onNavigate({ filters: quick() === 'mine' ? { assignee: 'me' } : clearFacets(props.filters) }, 'push');
   const visibleInstances = createMemo(() => {
     const p = props.filters.project_id;
     return (instances() ?? []).filter((i) => !p || i.project_id === p);
@@ -162,6 +223,36 @@ export function ActionQueue(props: Props) {
   const offset = () => pageOffset(props.filters);
   const pages = () => Math.max(1, Math.ceil(total() / QUEUE_PAGE_SIZE));
   const page = () => Math.floor(offset() / QUEUE_PAGE_SIZE) + 1;
+
+  // Another order than by due date has no days to group by.
+  const grouped = () => props.mode === 'needs' && !effectiveFilters('needs', props.filters).sort;
+  const sections = createMemo((): Section[] => (grouped() ? groupByDue(items()) : [{ key: 'all', label: '', overdue: false, entries: items() }]));
+  const dated = (e: SearchEntry) => (props.mode === 'needs' ? !!readDue(e.dueAt) : !!e.dueAt);
+  const overdue = (e: SearchEntry) => props.mode === 'needs' && !!readDue(e.dueAt)?.overdue;
+  const dueLabel = (e: SearchEntry) => (grouped() ? dueText(e.dueAt) : formatShortDate(e.dueAt));
+
+  // Whether the caller may change the undated items: GET /v1/items/{id} says so,
+  // and the answer is the same for a whole instance. Who may approve may write.
+  const [writable] = createResource(
+    () => props.mode === 'needs' && !phone() && items().filter((e) => !dated(e)),
+    async (undated) => {
+      const may = new Set(undated.filter((e) => e.actionKind === 'approval' || e.actionKind === 'both').map((e) => e.instanceId));
+      const ask = new Map<string, string>();
+      for (const e of undated) if (!may.has(e.instanceId) && !ask.has(e.instanceId)) ask.set(e.instanceId, e.id);
+      await Promise.all(
+        Array.from(ask, async ([instance, id]) => {
+          const item = await workItemsAPI.get(id).catch(() => undefined);
+          if (item?.can_write) may.add(instance);
+        })
+      );
+      return may;
+    }
+  );
+  const noDate = (entry: SearchEntry) => (
+    <Show when={props.mode === 'needs' && writable()?.has(entry.instanceId)} fallback={<span style={VISUALLY_HIDDEN}>No due date</span>}>
+      <AddDueDate itemId={entry.id} onSaved={refresh} onError={(err) => setQuickError(`${entry.id}: ${errorText(err)}`)} />
+    </Show>
+  );
 
   // The quick view's row, kept while the item drops out of the list after acting.
   const [drawerEntry, setDrawerEntry] = createSignal<SearchEntry | null>(null);
@@ -205,70 +296,211 @@ export function ActionQueue(props: Props) {
   const canQuickComplete = (e: SearchEntry) =>
     (e.templateId === HUMAN_ACTION.template || e.templateKey === 'human-action') && e.currentStepId === HUMAN_ACTION.open;
 
+  const titleLink = (entry: SearchEntry) => (
+    <ItemLink href={props.itemHref(entry.id, entry.projectId)} onOpen={() => openDrawer(entry)}>
+      {entry.title || entry.id}
+    </ItemLink>
+  );
+
+  /** One row of the table. The Action Queue leaves the rest of an item to the quick view. */
+  function row(entry: SearchEntry) {
+    const badge = () => actionBadge(entry.actionKind);
+    return (
+      <tr
+        data-item={entry.id}
+        aria-selected={entry.id === props.drawerItemId ? 'true' : undefined}
+        onClick={(e: MouseEvent) => {
+          if ((e.target as Element).closest('a, button, void-button, select, input')) return;
+          openDrawer(entry);
+        }}
+      >
+        <td>
+          <void-row-text>
+            <Show when={props.mode === 'needs'} fallback={<strong>{titleLink(entry)}</strong>}>
+              <span class="flow-aq-title" title={entry.title || undefined}>{titleLink(entry)}</span>
+            </Show>
+          </void-row-text>
+          <Show when={props.mode === 'all'}>
+            <void-actions>
+              <span data-void-type="caption" data-id-pill=""><ItemID id={entry.id} /></span>
+              <TagList tags={entry.tags} />
+            </void-actions>
+          </Show>
+        </td>
+        <td class={props.mode === 'needs' ? 'flow-aq-board' : undefined}>
+          <void-row-text>
+            <span>{entry.projectName || entry.projectId}</span>
+            <span data-void-type="caption">{entry.instanceName}</span>
+          </void-row-text>
+        </td>
+        <td>
+          <void-state color={toneColor(entry.tone)} data-step={entry.currentStepId}>
+            {entry.status || entry.currentStepId}
+          </void-state>
+          <Show when={props.mode === 'all' && badge()}>
+            {' '}
+            <void-badge size="sm" color={badge()!.color} data-action-kind={entry.actionKind}>{badge()!.label}</void-badge>
+          </Show>
+        </td>
+        <Show when={props.mode === 'all'}>
+          <td data-assignee="">{assigneeLabel(directory()?.principals, entry.assignedAgentId)}</td>
+        </Show>
+        <td>
+          <PriorityLabel priority={entry.priority} />
+        </td>
+        <td style={{ 'white-space': 'nowrap' }} data-due="">
+          <Show when={dated(entry)} fallback={noDate(entry)}>
+            <void-tooltip>
+              <void-tooltip-trigger>
+                <time datetime={entry.dueAt} tabindex={0} class={overdue(entry) ? 'flow-aq-overdue' : undefined}>{dueLabel(entry)}</time>
+              </void-tooltip-trigger>
+              <void-tooltip-content>{dueTitle(entry.dueAt)}</void-tooltip-content>
+            </void-tooltip>
+          </Show>
+        </td>
+        <Show when={props.mode === 'all'}>
+          <td style={{ 'white-space': 'nowrap' }} title={formatDateTime(timestampISO(entry.updatedAt))}>{formatShortDateTime(timestampISO(entry.updatedAt))}</td>
+        </Show>
+        <td>
+          <void-actions>
+            <Show when={canQuickComplete(entry)}>
+              <void-button
+                size="sm"
+                variant="outline"
+                color="success"
+                data-action="quick-complete"
+                disabled={quickBusy() === entry.id}
+                onClick={() => void quickComplete(entry)}
+              >
+                Complete
+              </void-button>
+            </Show>
+            <void-button size="sm" variant="outline" data-action="open-drawer" onClick={() => openDrawer(entry)}>
+              {entry.actionKind === 'approval' || entry.actionKind === 'both' ? 'Review' : 'Open'}
+            </void-button>
+          </void-actions>
+        </td>
+      </tr>
+    );
+  }
+
+  /** One row of the phone's list: the title, and the rest in one line. */
+  const phoneRow = (entry: SearchEntry) => (
+    <li
+      data-item={entry.id}
+      onClick={(e: MouseEvent) => {
+        if (!(e.target as Element).closest('a')) openDrawer(entry);
+      }}
+    >
+      <div>
+        <span class="flow-aq-title">{titleLink(entry)}</span>
+        <span data-void-type="caption">
+          {[entry.projectName || entry.projectId, entry.status || entry.currentStepId, dated(entry) ? dueLabel(entry) : ''].filter(Boolean).join(', ')}
+        </span>
+      </div>
+      <svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M9 5l7 7l-7 7" />
+      </svg>
+    </li>
+  );
+
+  const heading = (s: Section) => (
+    <>
+      {s.label}
+      {/* A group may go on on the next page. */}
+      <Show when={pages() === 1}>
+        <span class="flow-aq-count">{s.entries.length}</span>
+      </Show>
+    </>
+  );
+
   return (
     <void-stack gap="stack">
-      <void-page-head>
+      <void-page-head class="flow-aq-head">
         <h1>{props.mode === 'needs' ? 'Action Queue' : 'All Issues'}</h1>
         <void-actions>
-          <void-button variant="outline" size="sm" data-action="open-board" onClick={() => props.onOpenBoard()}>
+          <void-button variant="outline" size={touch() ? 'lg' : 'sm'} data-action="open-board" onClick={() => props.onOpenBoard()}>
             Board
           </void-button>
-          <void-button variant="outline" size="sm" data-action="refresh" onClick={refresh}>
+          <void-button variant="outline" size={touch() ? 'lg' : 'sm'} data-action="refresh" onClick={refresh}>
             Refresh
           </void-button>
         </void-actions>
       </void-page-head>
 
-      <void-toolbar label="Issue filters" style={{ 'flex-wrap': 'nowrap' }}>
-        <void-input
-          type="search"
-          size="sm"
-          aria-label="Search work items..."
-          placeholder="Search work items..."
-          data-filter="q"
-          style={{ flex: '1 1 10.5rem', 'min-inline-size': '0', 'max-inline-size': '28rem' }}
-          value={props.filters.q ?? ''}
-          ref={(el: Element) => {
-            onSearchTyped(el);
-            onSearchCommitted(el);
-          }}
-        ></void-input>
-        <void-select size="sm" aria-label="Queue" style={{ flex: '0 50 11rem', 'min-inline-size': '6rem' }}>
-          <select data-queue-mode="" value={quick() ?? ''} onChange={(e: Event) => pickQuick((e.target as HTMLSelectElement).value)}>
-            <Show when={!quick()}>
-              <option value="" selected>{props.filters.state === 'all' ? 'Any state' : `State: ${props.filters.state}`}</option>
-            </Show>
-            <For each={QUICK_FILTERS}>
-              {(o) => (
-                <option value={o.value} selected={o.value === quick()}>
-                  {o.value === 'needs' ? needsLabel(o.label) : o.label}
-                </option>
+      <div class={props.mode === 'needs' ? 'flow-aq-bar' : undefined}>
+        <Show when={props.mode === 'needs'}>
+          <void-segmented-control
+            size="sm"
+            class="flow-aq-due"
+            aria-label="Show items that are due within"
+            value={shownWindow() === undefined ? '' : toDueWithin(shownWindow()!)}
+            ref={listen('void-change', (e: Event) => lookAhead(fromDueWithin(eventValue(e))))}
+          >
+            <For each={segments()} keyed={(h) => toDueWithin(h.window)}>
+              {(h) => (
+                <void-segmented-control-item value={toDueWithin(h().window)}>
+                  <span>
+                    {phone() ? (h().short ?? h().label) : h().label}
+                    {/* There from the start, so the button keeps its width when the number arrives. */}
+                    <Show when={!phone()}>
+                      <span class="flow-aq-count">{countText(counts()?.get(h().window))}</span>
+                    </Show>
+                  </span>
+                </void-segmented-control-item>
               )}
             </For>
-          </select>
-        </void-select>
-        <FilterPopover active={secondary()} onClear={clearAll}>
-          <FacetSelect facet="project_id" label="Project" allLabel="All projects" value={props.filters.project_id} options={asOptions(projects())} onChange={(v) => setFilter('project_id', v)} />
-          <FacetSelect facet="instance_id" label="Workflow" allLabel="All workflows" value={props.filters.instance_id} options={asOptions(visibleInstances())} onChange={(v) => setFilter('instance_id', v)} />
-          <FacetSelect facet="template_id" label="Template" allLabel="All templates" value={props.filters.template_id} options={asOptions(templates())} onChange={(v) => setFilter('template_id', v)} />
-          <AssigneeFilter value={props.filters.assignee ?? ''} directory={directory()} onChange={(v) => setFilter('assignee', v)} />
-          <FacetSelect facet="priority" label="Priority" allLabel="Any priority" value={props.filters.priority} options={plain(PRIORITIES)} onChange={(v) => setFilter('priority', v)} />
-          <void-field label="Tags">
-            <void-input
-              size="sm"
-              placeholder="Tags, all of"
-              data-filter="tag"
-              value={props.filters.tag ?? ''}
-              ref={listen('void-change', (e: Event) => setFilter('tag', parseTags(eventValue(e)).join(',')))}
-            ></void-input>
-          </void-field>
-          <FacetSelect facet="state" label="State" allLabel="Open (default)" value={props.filters.state} options={plain(STATES)} onChange={(v) => setFilter('state', v)} />
-          <Show when={props.mode === 'needs'}>
-            <FacetSelect facet="action_kind" label="Action" allLabel="Any action" value={props.filters.action_kind} options={ACTION_KINDS} onChange={(v) => setFilter('action_kind', v)} />
+          </void-segmented-control>
+        </Show>
+        <void-toolbar label="Issue filters" style={{ 'flex-wrap': 'nowrap' }}>
+          <void-input
+            type="search"
+            size={touch() ? 'lg' : 'sm'}
+            aria-label="Search work items..."
+            placeholder="Search work items..."
+            data-filter="q"
+            style={{ flex: '1 1 10.5rem', 'min-inline-size': '0', 'max-inline-size': '28rem' }}
+            value={props.filters.q ?? ''}
+            ref={(el: Element) => {
+              onSearchTyped(el);
+              onSearchCommitted(el);
+            }}
+          ></void-input>
+          <Show when={props.mode === 'all'}>
+            <void-select size="sm" aria-label="Queue" style={{ flex: '0 50 11rem', 'min-inline-size': '6rem' }}>
+              <select data-queue-mode="" value={quick() ?? ''} onChange={(e: Event) => pickQuick((e.target as HTMLSelectElement).value)}>
+                <Show when={!quick()}>
+                  <option value="" selected>{props.filters.state === 'all' ? 'Any state' : `State: ${props.filters.state}`}</option>
+                </Show>
+                <For each={QUICK_FILTERS}>
+                  {(o) => <option value={o.value} selected={o.value === quick()}>{o.label}</option>}
+                </For>
+              </select>
+            </void-select>
           </Show>
-          <FacetSelect facet="sort" label="Sort" allLabel={SORTS[0].label} value={props.filters.sort} options={SORTS.slice(1)} onChange={(v) => setFilter('sort', v)} />
-        </FilterPopover>
-      </void-toolbar>
+          <FilterPopover size={touch() ? 'lg' : 'sm'} active={secondary()} onClear={clearAll}>
+            <FacetSelect facet="project_id" label="Project" allLabel="All projects" value={props.filters.project_id} options={asOptions(projects())} onChange={(v) => setFilter('project_id', v)} />
+            <FacetSelect facet="instance_id" label="Workflow" allLabel="All workflows" value={props.filters.instance_id} options={asOptions(visibleInstances())} onChange={(v) => setFilter('instance_id', v)} />
+            <FacetSelect facet="template_id" label="Template" allLabel="All templates" value={props.filters.template_id} options={asOptions(templates())} onChange={(v) => setFilter('template_id', v)} />
+            <AssigneeFilter value={props.filters.assignee ?? ''} directory={directory()} onChange={(v) => setFilter('assignee', v)} />
+            <FacetSelect facet="priority" label="Priority" allLabel="Any priority" value={props.filters.priority} options={PRIORITIES.map((p) => ({ value: p, label: priorityName(p) }))} onChange={(v) => setFilter('priority', v)} />
+            <void-field label="Tags">
+              <void-input
+                size="sm"
+                placeholder="Tags, all of"
+                data-filter="tag"
+                value={props.filters.tag ?? ''}
+                ref={listen('void-change', (e: Event) => setFilter('tag', parseTags(eventValue(e)).join(',')))}
+              ></void-input>
+            </void-field>
+            <FacetSelect facet="state" label="State" allLabel="Open (default)" value={props.filters.state} options={plain(STATES)} onChange={(v) => setFilter('state', v)} />
+            <Show when={props.mode === 'needs'}>
+              <FacetSelect facet="action_kind" label="Action" allLabel="Any action" value={props.filters.action_kind} options={ACTION_KINDS} onChange={(v) => setFilter('action_kind', v)} />
+            </Show>
+            <FacetSelect facet="sort" label="Sort" allLabel={SORTS.find((s) => s.value === defaultSort(props.mode))!.label} value={effectiveFilters(props.mode, props.filters).sort} options={SORTS.filter((s) => s.value !== defaultSort(props.mode))} onChange={(v) => setFilter('sort', v)} />
+          </FilterPopover>
+        </void-toolbar>
+      </div>
 
       <FilterChips chips={chips()} onRemove={(key) => setFilter(key, undefined, 'push')} onClear={clearAll} />
 
@@ -285,7 +517,7 @@ export function ActionQueue(props: Props) {
           </void-banner-actions>
         </void-banner>
       </Show>
-      <Show when={results.loading && !results()}>
+      <Show when={!results() && !results.error}>
         <void-skeleton shape="text" data-loading="" />
       </Show>
 
@@ -295,7 +527,7 @@ export function ActionQueue(props: Props) {
           fallback={
             <void-empty bordered size="sm" data-empty="">
               <Show
-                when={chips().length === 0}
+                when={chips().length === 0 || later() > 0}
                 fallback={
                   <>
                     <h3>No work items match the current filters.</h3>
@@ -306,111 +538,73 @@ export function ActionQueue(props: Props) {
                 }
               >
                 <Show when={props.mode === 'needs'} fallback={<h3>No work items yet.</h3>}>
-                  <h3>Nothing needs your action</h3>
-                  <p>Items assigned to you or waiting for your approval show up here.</p>
+                  <Show
+                    when={range()}
+                    fallback={
+                      <>
+                        <h3>Nothing needs your action</h3>
+                        <p>Items assigned to you or waiting for your approval show up here.</p>
+                      </>
+                    }
+                  >
+                    <h3>Nothing due in the next {range()}</h3>
+                  </Show>
                 </Show>
               </Show>
             </void-empty>
           }
         >
-          <void-table compact hoverable sticky-header manual stack="48rem" aria-label={props.mode === 'needs' ? 'Action queue' : 'All issues'}>
-            <table>
-              <thead>
-                <tr>
-                  <th data-stack="title">Item</th>
-                  <th>Project / Workflow</th>
-                  <th>Step</th>
-                  <th>Assignee</th>
-                  <th>Priority</th>
-                  <th>Due</th>
-                  <th>Updated</th>
-                  <th data-stack="actions">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={items()}>
-                  {(entry) => {
-                    const badge = () => actionBadge(entry.actionKind);
-                    return (
-                      <tr
-                        data-item={entry.id}
-                        aria-selected={entry.id === props.drawerItemId ? 'true' : undefined}
-                        onClick={(e: MouseEvent) => {
-                          if ((e.target as Element).closest('a, button, void-button, select, input')) return;
-                          openDrawer(entry);
-                        }}
-                      >
-                        <td>
-                          <void-row-text>
-                            <strong>
-                              <ItemLink href={props.itemHref(entry.id, entry.projectId)} onOpen={() => openDrawer(entry)}>
-                                {entry.title || entry.id}
-                              </ItemLink>
-                            </strong>
-                          </void-row-text>
-                          <void-actions>
-                            <span data-void-type="caption" data-id-pill=""><ItemID id={entry.id} /></span>
-                            <TagList tags={entry.tags} />
-                          </void-actions>
-                        </td>
-                        <td>
-                          <void-row-text>
-                            <span>{entry.projectName || entry.projectId}</span>
-                            <span data-void-type="caption">{entry.instanceName}</span>
-                          </void-row-text>
-                        </td>
-                        <td>
-                          <void-state color={toneColor(entry.tone)} data-step={entry.currentStepId}>
-                            {entry.status || entry.currentStepId}
-                          </void-state>
-                          <Show when={badge()}>
-                            {' '}
-                            <void-badge size="sm" color={badge()!.color} data-action-kind={entry.actionKind}>{badge()!.label}</void-badge>
-                          </Show>
-                        </td>
-                        <td data-assignee="">{assigneeLabel(directory()?.principals, entry.assignedAgentId)}</td>
-                        <td>
-                          <PriorityLabel priority={entry.priority} />
-                        </td>
-                        <td style={{ 'white-space': 'nowrap' }} data-due="">
-                          <Show when={entry.dueAt} fallback={<span style={VISUALLY_HIDDEN}>No due date</span>}>
-                            <void-tooltip>
-                              <void-tooltip-trigger>
-                                <time datetime={entry.dueAt} tabindex={0}>{formatShortDate(entry.dueAt)}</time>
-                              </void-tooltip-trigger>
-                              <void-tooltip-content>{formatDateTime(entry.dueAt)}</void-tooltip-content>
-                            </void-tooltip>
-                          </Show>
-                        </td>
-                        <td style={{ 'white-space': 'nowrap' }} title={formatDateTime(timestampISO(entry.updatedAt))}>{formatShortDateTime(timestampISO(entry.updatedAt))}</td>
-                        <td>
-                          <void-actions>
-                            <Show when={canQuickComplete(entry)}>
-                              <void-button
-                                size="sm"
-                                variant="outline"
-                                color="success"
-                                data-action="quick-complete"
-                                disabled={quickBusy() === entry.id}
-                                onClick={() => void quickComplete(entry)}
-                              >
-                                Complete
-                              </void-button>
-                            </Show>
-                            <void-button size="sm" variant="outline" data-action="open-drawer" onClick={() => openDrawer(entry)}>
-                              {entry.actionKind === 'approval' || entry.actionKind === 'both' ? 'Review' : 'Open'}
-                            </void-button>
-                          </void-actions>
-                        </td>
-                      </tr>
-                    );
-                  }}
+          <Show when={props.mode === 'needs' && phone()} fallback={
+            <void-table compact hoverable sticky-header={!grouped() || undefined} manual stack="48rem" class={grouped() ? 'flow-aq-grouped' : undefined} aria-label={props.mode === 'needs' ? 'Action queue' : 'All issues'}>
+              <table>
+                <thead>
+                  <tr>
+                    <th data-stack="title">Item</th>
+                    <th>Project / Workflow</th>
+                    <th>Step</th>
+                    <Show when={props.mode === 'all'}><th>Assignee</th></Show>
+                    <th>Priority</th>
+                    <th>Due</th>
+                    <Show when={props.mode === 'all'}><th>Updated</th></Show>
+                    <th data-stack="actions">Actions</th>
+                  </tr>
+                </thead>
+                <For each={sections()} keyed={(s) => s.key}>
+                  {(s) => (
+                    <tbody data-group={s().label}>
+                      <Show when={s().label}>
+                        <tr data-heading="">
+                          <th colspan={6} scope="rowgroup" class={s().overdue ? 'flow-aq-overdue' : undefined}>{heading(s())}</th>
+                        </tr>
+                      </Show>
+                      <For each={s().entries}>{row}</For>
+                    </tbody>
+                  )}
                 </For>
-              </tbody>
-            </table>
-          </void-table>
+              </table>
+            </void-table>
+          }>
+            <div class="flow-aq-list">
+              <For each={sections()} keyed={(s) => s.key}>
+                {(s) => (
+                  <section data-group={s().label}>
+                    <Show when={s().label}>
+                      <h2 class={s().overdue ? 'flow-aq-overdue' : undefined}>{heading(s())}</h2>
+                    </Show>
+                    <ul><For each={s().entries}>{phoneRow}</For></ul>
+                  </section>
+                )}
+              </For>
+            </div>
+          </Show>
         </Show>
-        <Show when={total() > 0}>
+        <Show when={later() > 0}>
+          <p class="flow-aq-more" data-later="">
+            {later()} more {later() === 1 ? 'is' : 'are'} due later.
+            <button type="button" data-action="show-all-due" onClick={() => lookAhead(null)}>Show all</button>
+          </p>
+        </Show>
+        <Show when={total() > 0 && (props.mode === 'all' || pages() > 1)}>
           <void-actions>
             <span data-void-type="caption" data-total="">
               {offset() + 1} to {Math.min(offset() + items().length, total())} of {total()}

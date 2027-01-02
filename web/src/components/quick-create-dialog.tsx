@@ -6,6 +6,7 @@ import { useBusy } from '../lib/busy';
 import { parseTags } from '../lib/tags';
 import type { FieldHint } from '../lib/ui-config';
 import { milestoneLabel, type Milestone } from '../stores/milestones';
+import { priorityName } from '../lib/item-columns';
 import { PRIORITIES, type Bucket, type CreateWorkItemBody, type Priority } from '../stores/work-items';
 import { eventChecked, eventValue, listen } from '../lib/events';
 
@@ -122,7 +123,7 @@ export function QuickCreateDialog(props: Props) {
                     value={priority()}
                     onChange={(e: Event) => setPriority((e.target as HTMLSelectElement).value as Priority)}
                   >
-                    <For each={PRIORITIES}>{(p) => <option value={p}>{p}</option>}</For>
+                    <For each={PRIORITIES}>{(p) => <option value={p}>{priorityName(p)}</option>}</For>
                   </select>
                 </void-select>
               </void-field>

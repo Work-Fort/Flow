@@ -16,7 +16,7 @@ import { createResource } from '../lib/resource';
 
 type JsonValue = Parameters<typeof fromWireJson>[1];
 
-/** How soon an item must be due to count on the action badge, in seconds; null counts every item. */
+/** How soon an item must be due to count on the action badge and to show on the Action Queue at first, in seconds; null is no limit. */
 export type BadgeWindow = number | null;
 
 function badgeWindow(res: GetMyPreferencesResponse | UpdateMyPreferencesResponse): BadgeWindow {

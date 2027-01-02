@@ -44,6 +44,7 @@ interface NavEntry {
 
 /** The sections, in the order of the sidebar. */
 const NAV: NavEntry[] = [
+  { screen: 'inbox', label: 'Action Queue', path: 'inbox', icon: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1M4 13h4l2 3h4l2-3h4' },
   { screen: 'work-items', label: 'Issues', path: 'work-items', icon: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M12 11a1 1 0 1 0 0 2a1 1 0 0 0 0-2' },
   { screen: 'boards', label: 'Boards', path: 'boards', icon: 'M3 4h5v16H3zM10 4h5v9h-5zM17 4h4v12h-4z' },
   { screen: 'milestones', label: 'Milestones', path: 'milestones', icon: 'M5 21V4h14l-3 5l3 5H5' },
@@ -240,11 +241,6 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
   /** Applies a change made inside the issue queue and reflects it in the URL. */
   function navigateQueue(change: QueueNavigation, mode: 'push' | 'replace') {
     applySeq++;
-    if (change.mode) {
-      setScreen(change.mode === 'needs' ? 'inbox' : 'work-items');
-      setBoard(false);
-      openWorkItem(null);
-    }
     if (change.filters) setQueueFilters(change.filters);
     if (change.drawerItemId !== undefined) setDrawerItemId(change.drawerItemId);
     syncUrl(mode);
@@ -294,8 +290,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       : formatFlowRoute(base(), board() ? { screen: 'work-items', board: true, instanceId: selectedInstanceId() ?? undefined } : { screen: 'work-items' });
   const detailBackLabel = () => (detailFrom() === 'inbox' ? 'Action Queue' : board() ? 'Board' : 'All Issues');
   // A board belongs to "Boards", although its route is under /work-items.
-  // The Action Queue is the issue list with a quick filter.
-  const navScreen = (): Screen => (screen() === 'inbox' ? 'work-items' : screen() === 'work-items' && board() ? 'boards' : screen());
+  const navScreen = (): Screen => (screen() === 'work-items' && board() ? 'boards' : screen());
   const queueShown = () => screen() === 'inbox' || (screen() === 'work-items' && !board() && !selectedWorkItemId());
 
   onSettled(() => {
@@ -329,6 +324,12 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       setQueueFilters(p ? { project_id: p } : {});
       setDrawerItemId(null);
     }
+    if (to === 'inbox') {
+      openWorkItem(null);
+      setBoard(false);
+      setQueueFilters({});
+      setDrawerItemId(null);
+    }
     if (to === 'projects') setWizard(null);
     if (to === 'boards') setBoardQuery('');
     if (to === 'milestones') resetMilestones();
@@ -350,7 +351,7 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
     >
       <Icon path={n.icon} />
       {n.label}
-      <Show when={n.screen === 'work-items' && badgeCount(summary()) > 0}>
+      <Show when={n.screen === 'inbox' && badgeCount(summary()) > 0}>
         {' '}
         <void-badge size="sm" color="error" data-count="nav" style={{ 'margin-inline-start': 'auto' }}>{badgeCount(summary())}</void-badge>
       </Show>
@@ -420,7 +421,6 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
               mode={screen() === 'inbox' ? 'needs' : 'all'}
               filters={queueFilters()}
               drawerItemId={drawerItemId()}
-              summary={summary()}
               onNavigate={navigateQueue}
               onSummaryChanged={() => void refetchSummary()}
               itemHref={(id, projectId) => formatFlowRoute(base(), { screen: 'work-items', workItemId: id, projectId })}

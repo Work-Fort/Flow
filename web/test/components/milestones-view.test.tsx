@@ -202,7 +202,7 @@ describe('MilestonesView board', () => {
     expect(itemIds(board.querySelector('[data-lane="not_started"]')!)).toEqual(['wi_crit', 'wi_norm', 'wi_low']);
     const card = board.querySelector('[data-lane="review"] [data-item="wi_infra"]')!;
     expect(card.querySelector('[data-step]')!.textContent).toBe('Verifying');
-    expect(card.querySelector('[data-priority]')!.textContent).toBe('high');
+    expect(card.querySelector('[data-priority]')!.textContent).toBe('High');
     expect(card.querySelector('[data-origin]')!.textContent).toBe('infrastructure · infrastructure-ops');
     expect(card.querySelector('[data-linked-milestone]')!.textContent).toBe('Infra GA');
     expect(el.querySelector('[data-progress="ms_org"]')!.textContent).toBe('1/5 done');

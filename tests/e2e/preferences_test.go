@@ -98,6 +98,30 @@ func TestPreferences_BadgeDueWindow(t *testing.T) {
 		t.Fatalf("the inbox lists %d items, want all 4", res.GetTotal())
 	}
 
+	// due_within narrows the list itself, and total counts each window under
+	// the other filters, whatever the caller's own window is.
+	for _, c := range []struct {
+		query string
+		total int32
+	}{
+		{"needs_my_action=true&due_within=24h", 3},
+		{"needs_my_action=true&due_within=168h", 4},
+		{"needs_my_action=true&due_within=0s", 3},
+		{"needs_my_action=true&due_within=24h&q=later", 0},
+		{"needs_my_action=true&due_within=168h&q=later", 1},
+		{"needs_my_action=true&due_within=24h&q=due+time", 2},
+	} {
+		if res := searchItems(t, kaz, c.query+"&limit=1"); res.GetTotal() != c.total {
+			t.Errorf("%s: total %d, want %d", c.query, res.GetTotal(), c.total)
+		}
+	}
+	for _, it := range searchItems(t, kaz, "needs_my_action=true&due_within=24h").GetItems() {
+		if it.GetId() == later {
+			t.Error("due_within=24h lists an item due in 6 days")
+		}
+	}
+	expect(t, kaz, http.StatusUnprocessableEntity, "GET", "/v1/items?due_within=24h", nil, nil)
+
 	mcp := harness.NewMCPClient(base+"/mcp", tok)
 	if err := mcp.Initialize(); err != nil {
 		t.Fatalf("mcp initialize: %v", err)
@@ -140,6 +164,10 @@ func TestPreferences_BadgeDueWindow(t *testing.T) {
 		}
 	}
 	cli("24h0m0s")
+	if code, out, errOut := runFlowCLI(t, env.Daemon.Binary(), dir, filepath.Join(dir, "xdg"), nil,
+		"items", "inbox", "--due-within", "24h", "--url", base, "--token-file", tokFile); code != 0 || !strings.Contains(out, "3 of 3 items") {
+		t.Fatalf("flow items inbox --due-within: %d %q %q", code, out, errOut)
+	}
 	cli("off", "--clear-badge-due-within")
 	wantBadge(t, readFrame(t, ws), 4)
 	wantSummary(4, -1)

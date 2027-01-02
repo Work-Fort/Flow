@@ -2601,11 +2601,12 @@ by ID or key; an unknown or unreadable one returns no items):
 | `assignee` | `me` (the caller), `unassigned`, or a principal or username (resolved through the Hive directory when available) |
 | `needs_my_action` | Open items assigned to the caller, or at a gate that explicitly targets them (an `approver_role_id` in their groups or Hive roles, or assigned to them) that they may still decide: they hold `work_item:write`, have not approved or rejected it yet, are not refused as the requester (`no_self_approval`) and the gate's guards allow them. Gates with no approver role and no assignee (the `dual-forge-sdlc` publish gate) never match; find them with `step_type=gate`. |
 | `action_kind` | `assigned` or `approval` (implies `needs_my_action`) |
+| `due_within` | With `needs_my_action` (otherwise 422): only items due within this time from now, such as `24h` or `86400s`. Overdue items and items whose `due_at` is missing or can't be read always match, as for [`badge_due_within`](#preferences). `total` is then the count for that window under the other filters |
 | `priority` | `critical`, `high`, `normal`, `low` |
 | `tag` | Only items with all of these [tags](#titles-and-tags) (comma-separated or repeated) |
 | `state` | `open` (the step has outgoing transitions), `closed` or `all`; default `open` with `needs_my_action`, else `all` |
 | `step_type`, `step_id` | Only items at steps of this type (`task`, `gate`) or these steps |
-| `sort` | `updated_desc` (default), `priority_desc`, `created_desc`, `due_asc` (`fields.due_at`, items without one last) |
+| `sort` | `updated_desc` (default), `priority_desc`, `created_desc`, `due_asc` (`fields.due_at`, items without one last; with `needs_my_action` and no `q`, ordered as times) |
 | `has_pr` | `true`: only items with a `pr` link (below) |
 | `pr_repo` | Only items whose `pr` link is in one of these repos (case-insensitive): its forge `repo` (`owner/name`) or its `combine_repo` |
 | `pr_number` | Only items whose `pr` link has one of these pull request numbers |
@@ -2672,12 +2673,14 @@ flow me preferences --notice-mentions comments=on,status=off   # PATCH {"prefere
 flow me preferences --clear-notice-mentions                    # PATCH {"clear_notice_mentions":true}
 ```
 
-`badge_due_within` limits the action badge to items due within that time from
-now. Overdue items always count, and so do items whose `fields.due_at` is missing
+`badge_due_within` is one setting for the action badge and the web UI's Action
+Queue: the badge counts, and the page opens with, the items due within that time
+from now. The buttons on the page look further ahead without changing it. Overdue items always count, and so do items whose `fields.due_at` is missing
 or not an RFC 3339 time or a date (a date means its start in UTC). `0s` counts
 only those. `GET /v1/me/action-summary` then adds `due_soon_count`, also when it
-is 0, and the badge is `due_soon_count` instead of `total_count`. Lists such as
-`?needs_my_action=true` still return every item. The window is off by default. A
+is 0, and the badge is `due_soon_count` instead of `total_count`.
+`GET /v1/items?needs_my_action=true` returns every item unless the request has
+its own `due_within`. The window is off by default. A
 preference left out of a `PATCH` is not changed; setting and clearing the window
 in one request returns 422.
 

@@ -100,18 +100,20 @@ export function formatLastSeen(d: Date, opts: FormatOptions & { now?: Date } = {
   return formatDayTime(d.toISOString(), opts);
 }
 
+/** The calendar day of `d` in the zone shown, as a count of days. */
+export function dayNumber(d: Date, timeZone?: string): number {
+  const parts = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'numeric', day: 'numeric', timeZone }).formatToParts(d);
+  const of = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  return Date.UTC(of('year'), of('month') - 1, of('day')) / 86_400_000;
+}
+
 /** Whole days from `d` to `now` in the zone shown: 0 is today. */
 function daysAgo(d: Date, now: Date, timeZone?: string): number {
-  const day = (x: Date) => {
-    const parts = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'numeric', day: 'numeric', timeZone }).formatToParts(x);
-    const of = (type: string) => Number(parts.find((p) => p.type === type)?.value);
-    return Date.UTC(of('year'), of('month') - 1, of('day'));
-  };
-  return (day(now) - day(d)) / 86_400_000;
+  return dayNumber(now, timeZone) - dayNumber(d, timeZone);
 }
 
 /** The time of day only. */
-function formatTime(d: Date, opts: FormatOptions): string {
+export function formatTime(d: Date, opts: FormatOptions = {}): string {
   const hourCycle = opts.hourCycle ?? hourCyclePreference();
   return new Intl.DateTimeFormat(opts.locale, { hour: 'numeric', minute: '2-digit', timeZone: opts.timeZone, ...(hourCycle && { hourCycle }) }).format(d);
 }

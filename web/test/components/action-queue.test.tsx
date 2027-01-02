@@ -106,9 +106,11 @@ interface Opts {
   total?: number;
   directory?: { principals: unknown[]; available: boolean };
   item?: ReturnType<typeof fullItem>;
+  /** The stored badge_due_within. */
+  within?: string;
+  /** The total of a one-row count, by due_within ('all' without one). */
+  counts?: Record<string, number>;
 }
-
-let summaryCount = 3;
 
 function routes(opts: Opts = {}) {
   let item = opts.item ?? fullItem();
@@ -119,6 +121,8 @@ function routes(opts: Opts = {}) {
     if (path === '/v1/projects') return { body: [{ id: 'prj_ops', name: 'Ops' }, { id: 'prj_flow', name: 'Flow' }] };
     if (path === '/v1/instances') return { body: instances };
     if (path === '/v1/templates') return { body: [humanAction, gated] };
+    if (path === '/v1/me/preferences') return { body: { preferences: opts.within ? { badge_due_within: opts.within } : {} } };
+    if (path === '/v1/items' && opts.counts && params(c).limit === '1') return { body: { total: opts.counts[params(c).due_within ?? 'all'] } };
     if (path === '/v1/items') return { body: { ...(items.length ? { items } : {}), total: opts.total ?? items.length } };
     if (path === '/v1/instances/ins_ha') return { body: instances[0] };
     if (path === '/v1/instances/ins_dev') return { body: instances[1] };
@@ -141,7 +145,6 @@ function routes(opts: Opts = {}) {
       const to = act[1] === 'transition' ? ((c.body as { transition_id: string }).transition_id === 'trn_ha_decline' ? 'stp_ha_declined' : 'stp_ha_done') : act[1] === 'approve' ? 'stp_merged' : 'stp_dev';
       item = { ...item, current_step_id: to, updated_at: '2026-12-19T01:00:00Z' };
       items = [];
-      summaryCount = 2;
       return { body: item };
     }
     return undefined;
@@ -161,18 +164,15 @@ function mount(init: { mode?: QueueMode; filters?: QueueFilters; drawer?: string
   el = document.createElement('div');
   document.body.append(el);
   dispose = render(() => {
-    const [mode, setMode] = createSignal<QueueMode>(init.mode ?? 'needs');
     const [filters, setFilters] = createSignal<QueueFilters>(init.filters ?? {});
     const [drawer, setDrawer] = createSignal<string | null>(init.drawer ?? null);
     return (
       <ActionQueue
-        mode={mode()}
+        mode={init.mode ?? 'needs'}
         filters={filters()}
         drawerItemId={drawer()}
-        summary={{ assigned_count: 2, approval_count: 1, total_count: summaryCount }}
         onNavigate={(change, history) => {
           navs.push({ change, history });
-          if (change.mode) setMode(change.mode);
           if (change.filters) setFilters(change.filters);
           if (change.drawerItemId !== undefined) setDrawer(change.drawerItemId);
         }}
@@ -186,7 +186,9 @@ function mount(init: { mode?: QueueMode; filters?: QueueFilters; drawer?: string
 }
 
 const q = <T extends Element = HTMLElement>(sel: string) => el.querySelector(sel) as T | null;
-const searches = (calls: Call[]) => calls.filter((c) => c.url.startsWith('/v1/items?') || c.url === '/v1/items');
+const allSearches = (calls: Call[]) => calls.filter((c) => c.url.startsWith('/v1/items?') || c.url === '/v1/items');
+/** The searches of the page itself, without the one-row counts of each window. */
+const searches = (calls: Call[]) => allSearches(calls).filter((c) => params(c).limit !== '1');
 function params(c: Call): Record<string, string> {
   const out: Record<string, string> = {};
   new URLSearchParams(c.url.split('?')[1] ?? '').forEach((v, k) => (out[k] = v));
@@ -194,7 +196,6 @@ function params(c: Call): Record<string, string> {
 }
 
 beforeEach(() => {
-  summaryCount = 3;
   resetPrincipalsCache();
 });
 
@@ -230,30 +231,53 @@ describe('ActionQueue', () => {
     expect(el.textContent).not.toContain('\u2014');
   });
 
-  it('lists the caller\'s items with resolved names, badges and counts', async () => {
-    const calls = routes();
+  it('lists the caller\'s items with resolved names, and leaves the rest to the quick view', async () => {
+    const calls = routes({ items: [entry({ tags: ['docs'] })] });
     mount();
     await tick();
-    expect(params(searches(calls)[0])).toEqual({ needs_my_action: 'true', limit: '25' });
+    expect(params(searches(calls)[0])).toEqual({ needs_my_action: 'true', sort: 'due_asc', limit: '25' });
     expect(q('h1')!.textContent).toBe('Action Queue');
-    expect(q('select[data-queue-mode] option[value="needs"]')!.textContent).toBe('Needs my action (3)');
     expect(crowdedRows(el)).toEqual([]);
     const table = q('void-table')!;
-    for (const a of ['compact', 'hoverable', 'sticky-header', 'manual']) expect(table.hasAttribute(a)).toBe(true);
+    for (const a of ['compact', 'hoverable', 'manual']) expect(table.hasAttribute(a)).toBe(true);
     const row = q('tr[data-item="wi_1"]')!;
-    expect(row.querySelector('[data-id-pill] [data-item-id]')!.textContent).toBe('wi_1');
-    expect(row.querySelector('[data-assignee]')!.textContent).toBe('Kaz Walker');
-    expect(row.querySelector('[data-action-kind="assigned"]')!.textContent).toBe('Assigned');
+    expect(row.querySelector('[data-id-pill], [data-item-id], void-tag, [data-action-kind]')).toBeNull();
+    expect(Array.from(row.querySelectorAll('void-badge')).map((b) => b.textContent)).toEqual(['High']);
+    const title = row.querySelector('.flow-aq-title')!;
+    expect([title.textContent, title.getAttribute('title')]).toEqual(['Rotate the key', 'Rotate the key']);
+    expect(row.querySelector('strong')).toBeNull();
     expect(row.textContent).toContain('Ops');
     expect(row.textContent).toContain('ops-tasks');
     expect(row.querySelector('a[data-action="open-item"]')!.getAttribute('href')).toBe('/flow/work-items/wi_1?project_id=prj_ops');
+  });
+
+  it('keeps the assignee, the update time and the Queue menu on All Issues only', async () => {
+    const heads = () => Array.from(el.querySelectorAll('thead th')).map((h) => h.textContent);
+    routes();
+    mount({ mode: 'all' });
+    await tick();
+    expect(heads()).toEqual(['Item', 'Project / Workflow', 'Step', 'Assignee', 'Priority', 'Due', 'Updated', 'Actions']);
+    expect(el.querySelectorAll('tbody td')).toHaveLength(8);
+    expect(q('[data-assignee]')!.textContent).toBe('Kaz Walker');
+    // The Action Queue has its own entry in the sidebar.
+    expect(Array.from(el.querySelectorAll('select[data-queue-mode] option')).map((o) => o.textContent)).toEqual(['All open', 'Assigned to me']);
     expect(q('[data-total]')!.textContent).toBe('1 to 1 of 1');
+    expect(q('void-segmented-control, [data-heading]')).toBeNull();
+    dispose!();
+    el.remove();
+
+    routes();
+    mount();
+    await tick();
+    expect(heads()).toEqual(['Item', 'Project / Workflow', 'Step', 'Priority', 'Due', 'Actions']);
+    expect(el.querySelectorAll('tbody td')).toHaveLength(6);
+    expect(q('[data-assignee], [data-queue-mode]')).toBeNull();
   });
 
   it('copies the ID of a row in one click, without opening the row', async () => {
     const copied = stubClipboard();
     routes({ items: [entry({ id: 'wi_3a91c0de' })] });
-    mount();
+    mount({ mode: 'all' });
     await tick();
     const before = navs.length;
     const pill = q('tr[data-item="wi_3a91c0de"] [data-id-pill]')!;
@@ -277,14 +301,7 @@ describe('ActionQueue', () => {
     expect(q('void-dialog[data-quick-view]')!.hasAttribute('open')).toBe(false);
   });
 
-  it('shows the approval badge and an empty state', async () => {
-    routes({ items: [entry({ action_kind: 'approval', step_type: 'gate', status: 'Review' })] });
-    mount();
-    await tick();
-    expect(q('[data-action-kind="approval"]')!.textContent).toBe('Awaiting Approval');
-    dispose!();
-    el.remove();
-
+  it('has an empty state', async () => {
     routes({ items: [] });
     mount();
     await tick();
@@ -308,8 +325,8 @@ describe('ActionQueue', () => {
       ['stp_ha_open', 'default'],
     ]);
     const badges = (id: string) => Array.from(el.querySelectorAll(`tr[data-item="${id}"] void-badge`)).map((b) => b.textContent);
-    expect(badges('wi_1')).toEqual(['Awaiting Approval', 'high']);
-    expect(badges('wi_2')).toEqual(['high']);
+    expect(badges('wi_1')).toEqual(['Awaiting Approval', 'High']);
+    expect(badges('wi_2')).toEqual(['High']);
   });
 
   it('colours only high and critical priorities', async () => {
@@ -321,10 +338,10 @@ describe('ActionQueue', () => {
       return [l.textContent, l.tagName, l.getAttribute('color')];
     });
     expect(shown).toEqual([
-      ['low', 'SPAN', null],
-      ['normal', 'SPAN', null],
-      ['high', 'VOID-BADGE', 'warning'],
-      ['critical', 'VOID-BADGE', 'error'],
+      ['Low', 'SPAN', null],
+      ['Normal', 'SPAN', null],
+      ['High', 'VOID-BADGE', 'warning'],
+      ['Critical', 'VOID-BADGE', 'error'],
     ]);
   });
 
@@ -339,37 +356,31 @@ describe('ActionQueue', () => {
     routes();
     mount({ mode: 'all' });
     await tick();
-    const stack = q('void-toolbar')!.parentElement!;
+    const stack = q('void-toolbar')!.parentElement!.parentElement!;
     expect([stack.tagName, stack.getAttribute('gap')]).toEqual(['VOID-STACK', 'stack']);
     expect(stack.contains(q('void-table'))).toBe(true);
   });
 
-  it('shows the tags of each item in both modes', async () => {
-    for (const mode of ['needs', 'all'] as const) {
-      routes({ items: [entry({ tags: ['docs', 'ga'] }), entry({ id: 'wi_2' })] });
-      mount({ mode });
-      await tick();
-      const tags = (id: string) => Array.from(el.querySelectorAll(`tr[data-item="${id}"] void-tag`)).map((t) => t.textContent);
-      expect(tags('wi_1')).toEqual(['docs', 'ga']);
-      expect(tags('wi_2')).toEqual([]);
-      if (mode === 'needs') {
-        dispose!();
-        el.remove();
-      }
-    }
+  it('shows the tags of each item on All Issues', async () => {
+    routes({ items: [entry({ tags: ['docs', 'ga'] }), entry({ id: 'wi_2' })] });
+    mount({ mode: 'all' });
+    await tick();
+    const tags = (id: string) => Array.from(el.querySelectorAll(`tr[data-item="${id}"] void-tag`)).map((t) => t.textContent);
+    expect(tags('wi_1')).toEqual(['docs', 'ga']);
+    expect(tags('wi_2')).toEqual([]);
   });
 
-  it('searches every issue in All Issues mode and switches mode', async () => {
+  it('searches every issue in All Issues mode', async () => {
     const calls = routes();
     mount({ mode: 'all', filters: { action_kind: 'approval' } });
     await tick();
     expect(q('h1')!.textContent).toBe('All Issues');
     expect(params(searches(calls)[0])).toEqual({ state: 'open', limit: '25' });
     expect(q('[data-filter="action_kind"]')).toBeNull();
-    input(q('select[data-queue-mode]'), 'needs');
-    expect(navs.at(-1)).toEqual({ change: { mode: 'needs', filters: { action_kind: 'approval' }, drawerItemId: null }, history: 'push' });
+    input(q('select[data-queue-mode]'), 'mine');
+    expect(navs.at(-1)).toEqual({ change: { filters: { action_kind: 'approval', assignee: 'me' }, drawerItemId: null }, history: 'push' });
     await tick();
-    expect(params(searches(calls).at(-1)!)).toEqual({ action_kind: 'approval', needs_my_action: 'true', limit: '25' });
+    expect(params(searches(calls).at(-1)!)).toEqual({ assignee: 'me', state: 'open', limit: '25' });
   });
 
   it('applies facets from the filter bar and re-queries', async () => {
@@ -383,13 +394,13 @@ describe('ActionQueue', () => {
     const workflows = Array.from(q('select[data-filter="instance_id"]')!.querySelectorAll('option')).map((o) => o.value);
     expect(workflows).toEqual(['', 'ins_dev']);
     input(q('select[data-filter="action_kind"]'), 'approval');
-    input(q('select[data-filter="sort"]'), 'due_asc');
+    input(q('select[data-filter="sort"]'), 'priority_desc');
     await tick();
     expect(params(searches(calls).at(-1)!)).toEqual({
       project_id: 'prj_flow',
       priority: 'critical',
       action_kind: 'approval',
-      sort: 'due_asc',
+      sort: 'priority_desc',
       needs_my_action: 'true',
       limit: '25',
     });
@@ -417,7 +428,7 @@ describe('ActionQueue', () => {
     await tick();
     expect(q('select[data-queue-mode] option')!.textContent).toBe('State: closed');
     input(q('select[data-queue-mode]'), 'open');
-    expect(navs.at(-1)!.change).toEqual({ mode: 'all', filters: {}, drawerItemId: null });
+    expect(navs.at(-1)!.change).toEqual({ filters: {}, drawerItemId: null });
   });
 
   it('filters by tags that must all match', async () => {
@@ -450,7 +461,7 @@ describe('ActionQueue', () => {
     mount({ filters: { assignee: 'agt_dev', priority: 'high', q: 'key' } });
     await tick();
     const chips = Array.from(el.querySelectorAll('void-tag[removable]'));
-    expect(chips.map((c) => c.textContent)).toEqual(['Search: key', 'Assignee: Flow Dev', 'Priority: high']);
+    expect(chips.map((c) => c.textContent)).toEqual(['Search: key', 'Assignee: Flow Dev', 'Priority: High']);
     const prio = q('void-tag[data-chip="priority"]')!;
     const ev = new CustomEvent('void-remove', { bubbles: true, cancelable: true });
     prio.dispatchEvent(ev);
@@ -505,6 +516,212 @@ describe('ActionQueue', () => {
   });
 });
 
+describe('due window', () => {
+  const COUNTS = { '86400s': 2, '259200s': 6, '604800s': 9, '2592000s': 14, all: 17 };
+  const bar = () => q('void-segmented-control')!;
+  const segments = () => Array.from(bar().querySelectorAll('void-segmented-control-item')).map((s) => s.textContent);
+  const pick = async (value: string) => {
+    bar().dispatchEvent(new CustomEvent('void-change', { detail: { value } }));
+    flush();
+    await tick();
+  };
+  const day = (days: number, hour = 12) => {
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    d.setHours(hour, 0, 0, 0);
+    return d.toISOString();
+  };
+  const headings = () => Array.from(el.querySelectorAll('tr[data-heading]')).map((h) => h.textContent);
+  const row = (id: string) => q(`tr[data-item="${id}"]`)!;
+  const undated = (over: Record<string, unknown> = {}) => entry({ due_at: undefined, ...over });
+  const phone = () => vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+
+  it('opens with the saved default and a count on each button', async () => {
+    const calls = routes({ within: '259200s', counts: COUNTS });
+    mount();
+    await tick();
+    expect(searches(calls).map(params)).toEqual([{ needs_my_action: 'true', sort: 'due_asc', due_within: '259200s', limit: '25' }]);
+    expect(bar().getAttribute('value')).toBe('259200s');
+    expect(segments()).toEqual(['24 hours2', '3 days6', 'Week9', 'Month14', 'All17']);
+  });
+
+  it('has room for each number before it is there', async () => {
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    routes({ counts: { ...COUNTS, all: 1234 } });
+    const respond = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url instanceof Request ? url.url : url).includes('limit=1&') || /limit=1$/.test(String(url instanceof Request ? url.url : url))) await held;
+      return respond(url, init);
+    });
+    mount();
+    await tick();
+    const slots = () => Array.from(bar().querySelectorAll('.flow-aq-count'));
+    const before = slots();
+    expect(before.map((s) => s.textContent)).toEqual(['', '', '', '', '']);
+    answer();
+    await tick();
+    expect(slots()).toEqual(before);
+    expect(slots().map((s) => s.textContent)).toEqual(['2', '6', '9', '14', '1k+']);
+  });
+
+  it('shows everything without a default, or when it can not be read', async () => {
+    for (const status of [200, 500]) {
+      const calls = mockFetch((c) => {
+        if (c.url === '/v1/me/preferences') return { status, body: {} };
+        return { body: c.url.startsWith('/v1/items') ? { items: [entry()], total: 1 } : [] };
+      });
+      mount();
+      await tick();
+      expect(bar().getAttribute('value')).toBe('all');
+      expect(params(searches(calls)[0]).due_within).toBeUndefined();
+      expect(q('[data-item="wi_1"]')).not.toBeNull();
+      if (status === 200) {
+        dispose!();
+        el.remove();
+      }
+    }
+  });
+
+  it('looks ahead without saving, and back', async () => {
+    const calls = routes({ within: '86400s', counts: COUNTS });
+    mount({ filters: { priority: 'high', offset: '25' } });
+    await tick();
+    await pick('604800s');
+    expect(navs.at(-1)).toEqual({ change: { filters: { priority: 'high', due_within: '604800s' } }, history: 'push' });
+    expect(params(searches(calls).at(-1)!).due_within).toBe('604800s');
+    await pick('all');
+    expect(navs.at(-1)!.change.filters).toEqual({ priority: 'high', due_within: 'all' });
+    expect(params(searches(calls).at(-1)!).due_within).toBeUndefined();
+    await pick('86400s');
+    expect(navs.at(-1)!.change.filters).toEqual({ priority: 'high' });
+    expect(calls.filter((c) => c.method !== 'GET')).toEqual([]);
+    expect(el.querySelectorAll('[data-chip="due_within"]')).toHaveLength(0);
+  });
+
+  it('counts under the search and filters', async () => {
+    const calls = routes({ within: '86400s', counts: COUNTS });
+    mount({ filters: { q: 'key', priority: 'high', offset: '25', due_within: 'all' } });
+    await tick();
+    const counted = allSearches(calls).map(params).filter((p) => p.limit === '1');
+    expect(counted.map((p) => p.due_within ?? 'all')).toEqual(Object.keys(COUNTS));
+    for (const p of counted) expect(p).toMatchObject({ q: 'key', priority: 'high', needs_my_action: 'true' });
+    expect(counted.some((p) => 'offset' in p)).toBe(false);
+  });
+
+  it('keeps a default that is no preset within reach', async () => {
+    routes({ within: '3600s', counts: { ...COUNTS, '3600s': 1 } });
+    mount();
+    await tick();
+    expect(bar().getAttribute('value')).toBe('3600s');
+    await pick('604800s');
+    expect(segments()[0]).toBe('1 hour1');
+  });
+
+  it('groups by day, overdue in red first and no due date last', async () => {
+    routes({
+      items: [
+        entry({ id: 'wi_old', due_at: day(-1) }),
+        entry({ id: 'wi_tomorrow', due_at: day(1) }),
+        entry({ id: 'wi_third', due_at: day(3) }),
+        entry({ id: 'wi_far', due_at: day(20) }),
+        undated({ id: 'wi_none' }),
+      ],
+    });
+    mount();
+    await tick();
+    const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'long' }).format(new Date(day(3)));
+    expect(headings()).toEqual(['Overdue1', 'Tomorrow1', `${weekday}1`, `${formatShortDate(day(20))}1`, 'No due date1']);
+    expect(q('tr[data-heading] th')!.className).toContain('overdue');
+    expect(row('wi_old').querySelector('time')!.textContent).toBe('Yesterday');
+    expect(row('wi_old').querySelector('time')!.className).toContain('overdue');
+    expect(row('wi_tomorrow').querySelector('time')!.className).not.toContain('overdue');
+  });
+
+  it('does not group another order, and leaves out counts that may go on on the next page', async () => {
+    routes({ items: [entry({ due_at: day(-1) })], total: 60 });
+    mount();
+    await tick();
+    expect(headings()).toEqual(['Overdue']);
+    input(q('select[data-filter="sort"]'), 'priority_desc');
+    await tick();
+    expect(headings()).toEqual([]);
+    expect(row('wi_1').querySelector('time')!.textContent).toBe(formatShortDate(day(-1)));
+  });
+
+  it('says how many are due later and shows them all', async () => {
+    routes({ within: '259200s', counts: COUNTS });
+    mount();
+    await tick();
+    expect(q('[data-later]')!.textContent).toBe('11 more are due later.Show all');
+    click(q('[data-action="show-all-due"]'));
+    await tick();
+    expect(navs.at(-1)!.change.filters).toEqual({ due_within: 'all' });
+    expect(q('[data-later]')).toBeNull();
+  });
+
+  it('names an empty range, and what is due after it', async () => {
+    routes({ within: '86400s', items: [], counts: { ...COUNTS, '86400s': 0, all: 11 } });
+    mount();
+    await tick();
+    expect(q('[data-empty]')!.textContent).toBe('Nothing due in the next 24 hours');
+    expect(q('[data-later]')!.textContent).toContain('11 more are due later.');
+    await pick('2592000s');
+    expect(q('[data-empty]')!.textContent).toBe('Nothing due in the next month');
+    dispose!();
+    el.remove();
+
+    routes({ within: '86400s', items: [] });
+    mount({ filters: { priority: 'high' } });
+    await tick();
+    expect(q('[data-empty] h3')!.textContent).toBe('No work items match the current filters.');
+  });
+
+  it('offers a date only to those who may change the item', async () => {
+    for (const can_write of [true, false]) {
+      const calls = routes({ items: [undated(), undated({ id: 'wi_2' })], item: { ...fullItem(), can_write } as ReturnType<typeof fullItem> });
+      mount();
+      await tick(40);
+      expect(el.querySelectorAll('[data-action="add-due-date"]')).toHaveLength(can_write ? 2 : 0);
+      // One answer holds for the whole instance; /v1/items/wi_2 is not asked for.
+      expect(calls.filter((c) => /^\/v1\/items\/wi_/.test(c.url))).toHaveLength(1);
+      dispose!();
+      el.remove();
+    }
+  });
+
+  it('saves the picked day', async () => {
+    const calls = routes({ items: [undated({ action_kind: 'approval' })] });
+    mount();
+    await tick();
+    const popover = row('wi_1').querySelector('void-popover')!;
+    popover.dispatchEvent(new CustomEvent('void-open'));
+    flush();
+    popover.querySelector('void-calendar')!.dispatchEvent(new CustomEvent('void-change', { detail: { value: '2099-03-04' } }));
+    await tick();
+    const patch = calls.find((c) => c.method === 'PATCH')!;
+    expect([patch.url, patch.body]).toEqual(['/v1/items/wi_1', { fields_patch: { due_at: new Date(2099, 2, 4, 23, 59).toISOString() } }]);
+    expect(summaryRefreshes).toBe(1);
+    expect(navs).toEqual([]);
+  });
+
+  it('is a plain list on a phone, with short names and no date control', async () => {
+    phone();
+    const calls = routes({ items: [entry({ due_at: day(-1) }), undated({ id: 'wi_2', action_kind: 'approval' })], counts: COUNTS });
+    mount();
+    await tick();
+    expect(segments()).toEqual(['24 h', '3 days', 'Week', 'Month', 'All']);
+    for (const control of ['void-button[data-action="open-board"]', 'void-button[data-action="refresh"]', 'void-input[data-filter="q"]', 'void-button[data-action="filters"]']) expect(q(control)!.getAttribute('size')).toBe('lg');
+    expect(q('void-table, [data-action="add-due-date"]')).toBeNull();
+    expect(Array.from(el.querySelectorAll('h2')).map((h) => h.textContent)).toEqual(['Overdue1', 'No due date1']);
+    expect(q('li[data-item="wi_1"] [data-void-type="caption"]')!.textContent).toBe('Ops, Open, Yesterday');
+    expect(q('li[data-item="wi_2"] [data-void-type="caption"]')!.textContent).toBe('Ops, Open');
+    expect(calls.some((c) => c.url.startsWith('/v1/items/'))).toBe(false);
+    click(q('li[data-item="wi_2"] svg'));
+    expect(navs.at(-1)).toEqual({ change: { drawerItemId: 'wi_2' }, history: 'push' });
+  });
+});
+
 describe('assignee filter', () => {
   it('groups principals into Humans and Agents and submits the principal', async () => {
     routes();
@@ -525,7 +742,7 @@ describe('assignee filter', () => {
 
   it('falls back to a username field without a directory', async () => {
     routes({ directory: { principals: [], available: false } });
-    mount();
+    mount({ mode: 'all' });
     await tick();
     const select = q('select[data-filter="assignee"]')!;
     expect(select.querySelectorAll('optgroup')).toHaveLength(0);

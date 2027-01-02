@@ -6,6 +6,7 @@ import { createMemo, For, Show, untrack } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { checklistEntries, progressOf, type ChecklistEntry, type Progress } from '../lib/checklist';
 import { formatDateTime, formatShortDate, formatShortDateTime } from '../lib/datetime';
+import { dueShort, dueTitle } from '../lib/due-groups';
 import { eventValue, listen } from '../lib/events';
 import { formatFieldValue, isEmptyValue } from '../lib/fields';
 import type { GateSubjectState } from '../lib/gate-subject';
@@ -158,6 +159,8 @@ function Facts(props: { ctx: BlockContext; facts: QuickViewFact[]; link: ItemLin
     const v = ctx().item.fields?.due_at;
     return typeof v === 'string' ? v : '';
   };
+  /** A due day without a time, shown with its weekday. */
+  const dueDay = () => (DAY.test(due()) ? dateText(due()) : undefined);
   const assignee = () => ctx().item.assigned_agent_id ?? '';
   // Without a link there is nothing to say about it.
   const shown = createMemo(() => props.facts.filter((f) => f.key !== 'link' || props.link));
@@ -172,7 +175,7 @@ function Facts(props: { ctx: BlockContext; facts: QuickViewFact[]; link: ItemLin
     }
     if (key === 'link') return <dd><Show when={props.link}>{(link) => <LinkTo link={link()} />}</Show></dd>;
     if (bareKey(key) === 'due_at') {
-      return <dd data-field="due_at" title={fullDate(due()) || undefined}>{dateText(due()) || 'No due date'}</dd>;
+      return <dd data-field="due_at" title={(dueDay() ?? dueTitle(due())) || undefined}>{(dueDay() ?? dueShort(due())) || 'No due date'}</dd>;
     }
     return <dd><FactValue ctx={ctx()} name={bareKey(key)} value={key === 'step' ? stepName(ctx().template, ctx().item.current_step_id) : itemValue(ctx().item, key)} /></dd>;
   }

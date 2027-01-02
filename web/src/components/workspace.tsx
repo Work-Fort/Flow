@@ -10,7 +10,7 @@ import { FilterChips, FilterPopover, type Chip } from './primitives/filter-popov
 import { ViewShell } from './primitives/view-shell';
 import { QuickCreateDialog } from './quick-create-dialog';
 import { defaultViewRegistry } from './views/registry';
-import { matchesQuery } from '../lib/item-columns';
+import { matchesQuery, priorityName } from '../lib/item-columns';
 import { tagsInUse } from '../lib/tags';
 import { compareRank } from '../lib/planning';
 import { createResource } from '../lib/resource';
@@ -165,7 +165,7 @@ export function Workspace(props: Props) {
   const chips = createMemo((): Chip[] => {
     const m = pickedMilestone();
     return [
-      ...(priority() ? [{ key: 'priority', label: `Priority: ${priority()}` }] : []),
+      ...(priority() ? [{ key: 'priority', label: `Priority: ${priorityName(priority())}` }] : []),
       ...tags().map((t) => ({ key: `tag:${t}`, label: t })),
       ...(m ? [{ key: 'milestone', label: milestoneLabel(m) }] : []),
     ];
@@ -271,7 +271,7 @@ export function Workspace(props: Props) {
             <void-select size="sm">
               <select data-filter="priority" value={priority()} onChange={(e: Event) => setPriority((e.target as HTMLSelectElement).value)}>
                 <option value="" selected={!priority()}>All priorities</option>
-                <For each={PRIORITIES}>{(p) => <option value={p} selected={p === priority()}>{p}</option>}</For>
+                <For each={PRIORITIES}>{(p) => <option value={p} selected={p === priority()}>{priorityName(p)}</option>}</For>
               </select>
             </void-select>
           </void-field>
