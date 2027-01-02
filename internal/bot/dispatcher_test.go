@@ -520,6 +520,9 @@ func (*fakeStore) ListGateCardsByWorkItem(context.Context, string) ([]*domain.Ga
 func (*fakeStore) ResolveGateCard(context.Context, string, int64, string, time.Time) error {
 	return nil
 }
+func (*fakeStore) SupersedeGateCard(context.Context, string) (bool, error) {
+	return false, nil
+}
 func (*fakeStore) SupersedeOpenGateCards(context.Context, string, string) (int64, error) {
 	return 0, nil
 }

@@ -527,6 +527,9 @@ const (
 	// AuditEventGateCardDenied: an answer to a gate card was refused (the
 	// responder may not answer, or the approval or rejection was denied).
 	AuditEventGateCardDenied AuditEventType = "gate_card_denied"
+	// AuditEventGateCardWithdrawn: Flow took an open gate card back, because
+	// its item changed after the card was posted.
+	AuditEventGateCardWithdrawn AuditEventType = "gate_card_withdrawn"
 
 	// AuditEventWorkerTraceRead: someone read a worker trace. The payload
 	// names the item, attempt and reader, never any event content.

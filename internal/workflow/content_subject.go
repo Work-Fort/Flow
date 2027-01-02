@@ -147,6 +147,7 @@ func (s *Service) invalidateApproval(ctx context.Context, before *domain.WorkIte
 		if _, written, err = s.refreshContent(ctx, tmpl, inst, step, w, subject, actor); err != nil {
 			return written, err
 		}
+		s.withdrawStaleGateCards(ctx, inst, step, w, actor)
 	}
 	history, err := s.store.GetTransitionHistory(ctx, w.ID)
 	if err != nil || len(history) == 0 {

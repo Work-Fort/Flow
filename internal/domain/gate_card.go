@@ -61,8 +61,9 @@ type GateCard struct {
 	// if the gate has one: its answer approves that and nothing newer.
 	SubjectID     string
 	SubjectDigest string
-	// Status is GateCardOpen until the card is answered (resolved) or a
-	// newer card for the same item and step replaces it (superseded).
+	// Status is GateCardOpen until the card is answered (resolved), or a
+	// newer card for the same item and step replaces it or its item changes
+	// so that the card no longer shows what is approved (superseded).
 	Status                 string
 	ResolvedReplyMessageID int64
 	ResolvedBy             string
@@ -97,6 +98,9 @@ type GateCardStore interface {
 	// SupersedeOpenGateCards marks the open cards of an item at a step
 	// superseded and returns how many it marked.
 	SupersedeOpenGateCards(ctx context.Context, workItemID, stepID string) (int64, error)
+	// SupersedeGateCard marks one card superseded if it is open, and reports
+	// whether it did: only one of several callers gets true.
+	SupersedeGateCard(ctx context.Context, id string) (bool, error)
 }
 
 // ChatQuestion is a question card with options to choose from.

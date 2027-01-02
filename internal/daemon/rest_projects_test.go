@@ -589,6 +589,9 @@ func (*minimalFakeStore) ListGateCardsByWorkItem(context.Context, string) ([]*do
 func (*minimalFakeStore) ResolveGateCard(context.Context, string, int64, string, time.Time) error {
 	return nil
 }
+func (*minimalFakeStore) SupersedeGateCard(context.Context, string) (bool, error) {
+	return false, nil
+}
 func (*minimalFakeStore) SupersedeOpenGateCards(context.Context, string, string) (int64, error) {
 	return 0, nil
 }
