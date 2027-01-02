@@ -582,7 +582,7 @@ func TestCreateGateCard_ClosesReplacedInChat(t *testing.T) {
 	second := post(w.ID, "@Show-Lead")
 	want := domain.ChatQuestionResolution{
 		Channel: "show", Seq: first.QuestionSeq, MessageID: first.QuestionMessageID,
-		Summary: fmt.Sprintf("Superseded by #show#%d", second.QuestionSeq), ResolvedBy: "show-lead", Silent: true, Source: GateCardSourceFlow,
+		Summary: fmt.Sprintf("Superseded by #show#%d", second.QuestionSeq), ResolvedBy: "show-lead", Silent: true, Withdrawn: true, Source: GateCardSourceFlow,
 	}
 	if res := chat.resolutions(); len(res) != 1 || !reflect.DeepEqual(res[0], want) {
 		t.Fatalf("resolutions = %+v, want %+v", res, want)
@@ -593,7 +593,7 @@ func TestCreateGateCard_ClosesReplacedInChat(t *testing.T) {
 	chat.resolveE = errors.New("sharkfin down")
 	third := post(w.ID, "")
 	res := chat.resolutions()
-	if len(res) != 2 || res[1].MessageID != second.QuestionMessageID || res[1].ResolvedBy != GateCardSourceFlow {
+	if len(res) != 2 || res[1].MessageID != second.QuestionMessageID || res[1].ResolvedBy != GateCardSourceFlow || !res[1].Withdrawn {
 		t.Fatalf("resolutions = %+v", res)
 	}
 	cards, err := f.svc.ListGateCards(ctx, w.ID)
@@ -686,7 +686,7 @@ func TestCreateGateCard_ItemLeftWhilePosting(t *testing.T) {
 	if card.Status != domain.GateCardResolved {
 		t.Fatalf("card = %+v", card)
 	}
-	if res := chat.resolutions(); len(res) != 1 || res[0].MessageID != card.QuestionMessageID || !res[0].Silent || res[0].Source != GateCardSourceFlow {
+	if res := chat.resolutions(); len(res) != 1 || res[0].MessageID != card.QuestionMessageID || !res[0].Silent || res[0].Withdrawn || res[0].Source != GateCardSourceFlow {
 		t.Fatalf("resolutions = %+v", res)
 	}
 }

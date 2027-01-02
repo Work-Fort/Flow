@@ -325,7 +325,7 @@ func (s *Service) openGateCards(ctx context.Context, workItemID, stepID string) 
 	}), nil
 }
 
-// closeReplacedGateCards closes in chat the cards that card superseded, so that
+// closeReplacedGateCards withdraws in chat the cards that card superseded, so that
 // they no longer wait for an answer there. It returns what went wrong, if
 // anything: card is posted either way.
 func (s *Service) closeReplacedGateCards(ctx context.Context, replaced []*domain.GateCard, card *domain.GateCard, actor string) string {
@@ -336,7 +336,7 @@ func (s *Service) closeReplacedGateCards(ctx context.Context, replaced []*domain
 	var failed []string
 	for _, old := range replaced {
 		if err := s.closeGateCardInChat(ctx, old, domain.ChatQuestionResolution{
-			Summary: summary, ResolvedBy: cmpOr(normalizeHandle(actor), GateCardSourceFlow),
+			Summary: summary, ResolvedBy: cmpOr(normalizeHandle(actor), GateCardSourceFlow), Withdrawn: true,
 		}); err != nil {
 			failed = append(failed, err.Error())
 		}

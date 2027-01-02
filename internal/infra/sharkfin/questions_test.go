@@ -310,6 +310,13 @@ func TestResolveA2UI(t *testing.T) {
 	if err := a.ResolveQuestion(ctx, r); err != nil || paths[1] != "POST /api/v1/messages/123/a2ui-resolve" {
 		t.Fatalf("by id = %s, %v", paths[1], err)
 	}
+	if _, sent := bodies[1]["withdrawn"]; sent {
+		t.Fatalf("withdrawn sent for an answered card: %v", bodies[1])
+	}
+	r.Withdrawn = true
+	if err := a.ResolveQuestion(ctx, r); err != nil || bodies[2]["withdrawn"] != true {
+		t.Fatalf("withdrawn = %v, %v", bodies[2], err)
+	}
 	// Already resolved is no error; other failures are.
 	status = http.StatusConflict
 	if err := a.ResolveA2UI(ctx, r); err != nil {

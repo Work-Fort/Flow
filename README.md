@@ -1838,7 +1838,7 @@ REST: `POST /v1/items/{id}/gate-card` and `GET /v1/items/{id}/gate-cards`; the
 `gate_card` rule action posts one automatically (say on `item.entered_step`).
 Without options the card has a single Approve option and a free-text answer
 that rejects, the text becoming the comment. A new card supersedes the item's
-open cards at that step; Flow also closes those in Sharkfin, with a summary that
+open cards at that step; Flow also withdraws those in Sharkfin, with a summary that
 links to the new card. If Sharkfin fails, the new card stays posted and its
 `gate_card_posted` audit event has the `chat_error`.
 

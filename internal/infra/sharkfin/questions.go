@@ -255,6 +255,7 @@ func (a *Adapter) ResolveA2UI(ctx context.Context, r domain.ChatQuestionResoluti
 	// silent is always sent: without it Sharkfin posts no reply.
 	body := &sharkfinv1.ResolveQuestionRequest{
 		Summary: validText(r.Summary), ResolvedBy: r.ResolvedBy, Silent: &r.Silent, Choices: r.Choices, Source: r.Source,
+		Withdrawn: r.Withdrawn,
 	}
 	err := a.client.do(ctx, http.MethodPost, path, body, nil)
 	if errors.Is(err, domain.ErrInvalidState) {

@@ -275,9 +275,9 @@ func TestGateCards_FreeTextRejectsAndStaleAnswers(t *testing.T) {
 			t.Fatalf("create gate card: status=%d err=%v body=%s", status, err, body)
 		}
 	}
-	// The older card is closed in Sharkfin too, without a reply there.
+	// The older card is withdrawn in Sharkfin too, without a reply there.
 	res := env.Sharkfin.Resolutions()
-	if len(res) != 1 || res[0].Channel != "show" || res[0].Seq != strconv.FormatInt(old.QuestionSeq, 10) || !res[0].Silent ||
+	if len(res) != 1 || res[0].Channel != "show" || res[0].Seq != strconv.FormatInt(old.QuestionSeq, 10) || !res[0].Silent || !res[0].Withdrawn ||
 		res[0].Source != "flow" || res[0].ResolvedBy != "kaz" || res[0].Summary != "Superseded by #show#"+strconv.FormatInt(newer.QuestionSeq, 10) {
 		t.Fatalf("resolutions after superseding = %+v, old = %+v, newer = %+v", res, old, newer)
 	}
@@ -297,7 +297,7 @@ func TestGateCards_FreeTextRejectsAndStaleAnswers(t *testing.T) {
 	if len(cards) != 2 || cards[0].Status != "resolved" || cards[1].Status != "superseded" {
 		t.Fatalf("cards = %+v", cards)
 	}
-	if res = env.Sharkfin.Resolutions(); len(res) != 2 || res[1].Source != "flow" || res[1].Seq != strconv.FormatInt(newer.QuestionSeq, 10) {
+	if res = env.Sharkfin.Resolutions(); len(res) != 2 || res[1].Withdrawn || res[1].Source != "flow" || res[1].Seq != strconv.FormatInt(newer.QuestionSeq, 10) {
 		t.Fatalf("resolutions = %+v", res)
 	}
 	// Answers to questions Flow did not ask are ignored.
