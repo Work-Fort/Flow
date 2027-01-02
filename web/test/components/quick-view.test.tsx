@@ -403,6 +403,7 @@ describe('quick view moves', () => {
     expect([...dialog().querySelectorAll('void-button')].map((b) => b.textContent!.trim())).toEqual(['Cancel', 'Block']);
     const confirm = () => dialog().querySelector<HTMLElement>('[data-action="confirm-block"]')!;
     const field = () => dialog().querySelector<HTMLElement>('void-input')!;
+    expect(confirm().getAttribute('variant')).toBe('filled');
     // Nothing is sent without a reason.
     input(field(), '   ');
     await tick();

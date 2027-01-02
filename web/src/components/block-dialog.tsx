@@ -78,7 +78,7 @@ export function BlockDialog(props: Props) {
         </void-dialog-body>
         <void-dialog-actions>
           <Show when={!stacked()}>{cancelButton()}</Show>
-          <void-button variant="outline" data-action="confirm-block" disabled={!ready()} onClick={submit}>Block</void-button>
+          <void-button variant="filled" data-action="confirm-block" disabled={!ready()} onClick={submit}>Block</void-button>
           <Show when={stacked()}>{cancelButton()}</Show>
         </void-dialog-actions>
       </Show>
