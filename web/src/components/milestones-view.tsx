@@ -10,6 +10,7 @@ import { StackedSections, type StackedSection } from './primitives/stacked-secti
 import { MilestoneCompleteDialog, MilestoneEditDialog, MilestoneLinkDialog } from './milestone-dialogs';
 import { DoneProgress, MilestoneItems } from './milestone-items';
 import { errorText } from '../lib/errors';
+import { formatZoned } from '../lib/host-time-zone';
 import { itemOrigin, lifecycleStage, sortByPriority, type MilestoneGrouping, type MilestoneItemsView } from '../lib/milestone-board';
 import { createResource } from '../lib/resource';
 import { fetchInstance, fetchInstances, type Instance } from '../stores/instances';
@@ -70,7 +71,7 @@ function parseScopeKey(k: string): MilestoneScope {
 function formatDate(iso?: string): string {
   if (!iso) return '';
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  return Number.isNaN(d.getTime()) ? iso : formatZoned(d, undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 export function MilestonesView(props: Props) {
