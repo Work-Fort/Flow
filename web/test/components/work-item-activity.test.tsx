@@ -4,7 +4,7 @@ import { flush } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setAPIBase } from '../../src/client';
 import { QuickView } from '../../src/components/quick-view';
-import { createMediaController } from '../../src/components/media-gallery';
+import { createMediaController, MediaGallery } from '../../src/components/media-gallery';
 import { WorkItemActivity } from '../../src/components/work-item-activity';
 import { click, input, mockFetch, tick, type Call } from '../helpers';
 
@@ -178,6 +178,37 @@ describe('media gallery', () => {
     expect(chip.getAttribute('href')).toBe('/forts/home/api/flow/media/att_log?exp=1&sig=a&disposition=attachment');
     expect(q('[data-attachment="att_log"] [data-source="sharkfin"]')!.textContent!.trim()).toBe('Chat');
     expect(q('[data-attachment="att_vid"] [data-source="nexus"]')!.textContent!.trim()).toBe('Compute');
+  });
+
+  it.each([false, true])('ends the full-width row below a file with its menu (pictures: %s)', async (pictures) => {
+    const noop = () => undefined;
+    el = document.createElement('div');
+    document.body.append(el);
+    dispose = render(
+      () => (
+        <MediaGallery
+          itemId="wi_1"
+          attachments={[att('att_img', 'shot.png', 'image/png')]}
+          controller={createMediaController(() => [])}
+          onExpire={noop}
+          onDelete={async () => undefined}
+          pictures={pictures}
+        />
+      ),
+      el
+    );
+    await tick();
+    flush();
+
+    const row = q('[data-attachment="att_img"] [data-file-row]')!;
+    expect(row.style.getPropertyValue('inline-size')).toBe('100%');
+    expect(row.style.justifyContent).toBe('space-between');
+    expect(row.style.flexWrap).toBe('nowrap');
+    const text = row.firstElementChild as HTMLElement;
+    expect(text.localName).toBe('void-row-text');
+    expect(text.style.flexGrow).toBe('1');
+    expect(text.style.getPropertyValue('min-inline-size')).toMatch(/^0(px)?$/);
+    expect(row.lastElementChild!.querySelector('[data-action="more"]')).not.toBeNull();
   });
 
   it('refreshes signed URLs in place on void-expire, keeping the same media element', async () => {
