@@ -5,7 +5,7 @@ import { createBadgeWindowStore } from '../stores/preferences';
 import { TrustedNexusOriginsSection } from './nexus-origins';
 import { RuntimeSettingsSection } from './runtime-settings';
 
-const LABEL = 'Count items due within';
+const LABEL = 'Show items that are due within';
 
 /** The caller's own Flow settings, and Flow's runtime settings and trusted Nexus servers for those who may see them. */
 export function SettingsView(props: { onBadgeWindowSaved: () => void }) {
@@ -25,7 +25,7 @@ export function SettingsView(props: { onBadgeWindowSaved: () => void }) {
       </void-page-head>
       <void-section>
         <void-section-head>
-          <h2>Action badge</h2>
+          <h2>Action Queue</h2>
         </void-section-head>
         <Show when={loaded() || loadFailed()} fallback={<void-skeleton shape="text" />}>
           <void-rows data-setting="badge-window">
@@ -33,7 +33,7 @@ export function SettingsView(props: { onBadgeWindowSaved: () => void }) {
               <void-row-text>
                 <span>{LABEL}</span>
                 <Show when={loaded()} fallback={<span data-void-type="caption" role="alert">Could not load this setting.</span>}>
-                  <span data-void-type="caption">Overdue items and items with no due date always count.</span>
+                  <span data-void-type="caption">Overdue items and items without a due date always show. You can look further ahead at any time.</span>
                 </Show>
                 <span data-void-type="caption" role="status">
                   {saveState().kind === 'saved' ? 'Saved' : ''}

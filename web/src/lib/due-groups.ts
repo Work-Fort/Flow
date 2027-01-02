@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+// The day groups of the Action Queue, in the viewer's own time zone.
+import { dayNumber, formatDateTime, formatShortDate, formatTime, type FormatOptions } from './datetime';
+
+export interface DueOptions extends FormatOptions {
+  now?: Date;
+}
+
+interface Due {
+  /** `YYYY-MM-DD` without a time: that day wherever the viewer is. */
+  dateOnly: boolean;
+  /** Days from today: 0 is today, -1 yesterday. */
+  days: number;
+  overdue: boolean;
+}
+
+// What Flow reads as a due time (domain.ItemDueAt); anything else is no due date.
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** A day without a time is the same day everywhere, so it is shown in UTC. */
+const zoneOf = (due: Due, opts: DueOptions): DueOptions => (due.dateOnly ? { ...opts, timeZone: 'UTC' } : opts);
+
+export function readDue(iso: string | undefined, opts: DueOptions = {}): Due | null {
+  const s = iso?.trim() ?? '';
+  const dateOnly = DATE.test(s);
+  const d = new Date(s);
+  if ((!dateOnly && !DATE_TIME.test(s)) || Number.isNaN(d.getTime())) return null;
+  const now = opts.now ?? new Date();
+  const days = dayNumber(d, dateOnly ? 'UTC' : opts.timeZone) - dayNumber(now, opts.timeZone);
+  return { dateOnly, days, overdue: dateOnly ? days < 0 : d <= now };
+}
+
+/** What the due cell says under its day heading: the time, or how long ago it was. */
+export function dueText(iso: string, opts: DueOptions = {}): string {
+  const due = readDue(iso, opts);
+  if (!due) return '';
+  if (due.days === -1) return 'Yesterday';
+  if (due.dateOnly || due.days < -1) return formatShortDate(iso, zoneOf(due, opts));
+  return formatTime(new Date(iso), opts);
+}
+
+/** The full due time, for a tooltip. */
+export function dueTitle(iso: string, opts: DueOptions = {}): string {
+  const due = readDue(iso, opts);
+  return due?.dateOnly ? formatShortDate(iso, zoneOf(due, opts)) : formatDateTime(iso, opts);
+}
+
+export interface DueGroup<T> {
+  key: string;
+  label: string;
+  overdue: boolean;
+  entries: T[];
+}
+
+function heading(iso: string, due: Due, opts: DueOptions): string {
+  if (due.days === 0) return 'Today';
+  if (due.days === 1) return 'Tomorrow';
+  // A week from now has today's name again.
+  if (due.days < 7) return new Intl.DateTimeFormat(opts.locale, { weekday: 'long', timeZone: zoneOf(due, opts).timeZone }).format(new Date(iso));
+  return formatShortDate(iso, zoneOf(due, opts));
+}
+
+/** Groups entries by due day: overdue first, then day by day, and no due date last. Entries keep their order. */
+export function groupByDue<T extends { dueAt: string }>(entries: readonly T[], opts: DueOptions = {}): DueGroup<T>[] {
+  const groups = new Map<number, DueGroup<T>>();
+  for (const entry of entries) {
+    const due = readDue(entry.dueAt, opts);
+    const order = !due ? Infinity : due.overdue ? -1 : due.days;
+    let group = groups.get(order);
+    if (!group) {
+      const label = !due ? 'No due date' : due.overdue ? 'Overdue' : heading(entry.dueAt, due, opts);
+      groups.set(order, (group = { key: String(order), label, overdue: !!due?.overdue, entries: [] }));
+    }
+    group.entries.push(entry);
+  }
+  return [...groups].sort(([a], [b]) => a - b).map(([, g]) => g);
+}
+
+/** The due time of a picked day (`YYYY-MM-DD`): its last minute where the viewer is. */
+export function endOfDay(day: string): string {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(y!, m! - 1, d, 23, 59).toISOString();
+}
+
+/** Today where the viewer is, as `YYYY-MM-DD`. */
+export function today(now = new Date()): string {
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}

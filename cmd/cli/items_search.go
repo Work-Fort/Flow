@@ -18,6 +18,7 @@ var itemSearchFlags = []struct{ flag, param, usage string }{
 	{"q", "q", "Match a work item ID (exact or prefix), title or description"},
 	{"assignee", "assignee", "Comma-separated: me, unassigned, or a principal or username"},
 	{"action-kind", "action_kind", "assigned or approval (implies --needs-my-action)"},
+	{"due-within", "due_within", "With --needs-my-action: only items due within this time, such as 24h, overdue ones and ones without a due date included"},
 	{"project", "project_id", "Comma-separated project IDs or keys"},
 	{"instance", "instance_id", "Comma-separated instance IDs or keys"},
 	{"template", "template_id", "Comma-separated template IDs or keys"},

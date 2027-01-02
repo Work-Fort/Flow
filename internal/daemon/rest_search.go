@@ -52,6 +52,7 @@ type SearchWorkItemsInput struct {
 	Assignee      string   `query:"assignee" doc:"Only items assigned to one of these (comma-separated): me (the caller), unassigned, or a principal or username"`
 	NeedsMyAction bool     `query:"needs_my_action" doc:"Only open items waiting for the caller: assigned to them, or at a gate that explicitly targets them (approver role they hold, or assigned to them) which they may still approve"`
 	ActionKind    string   `query:"action_kind" doc:"Narrows needs_my_action (implied) to items assigned to the caller or waiting for their approval"`
+	DueWithin     string   `query:"due_within" doc:"Narrows needs_my_action (required) to items due within this time from now, such as 24h or 86400s. Overdue items and items without a readable due_at always match."`
 	Priority      string   `query:"priority" doc:"Only items of these priorities (comma-separated: critical, high, normal, low)"`
 	Tag           []string `query:"tag,explode" doc:"Only items with this tag; several (repeated or comma-separated) mean all of them"`
 	State         string   `query:"state" doc:"open: the current step has outgoing transitions; closed: it has none. Default open with needs_my_action, else all."`
@@ -226,7 +227,7 @@ func mapSearchErr(err error) error {
 type itemSearchParams struct {
 	Q, ProjectID, InstanceID, TemplateID, Assignee string
 	ActionKind, Priority, State, StepType, StepID  string
-	Sort                                           string
+	Sort, DueWithin                                string
 	PRRepo, PRNumber                               string
 	Tags                                           []string
 	SubjectKind                                    string
@@ -242,7 +243,8 @@ func searchParamsOf(in *SearchWorkItemsInput) itemSearchParams {
 		StepType: in.StepType, StepID: in.StepID, Sort: in.Sort, NeedsMyAction: in.NeedsMyAction,
 		PRRepo: in.PRRepo, PRNumber: in.PRNumber, HasPR: in.HasPR, Tags: in.Tag,
 		SubjectKind: in.SubjectKind, SubjectAction: in.SubjectAction, Include: in.Include,
-		Limit: in.Limit, Offset: in.Offset,
+		DueWithin: in.DueWithin,
+		Limit:     in.Limit, Offset: in.Offset,
 	}
 }
 
@@ -324,6 +326,21 @@ func validateSearch(p *itemSearchParams) error {
 		}
 	}
 	return nil
+}
+
+// parseDueWithin reads due_within of a validated p; nil is no limit.
+func parseDueWithin(p itemSearchParams) (*time.Duration, error) {
+	if p.DueWithin == "" {
+		return nil, nil
+	}
+	if !p.NeedsMyAction {
+		return nil, fmt.Errorf("%w: due_within needs needs_my_action", domain.ErrValidation)
+	}
+	d, err := time.ParseDuration(p.DueWithin)
+	if err != nil || d < 0 {
+		return nil, fmt.Errorf("%w: invalid due_within %q", domain.ErrValidation, p.DueWithin)
+	}
+	return &d, nil
 }
 
 // maxSubjectActions bounds subject_action.
@@ -524,6 +541,10 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*flowv1.
 	if err := validateSearch(&p); err != nil {
 		return nil, err
 	}
+	dueWithin, err := parseDueWithin(p)
+	if err != nil {
+		return nil, err
+	}
 	subjectAction, err := parseSubjectAction(p.SubjectAction)
 	if err != nil {
 		return nil, err
@@ -630,8 +651,19 @@ func (x *itemSearcher) search(ctx context.Context, p itemSearchParams) (*flowv1.
 	if err != nil {
 		return nil, err
 	}
+	// The store orders due_at as text; here it is read as a time, as the due
+	// window does. With q, the best match stays first.
+	if p.Sort == domain.SortDueAsc && f.Query == "" {
+		slices.SortStableFunc(matches, compareDue)
+	}
 	var kept []actionMatch
+	now := time.Now()
 	for _, m := range matches {
+		if dueWithin != nil {
+			if enters, ok := domain.EntersDueWindow(m.item.Fields, *dueWithin); ok && enters.After(now) {
+				continue
+			}
+		}
 		switch {
 		case p.ActionKind == actionKindAssigned && !m.assigned:
 		case p.ActionKind == actionKindApproval && !m.approval:
@@ -688,6 +720,21 @@ func (x *itemSearcher) entry(ctx context.Context, p itemSearchParams, wi *domain
 type actionMatch struct {
 	item               *domain.WorkItem
 	assigned, approval bool
+}
+
+// compareDue orders by due time, items without a readable one last.
+func compareDue(a, b actionMatch) int {
+	da, oka := domain.ItemDueAt(a.item.Fields)
+	db, okb := domain.ItemDueAt(b.item.Fields)
+	switch {
+	case oka && okb:
+		return da.Compare(db)
+	case oka:
+		return -1
+	case okb:
+		return 1
+	}
+	return 0
 }
 
 func (m actionMatch) kind() string {
@@ -809,8 +856,7 @@ func (x *itemSearcher) actionSummary(ctx context.Context) (sum *flowv1.ActionSum
 		if prefs.BadgeDueWithin == nil {
 			continue
 		}
-		due, ok := domain.ItemDueAt(m.item.Fields)
-		enters := due.Add(-*prefs.BadgeDueWithin)
+		enters, ok := domain.EntersDueWindow(m.item.Fields, *prefs.BadgeDueWithin)
 		switch {
 		case !ok || !enters.After(now):
 			dueSoon++
