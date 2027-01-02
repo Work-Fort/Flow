@@ -2,9 +2,10 @@
 import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Workspace } from '../../src/components/workspace';
+import { resetUIPreferences } from '../../src/stores/preferences';
 import { board, choose, click, input, instance, mockFetch, template, tick, workItem } from '../helpers';
 
-function routes(opts: { instanceUI?: unknown; templateUI?: unknown; items?: ReturnType<typeof workItem>[]; milestones?: unknown[]; overview?: unknown } = {}) {
+function routes(opts: { instanceUI?: unknown; templateUI?: unknown; items?: ReturnType<typeof workItem>[]; milestones?: unknown[]; overview?: unknown; preferences?: unknown } = {}) {
   const items = opts.items ?? [
     workItem(),
     workItem({ id: 'wi_2', title: 'Write tests', current_step_id: 'stp_doing', priority: 'high' }),
@@ -13,6 +14,8 @@ function routes(opts: { instanceUI?: unknown; templateUI?: unknown; items?: Retu
     if (c.url === '/v1/instances' && c.method === 'GET') {
       return { body: [{ ...instance, key: 'flow-key', ui_config: opts.instanceUI ?? null }, { ...instance, id: 'ins_other', project_id: 'prj_2' }] };
     }
+    if (c.url === '/v1/me/preferences' && c.method === 'GET') return { body: { preferences: opts.preferences ?? {} } };
+    if (c.url === '/v1/me/preferences') return { body: c.body };
     if (c.url === '/v1/templates/tpl_1') return { body: { ...template, ui_config: opts.templateUI ?? null } };
     if (c.url === '/v1/instances/ins_1/items?include_icebox=true' && c.method === 'GET') return { body: items };
     if (c.url === '/v1/boards?instance_id=ins_1') {
@@ -39,7 +42,7 @@ function routes(opts: { instanceUI?: unknown; templateUI?: unknown; items?: Retu
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  localStorage.clear();
+  resetUIPreferences();
 });
 
 describe('Workspace', () => {
@@ -158,8 +161,8 @@ describe('Workspace', () => {
     expect(el.querySelector('[data-testid="board-missing"]')).toBeNull();
   });
 
-  it('honors ui_config precedence and the user toggle (persisted locally)', async () => {
-    routes({ instanceUI: { default_view: 'list', table_columns: ['step', 'requirements'] }, templateUI: { default_view: 'kanban' } });
+  it('honors ui_config precedence and the user toggle (stored in Flow)', async () => {
+    const calls = routes({ instanceUI: { default_view: 'list', table_columns: ['step', 'requirements'] }, templateUI: { default_view: 'kanban' } });
     const el = document.createElement('div');
     const opened: string[] = [];
     render(() => <Workspace projectId="prj_1" onOpenItem={(wi) => opened.push(wi.id)} />, el);
@@ -175,12 +178,14 @@ describe('Workspace', () => {
     expect(el.querySelector('void-segmented-control-item[data-view="kanban"]')).not.toBeNull();
     choose(el.querySelector('void-segmented-control[aria-label="View"]'), 'kanban');
     expect(el.querySelector('[data-lane]')).not.toBeNull();
-    expect(localStorage.getItem('flow.workspace.view.ins_1')).toBe('kanban');
+    await tick();
+    expect(calls.filter((c) => c.method === 'PATCH').map((c) => [c.url, c.body])).toEqual([
+      ['/v1/me/preferences', { preferences: { workspace_views: { ins_1: 'kanban' } } }],
+    ]);
   });
 
   it('falls back to list when the configured view is not registered', async () => {
-    routes({ instanceUI: { default_view: 'queue' } });
-    localStorage.setItem('flow.workspace.view.ins_1', 'inbox');
+    routes({ instanceUI: { default_view: 'queue' }, preferences: { workspace_views: { ins_1: 'inbox' } } });
     const el = document.createElement('div');
     render(() => <Workspace projectId="prj_1" onOpenItem={() => {}} />, el);
     await tick();

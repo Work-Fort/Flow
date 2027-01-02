@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // The caller's own preferences (GET and PATCH /v1/me/preferences).
-import { createSignal } from 'solid-js';
+import { createSignal, runWithOwner } from 'solid-js';
 import {
   GetMyPreferencesResponseSchema,
   UpdateMyPreferencesRequestSchema,
@@ -11,7 +11,7 @@ import {
   type UpdateMyPreferencesRequest,
   type UpdateMyPreferencesResponse,
 } from '@workfort/proto';
-import { flowAPI } from '../client';
+import { flowAPI, getAPIBase } from '../client';
 import { createResource } from '../lib/resource';
 
 type JsonValue = Parameters<typeof fromWireJson>[1];
@@ -91,4 +91,142 @@ export function createBadgeWindowStore(onSaved: () => void) {
   };
 
   return { stored, shown, saveState, save, reload: refetch };
+}
+
+/** What a board shows: items of active milestones, or all items. */
+export type WorkspaceScope = 'active' | 'all';
+
+/** How the user set up the UI; what is not set has its default. */
+interface UIPreferences {
+  discussionHidden?: boolean;
+  /** By instance ID. */
+  views: Record<string, string>;
+  scopes: Record<string, string>;
+}
+
+function uiPreferences(res: GetMyPreferencesResponse | UpdateMyPreferencesResponse): UIPreferences {
+  const p = res.preferences;
+  return { discussionHidden: p?.quickViewDiscussionHidden, views: { ...p?.workspaceViews }, scopes: { ...p?.workspaceScopes } };
+}
+
+const merged = (a: UIPreferences, b: UIPreferences): UIPreferences => ({
+  discussionHidden: b.discussionHidden ?? a.discussionHidden,
+  views: { ...a.views, ...b.views },
+  scopes: { ...a.scopes, ...b.scopes },
+});
+
+/** `a` without what `b` sets. */
+const without = (a: UIPreferences, b: UIPreferences): UIPreferences => {
+  const rest = (m: Record<string, string>, drop: Record<string, string>) => Object.fromEntries(Object.entries(m).filter(([k]) => !(k in drop)));
+  return {
+    discussionHidden: b.discussionHidden === undefined ? a.discussionHidden : undefined,
+    views: rest(a.views, b.views),
+    scopes: rest(a.scopes, b.scopes),
+  };
+};
+
+const isEmpty = (p: UIPreferences) => p.discussionHidden === undefined && Object.keys({ ...p.views, ...p.scopes }).length === 0;
+
+const nothing = (): UIPreferences => ({ views: {}, scopes: {} });
+
+function createUIPreferencesStore() {
+  // Flow's answer, and over it the choices it has not stored yet. A choice that
+  // cannot be saved lasts as long as the page; it is not sent again, as a
+  // refused one would make the saves after it fail too.
+  let stored = nothing();
+  let failed = nothing();
+  let unsaved = nothing();
+  let sending = nothing();
+  let saving = false;
+  let loads = 0;
+  let saves = 0;
+  const [shown, setShown] = createSignal<UIPreferences>(nothing(), { ownedWrite: true });
+  const [ready, setReady] = createSignal(false, { ownedWrite: true });
+  const publish = () => setShown([failed, sending, unsaved].reduce(merged, stored));
+
+  /** Reads what Flow stores, such as a choice made on another device. */
+  async function load(): Promise<void> {
+    const id = ++loads;
+    const before = saves;
+    try {
+      const res = fromWireJson(GetMyPreferencesResponseSchema, await flowAPI.get<JsonValue>('/v1/me/preferences'));
+      // The answer to a save that ended meanwhile is newer.
+      if (id === loads && before === saves) {
+        stored = uiPreferences(res);
+        publish();
+      }
+    } catch {
+      /* The defaults, or what was read before, stay. */
+    }
+    if (id === loads) setReady(true);
+  }
+
+  async function save(change: Partial<UIPreferences>): Promise<void> {
+    unsaved = merged(unsaved, { ...nothing(), ...change });
+    publish();
+    // One save at a time, so the last choice made is the one Flow keeps.
+    if (saving) return;
+    saving = true;
+    let pending = true;
+    while (pending) {
+      sending = unsaved;
+      unsaved = nothing();
+      try {
+        const body = toWireJson(
+          UpdateMyPreferencesRequestSchema,
+          fromWireJson(UpdateMyPreferencesRequestSchema, {
+            preferences: {
+              ...(sending.discussionHidden === undefined ? {} : { quick_view_discussion_hidden: sending.discussionHidden }),
+              workspace_views: sending.views,
+              workspace_scopes: sending.scopes,
+            },
+          }),
+        );
+        stored = uiPreferences(fromWireJson(UpdateMyPreferencesResponseSchema, await flowAPI.patch<JsonValue>('/v1/me/preferences', body)));
+        failed = without(failed, sending);
+        saves++;
+      } catch {
+        failed = merged(failed, sending);
+      }
+      sending = nothing();
+      pending = !isEmpty(unsaved);
+      publish();
+    }
+    saving = false;
+  }
+
+  return {
+    load,
+    /** Whether Flow answered, or could not: what is shown is no longer a guess. */
+    ready,
+    discussionHidden: () => shown().discussionHidden ?? false,
+    setDiscussionHidden: (hidden: boolean) => void save({ discussionHidden: hidden }),
+    /** The view chosen for a board, null for none. */
+    view: (instanceId: string): string | null => shown().views[instanceId] ?? null,
+    setView: (instanceId: string, view: string) => void save({ views: { [instanceId]: view } }),
+    scope: (instanceId: string): WorkspaceScope => (shown().scopes[instanceId] === 'all' ? 'all' : 'active'),
+    setScope: (instanceId: string, scope: WorkspaceScope) => void save({ scopes: { [instanceId]: scope } }),
+  };
+}
+
+export type UIPreferencesStore = ReturnType<typeof createUIPreferencesStore>;
+
+const stores = new Map<string, UIPreferencesStore>();
+
+/** The user's UI preferences in this Fort, shared by every component and read again by each that opens. */
+export function useUIPreferences(): UIPreferencesStore {
+  const key = getAPIBase();
+  let store = stores.get(key);
+  if (!store) {
+    // It outlives the component that asked for it.
+    store = runWithOwner(null, createUIPreferencesStore);
+    stores.set(key, store);
+  }
+  void store.load();
+  return store;
+}
+
+/** Forgets what was read and chosen (tests). */
+export function resetUIPreferences(): void {
+  stores.clear();
 }

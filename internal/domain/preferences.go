@@ -3,6 +3,7 @@ package domain
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -15,6 +16,53 @@ type UserPreferences struct {
 	BadgeDueWithin *time.Duration
 	// NoticeMentions are the kinds of chat notice that may tag the user.
 	NoticeMentions NoticeMentions
+	// QuickViewDiscussionHidden hides the discussion in the quick view.
+	QuickViewDiscussionHidden *bool
+	// WorkspaceViews is the view chosen for each board, by instance ID.
+	WorkspaceViews map[string]string
+	// WorkspaceScopes is what each board shows, by instance ID: WorkspaceScopeActive
+	// or WorkspaceScopeAll.
+	WorkspaceScopes map[string]string
+}
+
+// The scopes of a board: items of active milestones, or all items.
+const (
+	WorkspaceScopeActive = "active"
+	WorkspaceScopeAll    = "all"
+)
+
+// Limits of WorkspaceViews and WorkspaceScopes, each; lengths are in bytes.
+const (
+	MaxWorkspacePreferences        = 1000
+	MaxWorkspacePreferenceKeyLen   = 128
+	MaxWorkspacePreferenceValueLen = 64
+)
+
+// ValidateWorkspacePreferences checks changes to WorkspaceViews and
+// WorkspaceScopes. An empty value, which removes the entry, is valid.
+func ValidateWorkspacePreferences(views, scopes map[string]string) error {
+	for _, m := range []struct {
+		name    string
+		entries map[string]string
+	}{{"workspace_views", views}, {"workspace_scopes", scopes}} {
+		if len(m.entries) > MaxWorkspacePreferences {
+			return fmt.Errorf("%w: %s holds at most %d entries", ErrValidation, m.name, MaxWorkspacePreferences)
+		}
+		for k, v := range m.entries {
+			if k == "" || len(k) > MaxWorkspacePreferenceKeyLen || strings.ContainsRune(k, 0) {
+				return fmt.Errorf("%w: a key of %s must be an instance ID of 1 to %d bytes", ErrValidation, m.name, MaxWorkspacePreferenceKeyLen)
+			}
+			if len(v) > MaxWorkspacePreferenceValueLen || strings.ContainsRune(v, 0) {
+				return fmt.Errorf("%w: a value of %s must be at most %d bytes", ErrValidation, m.name, MaxWorkspacePreferenceValueLen)
+			}
+		}
+	}
+	for _, v := range scopes {
+		if v != "" && v != WorkspaceScopeActive && v != WorkspaceScopeAll {
+			return fmt.Errorf("%w: a value of workspace_scopes must be %s or %s", ErrValidation, WorkspaceScopeActive, WorkspaceScopeAll)
+		}
+	}
+	return nil
 }
 
 // NoticeKind is a kind of chat notice a person can choose to be tagged by.

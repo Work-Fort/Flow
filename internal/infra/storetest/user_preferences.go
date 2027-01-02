@@ -3,6 +3,9 @@ package storetest
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"maps"
 	"reflect"
 	"testing"
 	"time"
@@ -77,4 +80,53 @@ func RunUserPreferences(t *testing.T, open func(t *testing.T) domain.Store) {
 	mentions("ann", domain.NoticeMentions{})
 	want("ann", &long)
 	mentions("bob", domain.NoticeMentions{Status: &yes})
+
+	ui := func(who string, hidden *bool, views, scopes map[string]string) {
+		t.Helper()
+		p, err := s.GetUserPreferences(ctx, who)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(p.QuickViewDiscussionHidden, hidden) || !maps.Equal(p.WorkspaceViews, views) || !maps.Equal(p.WorkspaceScopes, scopes) {
+			t.Fatalf("UI preferences of %s = %v %v %v, want %v %v %v", who, p.QuickViewDiscussionHidden, p.WorkspaceViews, p.WorkspaceScopes, hidden, views, scopes)
+		}
+	}
+	setWorkspace := func(who string, views, scopes map[string]string) {
+		t.Helper()
+		if err := s.SetWorkspacePreferences(ctx, who, views, scopes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type m = map[string]string
+	ui("ann", nil, nil, nil)
+	for _, hidden := range []bool{true, false} {
+		for _, who := range []string{"Ann", "cem"} { // cem has no row yet
+			if err := s.SetQuickViewDiscussionHidden(ctx, who, hidden); err != nil {
+				t.Fatal(err)
+			}
+			ui(who, &hidden, nil, nil)
+		}
+	}
+	want("ann", &long)
+	setWorkspace("dee", nil, nil)
+	setWorkspace(" Dee", m{"ins_1": "list", "ins_2": "kanban"}, m{"ins_2": "all", "ins_3": "all"})
+	ui("dee", nil, m{"ins_1": "list", "ins_2": "kanban"}, m{"ins_2": "all", "ins_3": "all"})
+	// Merged by key; an empty value removes the entry, also one that isn't there.
+	setWorkspace("dee", m{"ins_1": "kanban", "ins_2": "", "ins_9": ""}, m{"ins_3": ""})
+	ui("dee", nil, m{"ins_1": "kanban"}, m{"ins_2": "all"})
+	ui("ann", &no, nil, nil)
+
+	full := m{}
+	for i := range domain.MaxWorkspacePreferences {
+		full[fmt.Sprintf("ins_%04d", i)] = "list"
+	}
+	setWorkspace("eve", full, nil)
+	if err := s.SetWorkspacePreferences(ctx, "eve", m{"ins_0000": "kanban", "one_more": "list"}, nil); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("an entry over the limit: %v, want ErrValidation", err)
+	}
+	ui("eve", nil, full, nil)
+	setWorkspace("eve", m{"ins_0000": "", "one_more": "list"}, m{"one_more": "all"}) // room again
+	delete(full, "ins_0000")
+	full["one_more"] = "list"
+	ui("eve", nil, full, m{"one_more": "all"})
 }

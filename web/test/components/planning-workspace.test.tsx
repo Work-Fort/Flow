@@ -3,6 +3,7 @@
 import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Workspace } from '../../src/components/workspace';
+import { resetUIPreferences } from '../../src/stores/preferences';
 import { check, click, input, instance, mockFetch, planningItems, planningMilestones, planningTemplate, tick } from '../helpers';
 
 function routes(opts: { view?: string; milestones?: unknown[]; items?: ReturnType<typeof planningItems> } = {}) {
@@ -41,7 +42,7 @@ const rowIds = (el: Element, section: string) =>
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  localStorage.clear();
+  resetUIPreferences();
 });
 
 describe('Backlog / list stack', () => {
@@ -113,7 +114,7 @@ describe('Kanban active milestones', () => {
   const cards = (el: Element) => Array.from(el.querySelectorAll('[data-item]')).map((c) => c.getAttribute('data-item'));
 
   it('defaults to active milestone items and filters by one milestone or shows all', async () => {
-    const { el } = await mount();
+    const { el, calls } = await mount();
     const select = () => el.querySelector('select[data-filter="milestone"]') as HTMLSelectElement;
     const trigger = () => el.querySelector('[data-action="filters"]')!.textContent;
     expect(cards(el).sort()).toEqual(['wi_a1', 'wi_a1b', 'wi_a2']);
@@ -130,7 +131,10 @@ describe('Kanban active milestones', () => {
     expect(cards(el)).toHaveLength(6);
     expect(el.querySelector('[data-item="wi_p1"] [data-cue="below-cutline"]')).not.toBeNull();
     expect(el.querySelector('[data-item="wi_i1"] [data-cue="icebox"]')).not.toBeNull();
-    expect(localStorage.getItem('flow.workspace.scope.ins_1')).toBe('all');
+    await tick();
+    expect(calls.filter((c) => c.url === '/v1/me/preferences' && c.method === 'PATCH').map((c) => c.body)).toEqual([
+      { preferences: { workspace_scopes: { ins_1: 'all' } } },
+    ]);
   });
 
   it('falls back to every item when the instance has no active milestones', async () => {

@@ -61,6 +61,8 @@ func preferencesToProto(p *domain.UserPreferences) *flowv1.UserPreferences {
 			Comments: m.Comments, Reviews: m.Reviews, Status: m.Status, GateCards: m.GateCards,
 		}
 	}
+	out.QuickViewDiscussionHidden = p.QuickViewDiscussionHidden
+	out.WorkspaceViews, out.WorkspaceScopes = p.WorkspaceViews, p.WorkspaceScopes
 	return out
 }
 
@@ -79,7 +81,22 @@ func updatePreferences(ctx context.Context, store domain.UserPreferenceStore, wh
 	if within != nil && (within.CheckValid() != nil || d < 0 || d == math.MaxInt64) {
 		return fmt.Errorf("%w: badge_due_within must be zero or more, and less than 292 years", domain.ErrValidation)
 	}
+	views, scopes := req.GetPreferences().GetWorkspaceViews(), req.GetPreferences().GetWorkspaceScopes()
+	if err := domain.ValidateWorkspacePreferences(views, scopes); err != nil {
+		return err
+	}
 
+	// First, as only the store knows whether the entries fit.
+	if len(views)+len(scopes) > 0 {
+		if err := store.SetWorkspacePreferences(ctx, who, views, scopes); err != nil {
+			return err
+		}
+	}
+	if p := req.GetPreferences(); p != nil && p.QuickViewDiscussionHidden != nil {
+		if err := store.SetQuickViewDiscussionHidden(ctx, who, *p.QuickViewDiscussionHidden); err != nil {
+			return err
+		}
+	}
 	var err error
 	switch {
 	case within != nil:
@@ -149,7 +166,9 @@ func registerPreferenceRoutes(api huma.API, store domain.Store, authz *AuthzServ
 			`badge_due_within (such as "86400s") limits the action badge to items due within that time, overdue ones and items without due_at included; ` +
 			"clear_badge_due_within: true turns the limit off. " +
 			"notice_mentions (comments, reviews, status, gate_cards) says which of Flow's chat notices tag the caller: true also for items they requested or are assigned to, " +
-			"false never, not set only where an operator configured it; clear_notice_mentions: true removes all of them. A comment that names the caller always tags them.",
+			"false never, not set only where an operator configured it; clear_notice_mentions: true removes all of them. A comment that names the caller always tags them. " +
+			"quick_view_discussion_hidden, workspace_views (instance ID to view) and workspace_scopes (instance ID to active or all) are how the caller set up the web UI; " +
+			"the two maps are merged by key, an empty value removes the entry, and each holds at most 1000.",
 		Tags:      []string{"Preferences"},
 		Responses: responses("UpdateMyPreferencesResponse"),
 		// The Proto decoder checks the body.
@@ -180,7 +199,7 @@ func registerPreferenceRoutes(api huma.API, store domain.Store, authz *AuthzServ
 func registerPreferenceTools(s *server.MCPServer, deps MCPDeps) {
 	s.AddTool(
 		mcp.NewTool("get_my_preferences",
-			mcp.WithDescription("The caller's preferences, as GET /v1/me/preferences returns them. badge_due_within limits the action badge to items due within that time; without it the badge counts every item needing the caller's action. notice_mentions says which kinds of chat notice tag the caller."),
+			mcp.WithDescription("The caller's preferences, as GET /v1/me/preferences returns them. badge_due_within limits the action badge to items due within that time; without it the badge counts every item needing the caller's action. notice_mentions says which kinds of chat notice tag the caller. quick_view_discussion_hidden, workspace_views and workspace_scopes are how they set up the web UI."),
 		),
 		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			who := preferencePrincipal(ctx)
