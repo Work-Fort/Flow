@@ -1665,7 +1665,7 @@ With several Flow processes behind one address, each only knows the wake streams
 ### Instance events
 
 `GET /v1/instances/{id}/events` (`work_item:read` on the instance) streams server-sent events about the instance's
-items, so that a service that waits for a decision needs no polling:
+items, so that a service that waits for a decision, or a page that shows a discussion, needs no polling:
 
 ```
 : connected
@@ -1675,7 +1675,9 @@ data: {"item_id":"wi_1a2b3c4d","event":"gate.approved"}
 ```
 
 - `event` is `gate.approved` or `gate.rejected` for each recorded decision, and `item.entered_step` for each step
-  change, also when the item was closed. The body is Proto's `workfort.flow.v1.InstanceItemEvent`.
+  change, also when the item was closed. `comment.created`, `comment.updated`, `comment.deleted`,
+  `attachment.created` and `attachment.deleted` tell of an item's discussion and files; a comment is also updated when
+  its Chat notice was posted. Ignore events you don't know. The body is Proto's `workfort.flow.v1.InstanceItemEvent`.
 - Events are hints: they carry no state, are not stored and are not replayed. Act on what `GET /v1/items/{id}` and
   `GET /v1/items/{id}/approvals` answer. After every connect, once `: connected` arrived, read the open items again.
 - Flow ends the stream when the client falls behind, loses `work_item:read` or Flow stops. Connect again.
@@ -1846,16 +1848,22 @@ item at a gate step, so a human can decide from chat:
 
 ```sh
 flow items gate-card <item-id> --for kaz \
-  --option approve@publish:"Publish now" --option reject:"Send back" --other reject --attachment att_...
+  --option approve@publish:"Publish now" --option reject:"Send back" --attachment att_...
 flow items gate-cards <item-id>   # the item's cards, newest first
 ```
 
-Notes never approve: a free-text answer rejects or does nothing (`other_action: approve` is refused), and an approval
-with notes rejects if `other_action` is `reject`, else changes nothing.
+The card names the item (title, instance, ID and a link to it) and shows three steps: the one before the gate, the gate,
+and the one an approval leads to. Without options it has Approve and Send back. The person may add a note to an
+approval and must add one to a rejection; it becomes the comment of the decision. While such a card is open, a
+rejection in Flow without a comment is refused too (`400`).
+
+`allow_other` (`--other reject`) adds a free-text answer, which is not a note. Free text never approves: on its own it
+rejects or does nothing (`other_action: approve` is refused), and with an approval it rejects if `other_action` is
+`reject`, else changes nothing.
 
 REST: `POST /v1/items/{id}/gate-card` and `GET /v1/items/{id}/gate-cards`; the
 `gate_card` rule action posts one automatically (say on `item.entered_step`).
-Without options the card has a single Approve option and a free-text answer
+With `allow_other` and no options the card has a single Approve option and a free-text answer
 that rejects, the text becoming the comment. A new card supersedes the item's
 open cards at that step; Flow also withdraws those in Sharkfin, with a summary that
 links to the new card. If Sharkfin fails, the new card stays posted and its
@@ -1882,7 +1890,7 @@ A card shows up to 10 attachments, those of its options included, from:
 
 The first video, `attachment_ids` before `item_attachment_ids`, is shown inside the
 card, above the options. Without a video it is the first picture (not SVG). The other
-attachments are shown below the card. If Sharkfin
+pictures are shown small below it. If Sharkfin
 refuses a file inside the card, Flow posts the card with all its files below it.
 
 ```sh
@@ -1924,9 +1932,13 @@ A gate decided in Flow itself (approved, rejected or transitioned out, by REST,
 MCP, the CLI or a rule) closes the item's open cards at that step: Flow calls
 Sharkfin's `POST /api/v1/channels/{channel}/messages/{seq}/a2ui-resolve` with a
 summary, the decider as `resolved_by`, the matching option as `choices`,
-`silent: true` and `source: "flow"` (a card Sharkfin already resolved, 409, is
+`silent: true`, `source: "flow"` and the outcome: what was done ("approved", "sent back" or "moved"), where the work
+went and the new steps (a card Sharkfin already resolved, 409, is
 fine), marks the card resolved and audits `gate_card_resolved` with
 `source: flow`; the item's notification stream dismisses as for any step change.
+After an answer given in Sharkfin moved the item, Flow sends the same outcome to
+`POST /api/v1/messages/{id}/a2ui-outcome` for that answer. It sends none when the item did not move: the answer was
+stale or refused, more approvals are needed, or the move failed.
 Flow ignores `a2ui.responded` webhooks with `source: "flow"`, the echo of its own
 resolutions. `GET /v1/items/{id}` shows the item's linked Sharkfin message as
 `sharkfin` (`channel`, `seq`, `url` `/chat?channel=<channel>&seq=<seq>`, `source`):
@@ -2598,6 +2610,21 @@ are `ImportTemplateRequest` and `ImportTemplateResponse` in Proto's
   This takes `template:write` and `instance:write`.
 - Texts of the hooks of an imported template take the placeholders of rules,
   such as `{{item.title}}`, and no `text/template` syntax.
+
+### Sharing a workflow
+
+`POST /v1/templates/{id}/export` answers with a template as a portable
+workflow, and with the names of people, agents, channels and repositories that
+it found in the texts. It takes `template:write`, never reads a work item and
+sends nothing anywhere. The messages are `ExportTemplateRequest` and
+`ExportTemplateResponse` in Proto's `flow/v1/template_export.proto`.
+
+The page for it is `/flow/templates/<id>/share`. The browser hands the workflow
+to the catalog itself, without credentials; Flow has none for it. What the
+person entered is kept in Flow, for them alone: `GET` and `PUT
+/v1/templates/{id}/share/{part}`, where the part is `listing` (a
+`CatalogWorkflow`), `texts` or `names` (each an `ExportTemplateRequest`).
+`GET /v1/catalog-sources` lists the catalogs that the fort approves.
 
 ### Security advisories of imported workflows
 
@@ -4020,6 +4047,9 @@ err = errors.Join(srv.Shutdown(ctx), m.Close(ctx))
   (`?search_path=<schema>` in the DSN).
 - `DataDir` is the parent of the default directories for bot keys (`bot-keys`) and attachments (`media`). `PublicURL` is
   the address other services reach the handler at, including its prefix.
+- With Postgres and `MediaS3` or `MediaInDatabase`, Flow writes nothing to the local disk, not even temporary files, and
+  ignores `DataDir` and `MediaDir`. Only `BotKeysDir` and `AuditSinkFile` still name files to write, if you set them.
+- Without `BotKeysDir` (or a `DataDir` that it follows from), a bot's key is only in the answer that creates or rotates it.
 - `EnableMTLS` or `MTLSSANSuffix` turns on `MTLSHandler()`, for callers that sign in with a client certificate. Serve it
   only on a TLS listener that verifies those (`tls.RequireAndVerifyClientCert`). Otherwise it is nil.
 - `MetricsHandler()` serves the module's own Prometheus metrics, without sign-in. `ReloadPolicy` does what `SIGHUP` does
@@ -4028,7 +4058,9 @@ err = errors.Join(srv.Shutdown(ctx), m.Close(ctx))
 - Without `Nexus`, Flow starts no workers or jobs.
 - `MediaS3` keeps attachments in a bucket, below `Prefix`, which defaults to the `FortID`; with its `Direct`, files go
   [straight to and from the bucket](#direct-uploads-and-downloads). `MediaInDatabase` keeps them in the database. Both need
-  a `MediaSigningSecret`, or a `DataDir` or `MediaDir` to keep one in.
+  a `MediaSigningSecret`.
+- A file whose size isn't known beforehand goes to the bucket as a multipart upload. Flow aborts one that fails, but not
+  after a crash, so give the bucket a lifecycle rule that aborts incomplete multipart uploads.
 - `MediaQuota` accounts for the bytes of all attachments in a quota that other services of the fort can share. Flow
   reserves the size before an upload starts, commits it with the attachment, and releases it once the file is deleted. It
   repeats calls after errors, so each must be idempotent for its ID.

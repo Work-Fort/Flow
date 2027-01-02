@@ -101,9 +101,13 @@ func writeImportRefused(w http.ResponseWriter, e *workflow.ImportRefused) {
 	for _, x := range e.Problems {
 		p.Errors = append(p.Errors, &commonv1.ProblemError{Message: x.Message, Location: x.Location})
 	}
+	writeProblemProto(w, status, p)
+}
+
+func writeProblemProto(w http.ResponseWriter, status int, p *commonv1.Problem) {
 	b, err := wire.Marshal(p)
 	if err != nil { // such as text that isn't UTF-8
-		writeProblem(w, status, e.Code)
+		writeProblem(w, status, p.GetCode())
 		return
 	}
 	w.Header().Set("Content-Type", "application/problem+json")

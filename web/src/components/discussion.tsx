@@ -2,7 +2,7 @@
 // The discussion of a work item as a small chat: messages with the newest at
 // the bottom, moves and approvals as quiet lines between them, and the message
 // box below.
-import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { formatDateTime, formatDayTime, formatMessageTime } from '../lib/datetime';
 import { errorText } from '../lib/errors';
 import { listen } from '../lib/events';
@@ -19,6 +19,8 @@ import { CommentContent, CommentMenu, CommentUploads, MentionSuggestions } from 
 const PAGE = 30;
 /** How near the oldest entry the reader is when older ones are added, in pixels. */
 const NEAR = 240;
+/** How near the newest entry the reader is when a new one is scrolled into view, in pixels. */
+const NEAR_END = 120;
 
 interface Props {
   act: ItemActivity;
@@ -40,6 +42,31 @@ export function Discussion(props: Props) {
     const above = el.scrollHeight - el.clientHeight - Math.abs(el.scrollTop);
     if (above < NEAR && untrack(act.timeline).length > untrack(limit)) setLimit((n) => n + PAGE);
   });
+
+  let scroller: HTMLElement | undefined;
+  /** The lowest entry in view, and where it is. */
+  function position() {
+    if (!scroller) return undefined;
+    const end = scroller.getBoundingClientRect().bottom;
+    const row = Array.from(scroller.querySelectorAll<HTMLElement>('[data-timeline]')).findLast((r) => r.getBoundingClientRect().top < end);
+    return row && { row, top: row.getBoundingClientRect().top, nearEnd: Math.abs(scroller.scrollTop) < NEAR_END };
+  }
+  // Measured before the change is in the page, and put right after: a new entry
+  // comes into view for who is near the end, else what is read stays in place.
+  let newest: string | undefined;
+  createEffect(
+    () => {
+      const last = act.timeline().at(-1);
+      return { last: last && `${last.kind}:${last.id}`, at: untrack(position) };
+    },
+    ({ last, at }) => {
+      const added = last !== newest;
+      newest = last;
+      if (!scroller || !at || scroller.scrollTop === 0) return;
+      if (added && at.nearEnd) scroller.scrollTop = 0;
+      else if (at.row.isConnected) scroller.scrollTop += at.row.getBoundingClientRect().top - at.top;
+    }
+  );
 
   function Message(p: { c: Comment }) {
     let row: HTMLElement | undefined;
@@ -120,7 +147,7 @@ export function Discussion(props: Props) {
         releaseFocusOnCleanup(),
       ]}
     >
-      <div class="flow-qv-scroll" role="log" aria-label="Discussion" tabindex="0" data-drawer-section="comments" ref={onScroll}>
+      <div class="flow-qv-scroll" role="log" aria-label="Discussion" tabindex="0" data-drawer-section="comments" ref={[onScroll, (el: HTMLElement) => (scroller = el)]}>
         <div class="flow-qv-messages" data-timeline-list="">
           <Show when={act.comments.error && !act.comments()}>
             <void-banner color="error">
@@ -128,7 +155,7 @@ export function Discussion(props: Props) {
             </void-banner>
           </Show>
           <Show when={shown().length === 0}>
-            <Show when={!act.comments.loading} fallback={<void-skeleton shape="text" />}>
+            <Show when={act.comments() || !act.comments.loading} fallback={<void-skeleton shape="text" />}>
               <span data-void-type="caption">No activity yet.</span>
             </Show>
           </Show>

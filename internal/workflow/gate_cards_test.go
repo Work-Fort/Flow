@@ -31,6 +31,7 @@ type gateChat struct {
 	questions []domain.ChatQuestion
 	downloads []string
 	uploads   []string // "<channel>:<filename>:<content>"
+	outcomes  []shownOutcome
 	askErr    error
 	// canRead answers for testPerson; nil allows everything.
 	canRead func(id string) (bool, error)
@@ -64,6 +65,19 @@ func (c *gateChat) AskQuestion(_ context.Context, q domain.ChatQuestion) (int64,
 	return 1000 + n, 10 + n, nil
 }
 
+// shownOutcome is an outcome shown on an answered question.
+type shownOutcome struct {
+	messageID, responseID int64
+	domain.ChatQuestionOutcome
+}
+
+func (c *gateChat) UpdateQuestionOutcome(_ context.Context, messageID, responseID int64, o domain.ChatQuestionOutcome) error {
+	c.gmu.Lock()
+	defer c.gmu.Unlock()
+	c.outcomes = append(c.outcomes, shownOutcome{messageID, responseID, o})
+	return nil
+}
+
 func (c *gateChat) DownloadAttachment(_ context.Context, id string) (*domain.ChatAttachmentFile, error) {
 	c.gmu.Lock()
 	defer c.gmu.Unlock()
@@ -74,7 +88,7 @@ func (c *gateChat) DownloadAttachment(_ context.Context, id string) (*domain.Cha
 	body := "data-" + id
 	size := int64(len(body))
 	if strings.HasSuffix(id, "_stream") {
-		size = -1 // unknown: spooled before the upload
+		size = -1 // unknown: measured before the upload
 	}
 	if id == "att_video" {
 		return &domain.ChatAttachmentFile{Body: io.NopCloser(strings.NewReader(body)), Filename: id + ".mp4", ContentType: "video/mp4", Size: size}, nil
@@ -289,13 +303,14 @@ func TestCreateGateCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if card.Channel != "show" || card.QuestionMessageID != 1001 || card.QuestionSeq != 11 || !card.AllowOther ||
-		card.OtherAction != domain.GateCardReject || len(card.Options) != 1 || card.Options[0].Action != domain.GateCardApprove ||
+	if card.Channel != "show" || card.QuestionMessageID != 1001 || card.QuestionSeq != 11 || card.AllowOther ||
+		card.OtherAction != domain.GateCardReject || len(card.Options) != 2 || card.Options[0].Action != domain.GateCardApprove ||
+		card.Options[1].Action != domain.GateCardReject ||
 		!slices.Equal(card.AllowedResponders, []string{"kaz"}) || card.Status != domain.GateCardOpen || card.StepID != "stp_review" {
 		t.Fatalf("default card = %+v", card)
 	}
 	q := f.chat.questions[0]
-	if q.Channel != "show" || !q.AllowOther || !slices.Equal(q.For, []string{"kaz"}) || len(q.Options) != 1 || q.Options[0].Label != "Approve" ||
+	if q.Channel != "show" || q.AllowOther || !slices.Equal(q.For, []string{"kaz"}) || len(q.Options) != 2 || q.Options[0].Label != "Approve" || q.Options[1].Label != "Send back" ||
 		!strings.Contains(q.Question, "wi_1") || !strings.Contains(q.Question, "Kaz review") {
 		t.Fatalf("question = %+v", q)
 	}
@@ -354,7 +369,7 @@ func TestCreateGateCard(t *testing.T) {
 	}
 
 	// Only items at a gate get cards.
-	if _, err := f.svc.RejectItem(ctx, RejectRequest{WorkItemID: w.ID, AgentID: "kaz"}); err != nil {
+	if _, err := f.svc.RejectItem(ctx, RejectRequest{WorkItemID: w.ID, AgentID: "kaz", Comment: "redo"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID}); !errors.Is(err, domain.ErrNotAtGateStep) {
@@ -458,9 +473,13 @@ func TestAnswerGateCard_FreeTextRejectsWithNotes(t *testing.T) {
 	ctx := context.Background()
 	f := newGateCardFixture(t)
 	w := f.item(t, "wi_1", "")
-	card, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID})
+	other := true
+	card, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID, AllowOther: &other})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(card.Options) != 1 || card.OtherAction != domain.GateCardReject {
+		t.Fatalf("free-text card = %+v", card)
 	}
 	out, err := f.svc.AnswerGateCard(ctx, GateCardAnswer{QuestionMessageID: card.QuestionMessageID, ReplyMessageID: 7,
 		Responder: "kaz", SelectedIDs: []string{}, OtherText: "  The intro drags; cut 10s.  "})

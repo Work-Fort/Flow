@@ -1701,7 +1701,7 @@ func registerApprovalRoutes(api huma.API, store domain.Store, svc *workflow.Serv
 			Actor: resolveActorFromContext(ctx, ""), Person: tokenPerson(ctx),
 		}
 		for _, o := range input.Body.Options {
-			req.Options = append(req.Options, domain.GateCardOption(o))
+			req.Options = append(req.Options, domain.GateCardOption{ID: o.ID, Label: o.Label, Action: o.Action, TransitionID: o.TransitionID, AttachmentID: o.AttachmentID})
 		}
 		// Copying a clip may take longer than the server's timeouts.
 		extendDeadlines(ctx, workflow.GateCardBudget+10*time.Second)

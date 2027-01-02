@@ -295,7 +295,7 @@ func mediaConfig(cfg Config, db domain.MediaObjectStore) (_ workflow.MediaConfig
 		return workflow.MediaConfig{}, fmt.Errorf("init media store: %w", err)
 	}
 	secret := []byte(cfg.MediaSigningSecret)
-	if len(secret) == 0 {
+	if len(secret) == 0 { // only with a MediaDir
 		if secret, err = media.LoadOrCreateSecret(filepath.Join(cfg.MediaDir, ".media-signing.key")); err != nil {
 			return workflow.MediaConfig{}, err
 		}

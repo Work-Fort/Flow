@@ -973,6 +973,7 @@ export function WorkItemDetail(props: Props) {
             <void-section aria-label="Media and activity">
               <WorkItemActivity
                 itemId={item()!.id}
+                instanceId={item()!.instance_id}
                 version={`${item()!.updated_at}|${item()!.current_step_id}`}
                 directory={principals()}
                 stepName={sName}

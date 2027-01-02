@@ -14,6 +14,9 @@ import (
 	"github.com/Work-Fort/Flow/internal/domain"
 )
 
+// registerBotKeyRoutes adds the routes of bots. Flow keeps only the hash of a key and
+// returns the key once. With botKeysDir it also writes each key to a file there, for
+// runners that mount it.
 func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, authz *AuthzService) {
 	huma.Register(api, huma.Operation{
 		OperationID:   "create-bot",
@@ -26,9 +29,6 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, a
 		input.ID = projectIDOf(ctx, store, input.ID)
 		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
-		}
-		if botKeysDir == "" {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "bot keys directory not configured")
 		}
 		if _, err := store.GetProject(ctx, input.ID); err != nil {
 			return nil, mapDomainErr(err)
@@ -66,9 +66,11 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, a
 		if err := store.CreateBot(ctx, b); err != nil {
 			return nil, mapDomainErr(err)
 		}
-		if err := writeBotKeyFile(botKeysDir, b.ID, plaintext); err != nil {
-			log.Warn("bot key file write failed; row committed, key recoverable via rotate",
-				"bot", b.ID, "err", err)
+		if botKeysDir != "" {
+			if err := writeBotKeyFile(botKeysDir, b.ID, plaintext); err != nil {
+				log.Warn("bot key file write failed; row committed, key recoverable via rotate",
+					"bot", b.ID, "err", err)
+			}
 		}
 		created, err := store.GetBotByProject(ctx, input.ID)
 		if err != nil {
@@ -140,9 +142,6 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, a
 		if err := requireAuthz(ctx, authz, "bot:manage", authz.ResolveProject(ctx, input.ID)); err != nil {
 			return nil, err
 		}
-		if botKeysDir == "" {
-			return nil, huma.NewError(http.StatusServiceUnavailable, "bot keys directory not configured")
-		}
 		b, err := store.GetBotByProject(ctx, input.ID)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -158,9 +157,11 @@ func registerBotKeyRoutes(api huma.API, store domain.Store, botKeysDir string, a
 		if err := store.UpdateBot(ctx, b); err != nil {
 			return nil, mapDomainErr(err)
 		}
-		if err := writeBotKeyFile(botKeysDir, b.ID, plaintext); err != nil {
-			log.Warn("rotate-key: key file write failed; row updated, file stale",
-				"bot", b.ID, "err", err)
+		if botKeysDir != "" {
+			if err := writeBotKeyFile(botKeysDir, b.ID, plaintext); err != nil {
+				log.Warn("rotate-key: key file write failed; row updated, file stale",
+					"bot", b.ID, "err", err)
+			}
 		}
 
 		updated, err := store.GetBotByProject(ctx, input.ID)

@@ -2,7 +2,10 @@
 package workflow
 
 import (
+	"context"
 	"sync"
+
+	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 )
@@ -10,13 +13,23 @@ import (
 // itemHintBuffer is how many hints wait for one subscriber.
 const itemHintBuffer = 64
 
+// Hints about an item's discussion and files. Unlike the other hints they are
+// not rule triggers.
+const (
+	HintCommentCreated    = "comment.created"
+	HintCommentUpdated    = "comment.updated"
+	HintCommentDeleted    = "comment.deleted"
+	HintAttachmentCreated = "attachment.created"
+	HintAttachmentDeleted = "attachment.deleted"
+)
+
 // ItemHint says that something happened to a work item. It carries no state:
 // readers get that from the item.
 type ItemHint struct {
 	InstanceID string
 	WorkItemID string
-	// Event is named like the rule triggers: domain.TriggerGateApproved,
-	// TriggerGateRejected or TriggerItemEnteredStep.
+	// Event is domain.TriggerGateApproved, TriggerGateRejected or
+	// TriggerItemEnteredStep, or one of the Hint constants.
 	Event string
 }
 
@@ -111,4 +124,14 @@ func (s *Service) hintDecision(inst *domain.WorkflowInstance, a *domain.Approval
 		event = domain.TriggerGateRejected
 	}
 	s.hints.send(ItemHint{InstanceID: inst.ID, WorkItemID: a.WorkItemID, Event: event})
+}
+
+// hintItem hints at a stored change of an item that the caller has not read.
+func (s *Service) hintItem(ctx context.Context, workItemID, event string) {
+	w, err := s.store.GetWorkItem(context.WithoutCancel(ctx), workItemID)
+	if err != nil {
+		log.Warn("no hint about a change of a work item", "work_item", workItemID, "event", event, "err", err)
+		return
+	}
+	s.hints.send(ItemHint{InstanceID: w.InstanceID, WorkItemID: w.ID, Event: event})
 }

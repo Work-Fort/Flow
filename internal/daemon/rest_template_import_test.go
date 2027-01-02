@@ -48,7 +48,7 @@ func newImportEnv(t *testing.T, store domain.Store) *importEnv {
 		t.Fatal(err)
 	}
 	if _, err := mgr.Replace(ctx, policy.Change{Caller: policy.Caller{Name: "cli", Offline: true}, Source: policy.RevisionImport}, &policy.Policy{Flow: []policy.Rule{
-		{Project: "*", Principals: []string{"author", "worker-wi-1"}, Capabilities: []string{"template:read", "template:write"}},
+		{Project: "*", Principals: []string{"author", "worker-wi-1"}, Capabilities: []string{"template:read", "template:write", "instance:read"}},
 		{Project: "*", Principals: []string{"reader"}, Capabilities: []string{"template:read"}},
 	}}); err != nil {
 		t.Fatal(err)

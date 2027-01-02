@@ -3,6 +3,7 @@ package harness
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -51,8 +52,94 @@ type SharkfinQuestion struct {
 	AttachmentIDs []string
 	// Media is the attachment shown inside the card.
 	Media string
+	Steps []SharkfinStep
 	// Body is the request as sent.
 	Body map[string]any
+	// ResponseID is the ID of its answer, 0 while it has none, and Outcome what
+	// it shows about that answer.
+	ResponseID int64
+	Outcome    *SharkfinOutcome
+}
+
+// SharkfinStep is a step shown on a question card.
+type SharkfinStep struct {
+	Label string `json:"label"`
+	State string `json:"state"`
+}
+
+// SharkfinOutcome is what a question card shows about its answer.
+type SharkfinOutcome struct {
+	Verb   string         `json:"verb"`
+	Detail string         `json:"detail"`
+	Steps  []SharkfinStep `json:"steps"`
+}
+
+func validSteps(steps []SharkfinStep) bool {
+	return len(steps) <= 10 && !slices.ContainsFunc(steps, func(s SharkfinStep) bool {
+		return s.Label == "" || len(s.Label) > 80 || !slices.Contains([]string{"done", "current", "upcoming"}, s.State)
+	})
+}
+
+// Answer answers a question as Sharkfin does, with its rules for who may and
+// for notes, and returns the webhook to deliver. The error is Sharkfin's refusal.
+func (s *FakeSharkfin) Answer(question int64, who, kind, choice, note string) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.questions, func(q SharkfinQuestion) bool { return q.ID == question })
+	if i < 0 {
+		return nil, errors.New("no such question")
+	}
+	q := &s.questions[i]
+	if len(q.For) > 0 && !slices.Contains(q.For, who) {
+		return nil, errors.New("403: you may not answer this question")
+	}
+	if q.ResponseID != 0 {
+		return nil, errors.New("409: question already answered")
+	}
+	o := slices.IndexFunc(q.Options, func(o SharkfinQuestionOption) bool { return o.ID == choice })
+	switch {
+	case o < 0:
+		return nil, errors.New("400: unknown option")
+	case q.Options[o].RequiresNote && strings.TrimSpace(note) == "":
+		return nil, errors.New("400: option needs a note")
+	case note != "" && !q.Options[o].AllowNote:
+		return nil, errors.New("400: this answer takes no note")
+	}
+	s.nextResponseID++
+	q.ResponseID = s.nextResponseID
+	return map[string]any{"type": "a2ui.responded", "timestamp": "2027-01-02T10:00:00Z", "data": map[string]any{
+		"channel": q.Channel, "message_id": formatInt(q.ID), "seq": formatInt(q.Seq),
+		"responder": map[string]any{"username": who, "kind": kind}, "choices": []string{choice}, "note": note,
+		"reply_message_id": formatInt(100000 + q.ResponseID), "response_id": formatInt(q.ResponseID),
+	}}, nil
+}
+
+// setOutcome is a2ui-outcome: it needs an answer, and the one named.
+func (s *FakeSharkfin) setOutcome(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Outcome    *SharkfinOutcome `json:"outcome"`
+		ResponseID int64            `json:"response_id,string"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Outcome == nil || !validSteps(req.Outcome.Steps) {
+		http.Error(w, "invalid outcome", http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.questions {
+		q := &s.questions[i]
+		if formatInt(q.ID) != r.PathValue("id") {
+			continue
+		}
+		if q.ResponseID == 0 || req.ResponseID != 0 && req.ResponseID != q.ResponseID {
+			http.Error(w, "question has another answer than response_id", http.StatusConflict)
+			return
+		}
+		q.Outcome = req.Outcome
+		writeJSON(w, http.StatusOK, map[string]any{"message_id": formatInt(q.ID)})
+		return
+	}
+	http.NotFound(w, r)
 }
 
 // SharkfinQuestionOption is one option of a SharkfinQuestion.
@@ -61,6 +148,9 @@ type SharkfinQuestionOption struct {
 	Label string `json:"label"`
 	Image string `json:"image,omitempty"`
 	Media string `json:"media,omitempty"`
+
+	AllowNote    bool `json:"allow_note,omitempty"`
+	RequiresNote bool `json:"requires_note,omitempty"`
 }
 
 // NoticeFault is how the fake mishandles a message.
@@ -75,6 +165,8 @@ type SharkfinResolution struct {
 	Withdrawn  bool     `json:"withdrawn"`
 	Choices    []string `json:"choices"`
 	Source     string   `json:"source"`
+
+	Outcome *SharkfinOutcome `json:"outcome"`
 }
 
 // Resolutions returns the question cards closed through a2ui-resolve, in
@@ -102,6 +194,17 @@ func (s *FakeSharkfin) resolve(w http.ResponseWriter, r *http.Request, channel, 
 	seen := s.resolvedCards[key]
 	s.resolvedCards[key] = true
 	s.resolutions = append(s.resolutions, res)
+	for i := range s.questions {
+		q := &s.questions[i]
+		if id == formatInt(q.ID) || q.Channel == channel && seq == formatInt(q.Seq) {
+			if q.ResponseID != 0 {
+				seen = true
+				continue
+			}
+			s.nextResponseID++
+			q.ResponseID, q.Outcome = s.nextResponseID, res.Outcome
+		}
+	}
 	s.mu.Unlock()
 	if seen {
 		http.Error(w, "already resolved", http.StatusConflict)
@@ -138,19 +241,20 @@ type SharkfinWebhook struct {
 // Sharkfin's real handlers — drift between this fake and Sharkfin's
 // wire format must surface in tests.
 type FakeSharkfin struct {
-	url           string
-	mu            sync.Mutex
-	registered    bool
-	channels      []SharkfinChannelCreate
-	messages      []SharkfinMessage
-	webhooks      []SharkfinWebhook
-	oldWebhooks   bool
-	nextMessageID int64
-	fault         func(body string) NoticeFault
-	uploads       []SharkfinUpload
-	questions     []SharkfinQuestion
-	resolutions   []SharkfinResolution
-	resolvedCards map[string]bool
+	url            string
+	mu             sync.Mutex
+	registered     bool
+	channels       []SharkfinChannelCreate
+	messages       []SharkfinMessage
+	webhooks       []SharkfinWebhook
+	oldWebhooks    bool
+	nextMessageID  int64
+	nextResponseID int64
+	fault          func(body string) NoticeFault
+	uploads        []SharkfinUpload
+	questions      []SharkfinQuestion
+	resolutions    []SharkfinResolution
+	resolvedCards  map[string]bool
 	// seeded are attachments of other identities, by ID.
 	seeded map[string]SharkfinUpload
 	// readers are who may read an attachment: {ID, issuer, subject}.
@@ -464,6 +568,12 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 				For           []string                 `json:"for"`
 				AttachmentIDs []string                 `json:"attachment_ids"`
 				Media         string                   `json:"media"`
+				Steps         []SharkfinStep           `json:"steps"`
+				Header        *struct {
+					Title     string `json:"title"`
+					Icon      string `json:"icon"`
+					ActionURL string `json:"action_url"`
+				} `json:"header"`
 			}
 			raw, err := io.ReadAll(r.Body)
 			if err == nil {
@@ -479,6 +589,11 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 			}
 			if req.Question == "" || len(req.Options) == 0 || len(req.Options) > 10 {
 				http.Error(w, "question and 1 to 10 options are required", http.StatusBadRequest)
+				return
+			}
+			if h := req.Header; !validSteps(req.Steps) || h != nil && (h.Title == "" || h.Icon != "workflow" ||
+				!strings.HasPrefix(h.ActionURL, "/") || strings.HasPrefix(h.ActionURL, "//")) {
+				http.Error(w, "invalid header or steps", http.StatusBadRequest)
 				return
 			}
 			if len(req.AttachmentIDs) > 10 {
@@ -517,7 +632,7 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 			}
 			s.nextMessageID++
 			q := SharkfinQuestion{ID: s.nextMessageID, Seq: int64(len(s.questions) + 1), Channel: channel, Question: req.Question,
-				Options: req.Options, Multi: req.Multi, AllowOther: req.Other, For: req.For, AttachmentIDs: req.AttachmentIDs, Media: req.Media, Body: sent}
+				Options: req.Options, Multi: req.Multi, AllowOther: req.Other, For: req.For, AttachmentIDs: req.AttachmentIDs, Media: req.Media, Steps: req.Steps, Body: sent}
 			s.questions = append(s.questions, q)
 			s.mu.Unlock()
 			writeJSON(w, http.StatusCreated, map[string]any{"id": q.ID, "seq": q.Seq, "channel": channel,
@@ -605,6 +720,8 @@ func (s *FakeSharkfin) Start() (baseURL string, stop func()) {
 	mux.HandleFunc("POST /api/v1/messages/{id}/a2ui-resolve", func(w http.ResponseWriter, r *http.Request) {
 		s.resolve(w, r, "", "", r.PathValue("id"))
 	})
+
+	mux.HandleFunc("POST /api/v1/messages/{id}/a2ui-outcome", s.setOutcome)
 
 	mux.HandleFunc("POST /api/v1/attachments/{id}/check-access", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {

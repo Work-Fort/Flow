@@ -37,8 +37,8 @@ type GateCardOption struct {
 }
 
 // GateCardInput is the body of [APIClient.CreateGateCard]. All fields are
-// optional: by default Flow posts a single Approve option, with a free-text
-// answer that rejects, to the instance's notify channel.
+// optional: by default Flow posts Approve and Send back, or with AllowOther
+// Approve and a free-text answer that rejects, to the instance's notify channel.
 type GateCardInput struct {
 	Channel     string           `json:"channel,omitempty"`
 	Question    string           `json:"question,omitempty"`

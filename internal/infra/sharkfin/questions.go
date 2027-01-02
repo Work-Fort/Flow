@@ -60,10 +60,15 @@ func askRequest(q domain.ChatQuestion) (req *sharkfinv1.AskQuestionRequest, inCa
 	req = &sharkfinv1.AskQuestionRequest{
 		Question: validText(q.Question), Multi: q.Multi, Other: q.AllowOther, For: q.For,
 		ReplyTo: slices.Clone(q.ReplyTo), AttachmentIds: slices.Clone(q.AttachmentIDs), Media: q.MediaID,
+		Steps: promptSteps(q.Steps),
+	}
+	if h := q.Header; h != nil {
+		req.Header = &sharkfinv1.PromptHeader{Title: validText(h.Title), Subtitle: validText(h.Subtitle), Icon: h.Icon,
+			ActionLabel: validText(h.ActionLabel), ActionUrl: h.ActionURL}
 	}
 	inCard = q.MediaID != ""
 	for _, o := range q.Options {
-		opt := &sharkfinv1.QuestionOption{Id: o.ID, Label: validText(o.Label)}
+		opt := &sharkfinv1.QuestionOption{Id: o.ID, Label: validText(o.Label), AllowNote: o.AllowNote, RequiresNote: o.RequiresNote}
 		if o.AttachmentID != "" {
 			inCard = true
 			if o.Video {
@@ -78,6 +83,21 @@ func askRequest(q domain.ChatQuestion) (req *sharkfinv1.AskQuestionRequest, inCa
 		req.Options = append(req.Options, opt)
 	}
 	return req, inCard
+}
+
+func promptSteps(steps []domain.ChatQuestionStep) []*sharkfinv1.PromptStep {
+	var out []*sharkfinv1.PromptStep
+	for _, s := range steps {
+		out = append(out, &sharkfinv1.PromptStep{Label: validText(s.Label), State: s.State})
+	}
+	return out
+}
+
+func promptOutcome(o *domain.ChatQuestionOutcome) *sharkfinv1.PromptOutcome {
+	if o == nil {
+		return nil
+	}
+	return &sharkfinv1.PromptOutcome{Verb: validText(o.Verb), Detail: validText(o.Detail), Steps: promptSteps(o.Steps)}
 }
 
 // DownloadAttachment implements domain.ChatAttachmentDownloader with
@@ -256,6 +276,7 @@ func (a *Adapter) ResolveA2UI(ctx context.Context, r domain.ChatQuestionResoluti
 	body := &sharkfinv1.ResolveQuestionRequest{
 		Summary: validText(r.Summary), ResolvedBy: r.ResolvedBy, Silent: &r.Silent, Choices: r.Choices, Source: r.Source,
 		Withdrawn: r.Withdrawn,
+		Outcome:   promptOutcome(r.Outcome),
 	}
 	err := a.client.do(ctx, http.MethodPost, path, body, nil)
 	if errors.Is(err, domain.ErrInvalidState) {
@@ -263,6 +284,22 @@ func (a *Adapter) ResolveA2UI(ctx context.Context, r domain.ChatQuestionResoluti
 	}
 	if err != nil {
 		return fmt.Errorf("sharkfin a2ui-resolve: %w", err)
+	}
+	return nil
+}
+
+var _ domain.ChatQuestionOutcomes = (*Adapter)(nil)
+
+// UpdateQuestionOutcome implements domain.ChatQuestionOutcomes with
+// POST /api/v1/messages/{id}/a2ui-outcome, which Sharkfin takes only from the
+// question's asker.
+func (a *Adapter) UpdateQuestionOutcome(ctx context.Context, messageID, responseID int64, o domain.ChatQuestionOutcome) error {
+	if messageID <= 0 || responseID <= 0 {
+		return fmt.Errorf("%w: sharkfin a2ui-outcome: no question message or answer", domain.ErrValidation)
+	}
+	body := &sharkfinv1.UpdatePromptOutcomeRequest{Outcome: promptOutcome(&o), ResponseId: responseID}
+	if err := a.client.do(ctx, http.MethodPost, "/api/v1/messages/"+strconv.FormatInt(messageID, 10)+"/a2ui-outcome", body, nil); err != nil {
+		return fmt.Errorf("sharkfin a2ui-outcome: %w", err)
 	}
 	return nil
 }

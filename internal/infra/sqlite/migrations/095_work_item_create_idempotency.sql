@@ -1,5 +1,5 @@
 -- +goose Up
--- 093_work_item_create_idempotency.sql: which work item a caller's idempotency key created.
+-- 095_work_item_create_idempotency.sql: which work item a caller's idempotency key created.
 CREATE TABLE work_item_create_idempotency (
     principal       TEXT NOT NULL,
     instance_id     TEXT NOT NULL,
@@ -8,7 +8,7 @@ CREATE TABLE work_item_create_idempotency (
     request_hash    TEXT NOT NULL,
     -- Deferred: the key is taken before the item is stored, in one transaction.
     work_item_id    TEXT NOT NULL REFERENCES work_items(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
-    created_at      TIMESTAMPTZ NOT NULL,
+    created_at      DATETIME NOT NULL,
     PRIMARY KEY (principal, instance_id, idempotency_key)
 );
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/policy"
+	"github.com/Work-Fort/Flow/internal/workflow"
 )
 
 // Reference kinds returned by POST /v1/refs.
@@ -168,11 +169,7 @@ func (r *refResolver) workItem(ctx context.Context, id string) (*refEntry, error
 
 // workItemURL is the canonical Flow UI link of a work item.
 func workItemURL(id, projectID string) string {
-	link := "/flow/work-items/" + url.PathEscape(id)
-	if projectID != "" {
-		link += "?project_id=" + url.QueryEscape(projectID)
-	}
-	return link
+	return workflow.WorkItemURL(id, projectID)
 }
 
 func (r *refResolver) step(ctx context.Context, id string) (*refEntry, error) {

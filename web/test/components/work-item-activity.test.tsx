@@ -130,7 +130,7 @@ function mountActivity() {
   el = document.createElement('div');
   document.body.append(el);
   dispose = render(
-    () => <WorkItemActivity itemId="wi_1" version="v1" directory={directory} stepName={(id) => ({ stp_dev: 'Dev', stp_review: 'Review' })[id] ?? id} stepColor={(id) => (id === 'stp_review' ? 'warning' : 'info')} />,
+    () => <WorkItemActivity itemId="wi_1" instanceId={undefined} version="v1" directory={directory} stepName={(id) => ({ stp_dev: 'Dev', stp_review: 'Review' })[id] ?? id} stepColor={(id) => (id === 'stp_review' ? 'warning' : 'info')} />,
     el
   );
 }

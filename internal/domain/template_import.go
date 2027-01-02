@@ -64,3 +64,19 @@ type WorkflowCatalog interface {
 	// no body if the feed still has the ETag etag. A catalog without one is ErrNotFound.
 	Advisories(ctx context.Context, catalogURL, etag string) (body []byte, newETag string, err error)
 }
+
+// Parts of a share draft, each with the Proto message that its body is.
+const (
+	ShareListing = "listing" // workfort.armory.v1.CatalogWorkflow
+	ShareTexts   = "texts"   // workfort.flow.v1.ExportTemplateRequest
+	ShareNames   = "names"   // workfort.flow.v1.ExportTemplateRequest
+)
+
+// ShareDraftStore keeps what a person entered to share a template, so that it is still
+// there when they come back. Principals are as for UserPreferenceStore.
+type ShareDraftStore interface {
+	// GetShareDraft returns one part as JSON, or ErrNotFound.
+	GetShareDraft(ctx context.Context, principal, templateID, part string) (json.RawMessage, error)
+	// PutShareDraft stores one part. A template that doesn't exist is ErrNotFound.
+	PutShareDraft(ctx context.Context, principal, templateID, part string, body json.RawMessage) error
+}

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -120,10 +119,6 @@ func (s *Service) AddAttachment(ctx context.Context, req AddAttachmentRequest) (
 	if err := s.roomForAttachment(ctx, req.WorkItemID); err != nil {
 		return nil, err
 	}
-	if s.DirectUploads() && req.Size < 0 {
-		// It would have to be kept on disk first.
-		return nil, fmt.Errorf("%w: the size of the file is unknown", domain.ErrValidation)
-	}
 	limit := s.media.MaxUploadBytes
 	if req.Size > limit {
 		return nil, fmt.Errorf("%w: %d bytes, the limit is %d", ErrAttachmentTooLarge, req.Size, limit)
@@ -157,6 +152,7 @@ func (s *Service) AddAttachment(ctx context.Context, req AddAttachmentRequest) (
 		}
 		return nil, err
 	}
+	s.hintItem(ctx, a.WorkItemID, HintAttachmentCreated)
 	s.contentEdited(ctx, nil, a.WorkItemID, a.CreatedBy)
 	s.commitQuota(context.WithoutCancel(ctx), domain.QuotaReservation{AttachmentID: a.ID, QuotaID: a.QuotaID})
 	return a, nil
@@ -200,63 +196,28 @@ func (s *Service) storeAttachment(ctx context.Context, a *domain.WorkItemAttachm
 // its queued file is deleted later.
 var errRecordUnknown = errors.New("the attachment may not be recorded")
 
-// putMedia stores r (which yields at most limit+1 bytes) under key and
-// returns its size. A body of unknown size is streamed to a store that takes
-// one, else spooled to a temporary file first, so that the store learns its
-// size and an oversized body is refused before anything is stored.
+// putMedia stores r under key and returns its size, or ErrAttachmentTooLarge above
+// limit. Nothing is kept of a body that fails or is too large. There is no temporary
+// copy: a store takes a body of unknown size (-1) as a stream.
 func (s *Service) putMedia(ctx context.Context, key string, r io.Reader, size, limit int64, ct string) (int64, error) {
-	if size >= 0 {
-		cr := &countingReader{r: r}
-		if err := s.media.Store.Put(ctx, key, cr, size, ct); err != nil {
-			return 0, fmt.Errorf("store attachment: %w", err)
-		}
-		return cr.n, nil
-	}
-	// A store that takes a body of unknown size streams it; r yields at
-	// most limit+1 bytes, so an oversized body is removed again.
-	if st, ok := s.media.Store.(interface{ AcceptsUnknownSize() bool }); ok && st.AcceptsUnknownSize() {
-		cr := &countingReader{r: r}
-		if err := s.media.Store.Put(ctx, key, cr, -1, ct); err != nil {
-			return 0, fmt.Errorf("store attachment: %w", err)
-		}
-		if cr.n > limit {
-			_ = s.media.Store.Delete(context.WithoutCancel(ctx), key)
-			return 0, fmt.Errorf("%w: the limit is %d bytes", ErrAttachmentTooLarge, limit)
-		}
-		return cr.n, nil
-	}
-	tmp, err := os.CreateTemp("", "flow-attachment-*")
-	if err != nil {
-		return 0, err
-	}
-	defer func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
-	}()
-	n, err := io.Copy(tmp, r)
-	if err != nil {
-		return 0, fmt.Errorf("read attachment: %w", err)
-	}
-	if n > limit {
-		return 0, fmt.Errorf("%w: the limit is %d bytes", ErrAttachmentTooLarge, limit)
-	}
-	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		return 0, err
-	}
-	if err := s.media.Store.Put(ctx, key, tmp, n, ct); err != nil {
+	cr := &cappedReader{r: r, limit: limit}
+	if err := s.media.Store.Put(ctx, key, cr, size, ct); err != nil {
 		return 0, fmt.Errorf("store attachment: %w", err)
 	}
-	return n, nil
+	return cr.n, nil
 }
 
-type countingReader struct {
-	r io.Reader
-	n int64
+// cappedReader counts what it reads, and fails above limit.
+type cappedReader struct {
+	r        io.Reader
+	n, limit int64
 }
 
-func (c *countingReader) Read(p []byte) (int, error) {
+func (c *cappedReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
-	c.n += int64(n)
+	if c.n += int64(n); c.n > c.limit {
+		return 0, fmt.Errorf("%w: the limit is %d bytes", ErrAttachmentTooLarge, c.limit)
+	}
 	return n, err
 }
 
@@ -346,6 +307,7 @@ func (s *Service) DeleteAttachment(ctx context.Context, workItemID, attachmentID
 	if err := s.store.DeleteWorkItemAttachment(ctx, a.ID); err != nil {
 		return err
 	}
+	s.hintItem(ctx, workItemID, HintAttachmentDeleted)
 	s.contentEdited(ctx, nil, workItemID, actor)
 	// The database queued the file.
 	s.sweepObject(ctx, a.StorageKey)

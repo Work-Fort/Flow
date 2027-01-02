@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -50,14 +49,14 @@ type CreateGateCardRequest struct {
 	Channel string
 	// Question defaults to one naming the item and its step.
 	Question string
-	// Options default to a single Approve option, with a free-text answer
-	// that rejects (AllowOther true, OtherAction reject). An option's ID
+	// Options default to Approve and Send back. With AllowOther they default
+	// to Approve alone, with a free-text answer that rejects. An option's ID
 	// defaults to its letter (A, B, ...); its TransitionID may be a
 	// transition key and is stored as the ID. Its AttachmentID is an
 	// attachment of the work item, GateCardLatestVideo or a chat attachment.
 	Options []domain.GateCardOption
 	// AllowOther and OtherAction: see domain.GateCard. Nil AllowOther is
-	// false, except with the default options.
+	// false. OtherAction defaults to reject with the default options.
 	AllowOther  *bool
 	OtherAction string
 	// For, when not empty, are the only handles whose answers count.
@@ -141,8 +140,8 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	}
 	if len(req.Options) == 0 {
 		card.Options = []domain.GateCardOption{{ID: "A", Label: "Approve", Action: domain.GateCardApprove}}
-		if req.AllowOther == nil {
-			card.AllowOther = true
+		if !card.AllowOther {
+			card.Options = append(card.Options, domain.GateCardOption{ID: "B", Label: "Send back", Action: domain.GateCardReject})
 		}
 		if card.OtherAction == "" {
 			card.OtherAction = domain.GateCardReject
@@ -150,6 +149,7 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	} else if card.Options, err = gateCardOptions(tmpl, step, req.Options); err != nil {
 		return nil, err
 	}
+	setGateCardNotes(card.Options)
 	switch card.OtherAction {
 	case "", domain.GateCardReject:
 	default:
@@ -271,6 +271,7 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	q := domain.ChatQuestion{
 		Channel: card.Channel, Question: question, AllowOther: card.AllowOther,
 		For: card.AllowedResponders, ReplyTo: replyTo,
+		Header: gateCardHeader(inst, w), Steps: gateCardSteps(s.gateCardPath(ctx, tmpl, step, w, card.Options), step.ID),
 	}
 	for _, a := range attachments {
 		q.AttachmentIDs = append(q.AttachmentIDs, a.id)
@@ -284,7 +285,8 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 		q.MediaID = attachments[inCard].id
 	}
 	for i, o := range card.Options {
-		q.Options = append(q.Options, domain.ChatQuestionOption{ID: o.ID, Label: o.Label, AttachmentID: o.AttachmentID, Video: optionVideo[i]})
+		q.Options = append(q.Options, domain.ChatQuestionOption{ID: o.ID, Label: o.Label, AttachmentID: o.AttachmentID, Video: optionVideo[i],
+			AllowNote: o.AllowNote, RequiresNote: o.RequiresNote})
 	}
 	if card.QuestionMessageID, card.QuestionSeq, err = asker.AskQuestion(ctx, q); err != nil {
 		return nil, err
@@ -662,22 +664,13 @@ func (s *Service) copyChatAttachment(ctx context.Context, p domain.TokenPerson, 
 	defer f.Body.Close()
 	body, size := io.Reader(f.Body), f.Size
 	if size < 0 {
-		// The upload needs the size: spool the file first.
-		tmp, err := os.CreateTemp("", "flow-gate-card-*")
+		// The upload needs the size.
+		measured, n, done, err := s.measure(ctx, f.Body)
 		if err != nil {
 			return gateCardAttachment{}, err
 		}
-		defer func() {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}()
-		if size, err = io.Copy(tmp, f.Body); err != nil {
-			return gateCardAttachment{}, err
-		}
-		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-			return gateCardAttachment{}, err
-		}
-		body = tmp
+		defer done()
+		body, size = measured, n
 	}
 	newID, err := up.UploadAttachment(ctx, channel, f.Filename, f.ContentType, body, size)
 	if err != nil {
@@ -702,7 +695,13 @@ type GateCardAnswer struct {
 	Responder         string
 	ResponderType     string
 	SelectedIDs       []string
-	OtherText         string
+	// OtherText is a free-text answer of its own. With an option it never
+	// approves.
+	OtherText string
+	// Note goes with the chosen option, and may go with an approval.
+	Note string
+	// ResponseID is the chat's ID of the answer, for showing what it led to.
+	ResponseID int64
 }
 
 // Outcomes of AnswerGateCard.
@@ -816,10 +815,12 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 	}
 
 	var action, transitionID, optionID string
-	comment := strings.TrimSpace(ans.OtherText)
+	comment, note := strings.TrimSpace(ans.OtherText), strings.TrimSpace(ans.Note)
 	switch {
 	case len(ans.SelectedIDs) > 1:
 		return deny("more than one option chosen", nil)
+	case len(ans.SelectedIDs) == 0 && note != "":
+		return deny("note without an option", nil)
 	case len(ans.SelectedIDs) == 1:
 		o := card.Option(ans.SelectedIDs[0])
 		if o == nil {
@@ -833,6 +834,15 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 				return deny("approved with notes", nil)
 			}
 			action, transitionID = domain.GateCardReject, ""
+			break
+		}
+		switch {
+		case note == "" && o.RequiresNote:
+			return deny("the option needs a note", nil)
+		case note != "" && !o.AllowNote && !o.RequiresNote:
+			return deny("the option takes no note", nil)
+		case note != "":
+			comment = note
 		}
 	case comment != "" && card.AllowOther && card.OtherAction != "":
 		if action = card.OtherAction; action != domain.GateCardReject {
@@ -845,7 +855,8 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 
 	outcome := GateCardOutcomeApproved
 	// The answer resolves this card itself; it is not closed from Flow.
-	ctx = withAnsweringGateCard(ctx, card.ID)
+	answering := &answeringCard{id: card.ID}
+	ctx = withAnsweringGateCard(ctx, answering)
 	switch action {
 	case domain.GateCardApprove:
 		_, err = s.ApproveItem(ctx, ApproveRequest{WorkItemID: w.ID, AgentID: responder, CallerID: responder,
@@ -869,6 +880,10 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 	}
 	if err != nil {
 		logger.Warn("gate card decision recorded but the item did not move", "err", err)
+	} else {
+		// Nil unless the decision moved the item, as with a vote that is not
+		// the last one needed.
+		s.showGateCardOutcome(ctx, card, ans.ResponseID, answering.outcome.Load())
 	}
 	if rerr := s.store.ResolveGateCard(ctx, card.ID, ans.ReplyMessageID, responder, time.Now()); rerr != nil {
 		if errors.Is(rerr, domain.ErrInvalidState) {
@@ -918,8 +933,6 @@ type gateDecision struct {
 
 type gateDecisionKey struct{}
 
-type answeringGateCardKey struct{}
-
 // withGateDecision records on ctx who moves the item and how.
 func withGateDecision(ctx context.Context, d gateDecision) context.Context {
 	return context.WithValue(ctx, gateDecisionKey{}, d)
@@ -928,12 +941,6 @@ func withGateDecision(ctx context.Context, d gateDecision) context.Context {
 func gateDecisionFrom(ctx context.Context) gateDecision {
 	d, _ := ctx.Value(gateDecisionKey{}).(gateDecision)
 	return d
-}
-
-// withAnsweringGateCard marks ctx as applying a chat answer to card id: the
-// card is resolved by the answer, not closed from Flow.
-func withAnsweringGateCard(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, answeringGateCardKey{}, id)
 }
 
 // closeGateCardInChat closes a card's question in chat as r says, without a
@@ -967,7 +974,7 @@ func (s *Service) closeLeftGateCards(ctx context.Context, tmpl *domain.WorkflowT
 		log.Warn("gate cards of a moved item not read; open cards stay open", "work_item", item.ID, "err", err)
 		return
 	}
-	skip, _ := ctx.Value(answeringGateCardKey{}).(string)
+	answering := answeringGateCard(ctx)
 	d := gateDecisionFrom(ctx)
 	actor := normalizeHandle(d.actor)
 	toName := item.CurrentStepID
@@ -975,7 +982,12 @@ func (s *Service) closeLeftGateCards(ctx context.Context, tmpl *domain.WorkflowT
 		toName = cmpOr(st.Name, st.Key)
 	}
 	for _, card := range cards {
-		if card.Status != domain.GateCardOpen || card.StepID != fromStepID || card.ID == skip {
+		if card.Status != domain.GateCardOpen || card.StepID != fromStepID {
+			continue
+		}
+		outcome := s.gateCardOutcome(ctx, tmpl, item, card, d.decision)
+		if answering.is(card) {
+			answering.outcome.CompareAndSwap(nil, outcome)
 			continue
 		}
 		verb := "Moved"
@@ -991,7 +1003,7 @@ func (s *Service) closeLeftGateCards(ctx context.Context, tmpl *domain.WorkflowT
 		}
 		summary += ": " + item.ID + " moved to " + toName
 		chatErr := s.closeGateCardInChat(ctx, card, domain.ChatQuestionResolution{
-			Summary: summary, ResolvedBy: actor, Choices: gateCardChoices(card, d),
+			Summary: summary, ResolvedBy: actor, Choices: gateCardChoices(card, d), Outcome: outcome,
 		})
 		if err := s.store.ResolveGateCard(ctx, card.ID, 0, cmpOr(actor, GateCardSourceFlow), time.Now()); err != nil && !errors.Is(err, domain.ErrInvalidState) {
 			log.Warn("gate card not marked resolved", "gate_card", card.ID, "err", err)

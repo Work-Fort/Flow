@@ -249,14 +249,14 @@ func TestGateCards_FreeTextRejectsAndStaleAnswers(t *testing.T) {
 	sf := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("svc-sharkfin", "sharkfin", "Sharkfin", "service"))
 	instID := seedReviewGate(t, c, "show", nil)
 
-	// The default card: Approve, or free text that rejects with notes.
+	// Approve, or free text that rejects with notes.
 	wi := submitToReview(t, c, instID, nil)
 	var card gateCardVM
-	if status, body, err := c.PostJSON("/v1/items/"+wi+"/gate-card", map[string]any{}, &card); err != nil || status != http.StatusCreated {
+	if status, body, err := c.PostJSON("/v1/items/"+wi+"/gate-card", map[string]any{"allow_other": true}, &card); err != nil || status != http.StatusCreated {
 		t.Fatalf("create gate card: status=%d err=%v body=%s", status, err, body)
 	}
 	if !card.AllowOther || card.OtherAction != "reject" || len(card.Options) != 1 || card.Options[0].Action != "approve" {
-		t.Fatalf("default card = %+v", card)
+		t.Fatalf("free-text card = %+v", card)
 	}
 	answer(t, sf, card.QuestionMessageID, 601, "kaz", nil, "Tighten the cold open.")
 	if step := itemStep(t, c, wi); step != "stp_draft" {
@@ -350,6 +350,16 @@ func TestGateCards_WireBody(t *testing.T) {
 	env.Sharkfin.SeedAttachment("att_cut", "cut.mp4", "video/mp4", []byte("mp4"))
 	env.Sharkfin.AllowAttachment("att_still", env.JWKS.Issuer(), "usr-lead")
 	env.Sharkfin.AllowAttachment("att_cut", env.JWKS.Issuer(), "usr-lead")
+	link := "/flow/work-items/" + wi
+	var item struct {
+		ProjectID string `json:"project_id"`
+	}
+	if status, body, err := c.GetJSON("/v1/items/"+wi, &item); err != nil || status != http.StatusOK {
+		t.Fatalf("get item: status=%d err=%v body=%s", status, err, body)
+	}
+	if item.ProjectID != "" {
+		link += "?project_id=" + item.ProjectID
+	}
 	card := map[string]any{
 		"question": "Which?", "for": []string{"kaz"}, "allow_other": true, "other_action": "reject",
 		"options": []map[string]any{
@@ -372,6 +382,9 @@ func TestGateCards_WireBody(t *testing.T) {
 			t.Fatalf("%d questions, %d uploads, want %d and %d", len(qs), len(ups), n, 2*n)
 		}
 		want := map[string]any{"question": "Which?", "for": []any{"kaz"}, "reply_to": []any{"show-lead"}, "other": true,
+			"header": map[string]any{"title": "Episode", "subtitle": "Workflows · show · " + wi, "icon": "workflow", "action_label": "Open", "action_url": link},
+			"steps": []any{map[string]any{"label": "Draft", "state": "done"}, map[string]any{"label": "Kaz review", "state": "current"},
+				map[string]any{"label": "Published", "state": "upcoming"}},
 			"attachment_ids": []any{ups[2*n-2].ID, ups[2*n-1].ID}, "options": options}
 		if got := qs[n-1].Body; !reflect.DeepEqual(got, want) {
 			t.Fatalf("sent %v, want %v", got, want)
@@ -383,18 +396,18 @@ func TestGateCards_WireBody(t *testing.T) {
 		t.Fatalf("uploads = %+v", ups)
 	}
 	check(1, []any{
-		map[string]any{"id": "A", "label": "Still", "image": ups[0].ID},
-		map[string]any{"id": "B", "label": "Cut", "media": ups[1].ID},
-		map[string]any{"id": "C", "label": "Neither"},
+		map[string]any{"id": "A", "allow_note": true, "label": "Still", "image": ups[0].ID},
+		map[string]any{"id": "B", "allow_note": true, "label": "Cut", "media": ups[1].ID},
+		map[string]any{"id": "C", "allow_note": true, "requires_note": true, "label": "Neither"},
 	})
 
 	// Refused inside the card: the files are shown below it.
 	env.Sharkfin.SetRefuseMedia(true)
 	post(http.StatusCreated)
 	check(2, []any{
-		map[string]any{"id": "A", "label": "Still"},
-		map[string]any{"id": "B", "label": "Cut"},
-		map[string]any{"id": "C", "label": "Neither"},
+		map[string]any{"id": "A", "allow_note": true, "label": "Still"},
+		map[string]any{"id": "B", "allow_note": true, "label": "Cut"},
+		map[string]any{"id": "C", "allow_note": true, "requires_note": true, "label": "Neither"},
 	})
 
 	// Files of options count toward the limit; nothing is uploaded.
