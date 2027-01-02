@@ -567,6 +567,32 @@ describe('quick view discussion', () => {
     expect(drawer.querySelector('void-compose-input')!.getAttribute('value')).toBe('unsent');
   });
 
+  it('keeps the phone drawer above the keyboard, and stops following it once closed', async () => {
+    phone();
+    const view = Object.assign(new EventTarget(), { scale: 1, height: window.innerHeight, offsetTop: 0 });
+    const add = vi.spyOn(view, 'addEventListener');
+    const remove = vi.spyOn(view, 'removeEventListener');
+    vi.stubGlobal('visualViewport', view);
+    routes();
+    await mount();
+    const drawer = q('void-drawer[data-drawer="discussion"]')!;
+    const covered = () => drawer.style.getPropertyValue('--flow-qv-keyboard');
+    expect(covered()).toBe('0px');
+    expect(add.mock.calls.map(([type]) => type)).toEqual(['resize', 'scroll']);
+    expect(remove).not.toHaveBeenCalled();
+
+    view.height -= 300;
+    view.dispatchEvent(new Event('resize'));
+    expect(covered()).toBe('300px');
+
+    open(null);
+    // The very listeners that were added, or removing them does nothing.
+    expect(remove.mock.calls).toEqual(add.mock.calls);
+    view.height -= 100;
+    view.dispatchEvent(new Event('resize'));
+    expect(covered()).toBe('300px');
+  });
+
   it('leaves room for one button beside the menu on a phone', async () => {
     phone();
     routes();
