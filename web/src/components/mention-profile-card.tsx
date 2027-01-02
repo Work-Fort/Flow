@@ -64,6 +64,7 @@ const CSS = `
 `;
 
 const STATUS: Record<PresenceStatus, string> = { online: 'Online', away: 'Away', offline: 'Offline' };
+const AGENT_STATUS: Record<PresenceStatus, string> = { online: 'Working', away: 'Idle', offline: 'Offline' };
 
 /** The mark of what somebody is, as in Chat. */
 function TypeBadge(props: { type: string }) {
@@ -95,7 +96,7 @@ function Person(props: { profile: PersonProfile }) {
       </Show>
       <div class="flow-profile-card__status" data-status={p().status}>
         <void-status-dot status={p().status} aria-hidden="true"></void-status-dot>
-        <span>{STATUS[p().status]}</span>
+        <span>{(p().type === 'agent' ? AGENT_STATUS : STATUS)[p().status]}</span>
         <Show when={p().workItem}>
           <span class="flow-profile-card__work-item">{p().workItem}</span>
         </Show>

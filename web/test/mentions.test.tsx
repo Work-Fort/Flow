@@ -174,7 +174,7 @@ describe('TestMarkdownMentionJourney', () => {
   const SEEN = '2026-12-30T10:00:00Z';
   const people: [string, string, Chat, string[], string[]][] = [
     ['a person', 'sam', { '/api/v1/presence/sam': { body: { username: 'sam', type: 'user', online: true, state: 'idle', last_seen: SEEN } } }, ['sam', 'user', 'Away', 'Last seen'], ['Holds', 'Model', 'Harness']],
-    ['an agent', 'dev', { '/api/v1/presence/dev': { body: { username: 'dev', type: 'agent', online: true, state: 'working', work_item: 'wi_9' } } }, ['dev', 'Agent', 'Online', 'wi_9'], ['Last seen']],
+    ['an agent', 'dev', { '/api/v1/presence/dev': { body: { username: 'dev', type: 'agent', online: true, state: 'working', work_item: 'wi_9' } } }, ['dev', 'Agent', 'Working', 'wi_9'], ['Online', 'Last seen']],
     ['a held role', 'hive', { '/api/v1/presence/hive': { body: { username: 'hive-lead', type: 'agent', resolved_handle: 'hive' } } }, ['hive-lead', 'Agent', 'Holds @hive', 'Offline'], []],
     ['a role nobody holds', 'design', { '/api/v1/handles/design': { body: { slug: 'design', mode: 'exclusive' } } }, ['@design', 'Nobody holds this role right now'], ['Offline']],
     ['a group', 'team', { '/api/v1/handles/team': { body: { slug: 'team', mode: 'broadcast', members: ['ann', 'bob'] } } }, ['@team', 'Group', '2 members'], ['ann', 'Offline']],
