@@ -138,10 +138,11 @@ func (s *S3Store) do(req *http.Request) (*http.Response, error) {
 	return s.client.Do(req)
 }
 
-// Put uploads the object; size must be known.
+// Put uploads the object. One of unknown size (-1) goes up in parts, each of which is
+// kept in memory meanwhile.
 func (s *S3Store) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) error {
 	if size < 0 {
-		return errors.New("media s3: upload size unknown")
+		return s.putUnsized(ctx, key, r, contentType)
 	}
 	req, err := s.request(ctx, http.MethodPut, key, r)
 	if err != nil {

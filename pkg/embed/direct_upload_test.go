@@ -1135,7 +1135,7 @@ func TestUploadsWithoutDirectStorage(t *testing.T) {
 			t.Parallel()
 			f := &uploadFlow{dsn: filepath.Join(t.TempDir(), "flow.db"), bucket: s3test.New(t), quota: newQuota(uploadQuota)}
 			cfg := embed.Config{FortID: "fort", DatabaseDSN: f.dsn, RequireAuth: true, RequirePolicy: true, PolicyContent: uploadPolicy(),
-				DataDir: t.TempDir(), MediaQuota: f.quota, MediaSweepInterval: 50 * time.Millisecond}
+				DataDir: t.TempDir(), MediaSigningSecret: strings.Repeat("s", 32), MediaQuota: f.quota, MediaSweepInterval: 50 * time.Millisecond}
 			change(&cfg, f.bucket)
 			m, err := embed.Start(t.Context(), cfg)
 			if err != nil {

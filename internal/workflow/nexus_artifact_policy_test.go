@@ -6,11 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Flow/internal/domain"
+	"github.com/Work-Fort/Flow/internal/media"
 )
 
 // zipBytes is a small zip archive, which is also what an APK looks like to
@@ -354,6 +357,61 @@ func TestNexusArtifacts_AttachToWorkItem(t *testing.T) {
 	if atts, _ := g.store.ListWorkItemAttachments(ctx, g.item.ID); len(atts) != 0 {
 		t.Fatalf("attached without the flag: %+v", atts)
 	}
+}
+
+// A work item that takes no more files doesn't keep an artifact from the chat.
+func TestNexusArtifacts_ItemRefusesChatTakes(t *testing.T) {
+	for name, content := range map[string][]byte{"small": []byte("all tests passed\n"), "large": bytes.Repeat([]byte("a line of a log\n"), 1<<6)} {
+		t.Run(name, func(t *testing.T) {
+			f := newNexusFixture(t, policyHook(`{"attach_to_work_item":true}`))
+			withTestMedia(t, f.svc, 2<<20)
+			f.svc.media.Store = refusingStore{f.svc.media.Store}
+			run := f.runArtifacts(t, map[string][]byte{"report.txt": content})
+			if !slices.Equal(run.attached, []string{"report.txt"}) || strings.Contains(run.notice.Content, "(on the work item)") {
+				t.Errorf("chat attached = %v, notice = %q", run.attached, run.notice.Content)
+			}
+			for _, got := range f.chat.uploads {
+				if !bytes.Equal(got, content) {
+					t.Errorf("the chat got %d bytes, want %d", len(got), len(content))
+				}
+			}
+			if list, err := f.store.ListWorkItemAttachments(context.Background(), f.item.ID); err != nil || len(list) != 0 {
+				t.Errorf("attachments = %v, %v", list, err)
+			}
+		})
+	}
+}
+
+// An artifact that is read to its end only after the copy was given up keeps no change
+// of the settings out.
+func TestNexusArtifacts_LateReadAdmitsNothing(t *testing.T) {
+	f := newNexusFixture(t, policyHook(`{}`))
+	content := bytes.Repeat([]byte("x"), 1000) // more than is read ahead
+	art := f.nexus.artifact("job-1", "a.txt", content)
+	for _, late := range []bool{false, true} {
+		src, err := f.svc.openNexusArtifact(t.Context(), nexusArtifactCopy{jobID: "job-1", artifact: art})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if late {
+			src.close()
+		}
+		if got, err := io.ReadAll(src); (err != nil) != late || (len(got) == len(content)) == late {
+			t.Errorf("late %v: read %d bytes, %v", late, len(got), err)
+		}
+		src.close()
+		if len(src.closers) != 0 {
+			t.Errorf("late %v: %d left to close", late, len(src.closers))
+		}
+	}
+}
+
+// refusingStore reads a part of each file, and refuses it then.
+type refusingStore struct{ media.Store }
+
+func (refusingStore) Put(_ context.Context, _ string, r io.Reader, _ int64, _ string) error {
+	_, _ = io.CopyN(io.Discard, r, 10)
+	return errors.New("the store is full")
 }
 
 // Flow stores its copy of an artifact, from the moment it is made until it is

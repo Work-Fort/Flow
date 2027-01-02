@@ -5,8 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -96,9 +99,13 @@ func (s *minimalBotStore) UpdateBot(_ context.Context, b *domain.Bot) error {
 
 func newBotTestMux(t *testing.T, store domain.Store) *http.ServeMux {
 	t.Helper()
+	return newBotTestMuxIn(store, t.TempDir())
+}
+
+// newBotTestMuxIn has Flow write key files to keysDir, or none if it is empty.
+func newBotTestMuxIn(store domain.Store, keysDir string) *http.ServeMux {
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("test", "1.0.0"))
-	keysDir := t.TempDir()
 	registerProjectRoutes(api, store, keysDir, nil, true, nil)
 	registerBotKeyRoutes(api, store, keysDir, nil)
 	return mux
@@ -439,3 +446,53 @@ func (s *minimalBotStore) LatestGateSubject(context.Context, string, string) (*d
 }
 
 func (*minimalBotStore) LatestNotificationID(context.Context) (int64, error) { return 0, nil }
+
+// Keys are also written to files if there is a directory for them, and only then.
+func TestBotKeyFiles(t *testing.T) {
+	for _, withDir := range []bool{true, false} {
+		t.Run(fmt.Sprintf("directory %v", withDir), func(t *testing.T) {
+			t.Chdir(t.TempDir()) // where a path without a directory would end up
+			dir := ""
+			if withDir {
+				dir = filepath.Join(t.TempDir(), "keys")
+			}
+			store := &minimalBotStore{minimalFakeStore: minimalFakeStore{
+				projects: []*domain.Project{{ID: "prj_1", Name: "flow", ChannelName: "#flow", VocabularyID: "voc_1"}},
+			}}
+			mux := newBotTestMuxIn(store, dir)
+			for _, c := range []struct {
+				path   string
+				status int
+			}{{"/v1/projects/prj_1/bot", http.StatusCreated}, {"/v1/projects/prj_1/bot/rotate-key", http.StatusOK}} {
+				rr := postJSON2(mux, c.path, map[string]any{})
+				var body struct {
+					Key string `json:"plaintext_api_key"`
+				}
+				if err := json.NewDecoder(rr.Body).Decode(&body); err != nil || rr.Code != c.status || body.Key == "" {
+					t.Fatalf("POST %s = %d, %v", c.path, rr.Code, err)
+				}
+				if store.bots[0].APIKeyHash != flowauth.HashKey(body.Key) {
+					t.Errorf("POST %s: the stored hash isn't that of the key", c.path)
+				}
+				if withDir {
+					if got, err := os.ReadFile(filepath.Join(dir, store.bots[0].ID)); err != nil || string(got) != body.Key {
+						t.Errorf("POST %s: key file = %q, %v", c.path, got, err)
+					}
+				}
+			}
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, "/v1/projects/prj_1/bot", nil))
+			if rr.Code != http.StatusNoContent || len(store.bots) != 0 {
+				t.Errorf("delete = %d, left %v", rr.Code, store.bots)
+			}
+			for _, d := range []string{".", dir} {
+				if d == "" {
+					continue
+				}
+				if left, err := os.ReadDir(d); err != nil || len(left) != 0 {
+					t.Errorf("files in %s: %v, %v", d, left, err)
+				}
+			}
+		})
+	}
+}

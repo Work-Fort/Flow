@@ -23,6 +23,8 @@ const (
 	// A presigned URL is only ever for a key below the first.
 	pendingPrefix = "flow/pending/"
 	blobPrefix    = "flow/blobs/"
+	// transitPrefix is for files that only pass through the storage.
+	transitPrefix = "flow/transit/"
 
 	// uploadURLTTL is how long a presigned PUT can be started.
 	uploadURLTTL = 15 * time.Minute

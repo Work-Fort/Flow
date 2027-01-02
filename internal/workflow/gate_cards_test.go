@@ -74,7 +74,7 @@ func (c *gateChat) DownloadAttachment(_ context.Context, id string) (*domain.Cha
 	body := "data-" + id
 	size := int64(len(body))
 	if strings.HasSuffix(id, "_stream") {
-		size = -1 // unknown: spooled before the upload
+		size = -1 // unknown: measured before the upload
 	}
 	if id == "att_video" {
 		return &domain.ChatAttachmentFile{Body: io.NopCloser(strings.NewReader(body)), Filename: id + ".mp4", ContentType: "video/mp4", Size: size}, nil

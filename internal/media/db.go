@@ -18,9 +18,6 @@ type DBStore struct{ db domain.MediaObjectStore }
 // NewDBStore returns a store on db.
 func NewDBStore(db domain.MediaObjectStore) *DBStore { return &DBStore{db: db} }
 
-// AcceptsUnknownSize reports that Put takes a body of unknown size (-1).
-func (s *DBStore) AcceptsUnknownSize() bool { return true }
-
 // Put stores the object part by part. It can only be read once it is complete.
 func (s *DBStore) Put(ctx context.Context, key string, r io.Reader, size int64, _ string) error {
 	if key == "" {
