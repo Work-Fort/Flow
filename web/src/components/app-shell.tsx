@@ -29,6 +29,7 @@ import { isPlainClick } from './primitives/item-link';
 import { ProjectDetail } from './project-detail';
 import { ProjectList } from './project-list';
 import { ProjectWizard } from './project-wizard';
+import { ShareView } from './share-view';
 import { SettingsView } from './settings-view';
 import { TemplateSetup } from './template-setup';
 import { WorkItemDetail } from './work-item-detail';
@@ -131,6 +132,10 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
   // The project wizard, and the setup it shows once one runs.
   const [wizard, setWizard] = createSignal<{ runId?: string } | null>(null);
 
+  // The workflow that is being shared, and the page of it.
+  const [share, setShare] = createSignal<Pick<FlowNavigationTarget, 'templateId' | 'sharePage' | 'shareText' | 'instanceId'>>({});
+  const shareTemplate = createMemo(() => share().templateId);
+
   const base = () => `${props.fort ? `/forts/${encodeURIComponent(props.fort)}` : ''}/flow`;
   const itemHref = (wi: Pick<WorkItem, 'id'>) => `${base()}/work-items/${encodeURIComponent(wi.id)}`;
   const projectScope = (): MilestoneScope | null => {
@@ -155,6 +160,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       }
       case 'boards':
         return setupTemplate() ? { screen: s, setupTemplate: setupTemplate()! } : { screen: s, boardQuery: boardQuery() };
+      case 'share':
+        return { screen: s, ...share() };
       case 'milestones': {
         const v = milestoneView();
         const scope = v.scope ?? projectScope();
@@ -239,6 +246,12 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       setSetupTemplate(target.setupTemplate ?? null);
       return;
     }
+    if (target.screen === 'share') {
+      openWorkItem(null);
+      const { templateId, sharePage, shareText, instanceId } = target;
+      setShare({ templateId, sharePage, shareText, instanceId });
+      return;
+    }
     if (target.screen === 'work-items') {
       setBoard(!!target.board);
       setSelectedInstanceId(target.instanceId ?? null);
@@ -316,8 +329,8 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
       ? `${base()}/inbox`
       : formatFlowRoute(base(), board() ? { screen: 'work-items', board: true, instanceId: selectedInstanceId() ?? undefined } : { screen: 'work-items' });
   const detailBackLabel = () => (detailFrom() === 'inbox' ? 'Action Queue' : board() ? 'Board' : 'All Issues');
-  // A board belongs to "Boards", although its route is under /work-items.
-  const navScreen = (): Screen => (screen() === 'work-items' && board() ? 'boards' : screen());
+  // A board belongs to "Boards", although its route is under /work-items. So does sharing one.
+  const navScreen = (): Screen => (screen() === 'share' || (screen() === 'work-items' && board()) ? 'boards' : screen());
   const queueShown = () => screen() === 'inbox' || (screen() === 'work-items' && !board() && !selectedWorkItemId());
 
   onSettled(() => {
@@ -483,6 +496,21 @@ export function AppShell(props: { connected: boolean; route?: string; fort?: str
                 />
               )}
             </Show>
+          </Show>
+
+          <Show when={screen() === 'share' ? shareTemplate() : undefined} keyed>
+            {(templateId) => (
+              <ShareView
+                templateId={templateId}
+                instanceId={share().instanceId}
+                page={share().sharePage}
+                text={share().shareText}
+                backHref={`${base()}/boards`}
+                onBack={() => navigate('boards')}
+                pageHref={(page, text) => formatFlowRoute(base(), { screen: 'share', ...share(), sharePage: page, shareText: text })}
+                onPage={(page, text) => { applySeq++; setShare((s) => ({ ...s, sharePage: page, shareText: text })); syncUrl('push'); }}
+              />
+            )}
           </Show>
 
           <Show when={screen() === 'work-items' && (board() || selectedWorkItemId())}>

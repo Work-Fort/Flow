@@ -2592,6 +2592,21 @@ are `ImportTemplateRequest` and `ImportTemplateResponse` in Proto's
 - Texts of the hooks of an imported template take the placeholders of rules,
   such as `{{item.title}}`, and no `text/template` syntax.
 
+### Sharing a workflow
+
+`POST /v1/templates/{id}/export` answers with a template as a portable
+workflow, and with the names of people, agents, channels and repositories that
+it found in the texts. It takes `template:write`, never reads a work item and
+sends nothing anywhere. The messages are `ExportTemplateRequest` and
+`ExportTemplateResponse` in Proto's `flow/v1/template_export.proto`.
+
+The page for it is `/flow/templates/<id>/share`. The browser hands the workflow
+to the catalog itself, without credentials; Flow has none for it. What the
+person entered is kept in Flow, for them alone: `GET` and `PUT
+/v1/templates/{id}/share/{part}`, where the part is `listing` (a
+`CatalogWorkflow`), `texts` or `names` (each an `ExportTemplateRequest`).
+`GET /v1/catalog-sources` lists the catalogs that the fort approves.
+
 ### Security advisories of imported workflows
 
 Flow reads `advisories.json` of every catalog that Pylon approves: at its start,

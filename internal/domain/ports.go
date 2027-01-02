@@ -266,6 +266,7 @@ type ExternalEditStore interface {
 type Store interface {
 	TemplateStore
 	TemplateImportStore
+	ShareDraftStore
 	TemplateAdvisoryStore
 	InstanceStore
 	WorkItemStore

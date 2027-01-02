@@ -21,24 +21,48 @@ import (
 // Left is something that an export leaves out because it belongs to this fort, or because
 // no portable workflow can have it.
 type Left struct {
-	// Part is where it is, such as "hook submit_job on submit".
+	// Part is its field in the template or the instance, such as
+	// "steps[2].approval.allowed_approvers" or "rules[0]".
 	Part string
-	// Why never has the value itself.
+	// Why is a sentence that never has the value itself.
 	Why string
 }
+
+// Exported is a portable workflow with what Export left out.
+type Exported struct {
+	Bundle *flowv1.WorkflowBundle
+	Left   []Left
+	// slots are the keys of the bundle's slots, by kind and the value in this fort.
+	slots map[[2]string]string
+}
+
+// Why a part is left out.
+const (
+	whyRole      = "A role belongs to one Fort."
+	whyRoleSlot  = "A role belongs to one Fort. The workflow asks for one instead."
+	whyPeople    = "People and agents belong to one Fort."
+	whyAgentSlot = "An agent belongs to one Fort. The workflow asks for one instead."
+	whyConnected = "Connections to other services belong to one Fort."
+	whyBoards    = "Other boards belong to one Fort."
+	whyMark      = "The protected mark belongs to one Fort."
+	whyOff       = "It is turned off."
+	whyRefused   = "No shared workflow can have this."
+	whyInstance  = "It acts on another board of this Fort."
+	whyComputed  = "It works out its target from a template."
+)
 
 // Export makes a portable workflow of t and the rules that go with it. It never reads
 // work items, and never has an ID or a name of this fort: a role, agent, channel or job
 // becomes a slot, and the rest is left out and listed. It fails if what remains isn't a
 // valid portable workflow, rather than weaken a gate or guard to make it one.
-func (c Checker) Export(t *domain.WorkflowTemplate, rules []domain.InstanceRule) (*flowv1.WorkflowBundle, []Left, error) {
+func (c Checker) Export(t *domain.WorkflowTemplate, rules []domain.InstanceRule) (*Exported, error) {
 	x := &export{t: t, slots: map[[2]string]*flowv1.WorkflowBundleSlot{}, steps: map[string]string{}, transitions: map[string]string{}}
 	b := &flowv1.WorkflowBundle{SchemaVersion: 1, Key: t.Key, Name: t.Name, Description: t.Description}
 	if len(t.RoleMappings) > 0 {
-		x.leave("role_mappings", "they name roles of this fort")
+		x.leave("role_mappings", whyRole)
 	}
 	if t.Protected {
-		x.leave("protected", "the mark is of this fort")
+		x.leave("protected", whyMark)
 	}
 	steps := slices.Clone(t.Steps)
 	slices.SortStableFunc(steps, func(a, b domain.Step) int { return cmp.Compare(a.Position, b.Position) })
@@ -46,36 +70,41 @@ func (c Checker) Export(t *domain.WorkflowTemplate, rules []domain.InstanceRule)
 	for _, s := range steps {
 		x.steps[s.ID] = uniqueKey(s.Key, s.Name, "step", taken)
 	}
-	for _, s := range steps {
-		b.Steps = append(b.Steps, x.step(s))
+	for i, s := range steps {
+		b.Steps = append(b.Steps, x.step(s, fmt.Sprintf("steps[%d]", i)))
 	}
 	taken = map[string]bool{}
-	for _, tr := range t.Transitions {
+	for i, tr := range t.Transitions {
 		key := uniqueKey(tr.Key, tr.Name, "transition", taken)
 		x.transitions[tr.ID] = key
+		if tr.RequiredRoleID != "" {
+			x.leave(fmt.Sprintf("transitions[%d].required_role_id", i), whyRoleSlot)
+		}
 		b.Transitions = append(b.Transitions, &flowv1.WorkflowBundleTransition{
 			Key: key, Name: tr.Name, FromStep: x.steps[tr.FromStepID], ToStep: x.steps[tr.ToStepID], Guard: tr.Guard,
 			RequiredRoleSlot: x.slot("role", tr.RequiredRoleID, "Role for "+cmp.Or(tr.Name, key)),
 		})
 	}
-	for _, h := range t.IntegrationHooks {
-		if out, why := x.hook(h); why != "" {
-			x.leave(x.hookName(h), why)
+	for i, h := range t.IntegrationHooks {
+		at := fmt.Sprintf("integration_hooks[%d]", i)
+		if out, why := x.hook(h, at); why != "" {
+			x.leave(at, why)
 		} else {
-			b.Hooks = append(b.Hooks, out)
+			b.Hooks, x.hooksAt = append(b.Hooks, out), append(x.hooksAt, at)
 		}
 	}
 	for i := range rules {
-		if out, why := x.rule(&rules[i]); why != "" {
-			x.leave("rule "+rules[i].Key, why)
+		at := fmt.Sprintf("rules[%d]", i)
+		if out, why := x.rule(&rules[i], at); why != "" {
+			x.leave(at, why)
 		} else {
-			b.StarterRules = append(b.StarterRules, out)
+			b.StarterRules, x.rulesAt = append(b.StarterRules, out), append(x.rulesAt, at)
 		}
 	}
 	if len(t.UIConfig) > 0 && !domain.IsJSONNull(t.UIConfig) {
 		var ui flowv1.WorkflowUIConfig
 		if err := protojson.Unmarshal(t.UIConfig, &ui); err != nil {
-			x.leave("ui_config", "it has settings that a portable workflow can't have")
+			x.leave("ui_config", whyRefused)
 		} else {
 			b.UiConfig = &ui
 		}
@@ -87,14 +116,30 @@ func (c Checker) Export(t *domain.WorkflowTemplate, rules []domain.InstanceRule)
 		problems = c.Check(b)
 	}
 	if len(problems) > 0 {
-		errs := make([]error, len(problems))
-		for i, p := range problems {
-			errs[i] = p
-		}
-		return nil, x.left, fmt.Errorf("%w: the workflow can't be shared: %w", domain.ErrValidation, errors.Join(errs...))
+		return nil, &Invalid{Problems: problems}
 	}
-	return b, x.left, nil
+	slots := map[[2]string]string{}
+	for id, s := range x.slots {
+		if slices.Contains(b.Slots, s) {
+			slots[id] = s.Key
+		}
+	}
+	return &Exported{Bundle: b, Left: x.left, slots: slots}, nil
 }
+
+// Invalid is why a template can't be a portable workflow. The problems can quote the
+// template.
+type Invalid struct{ Problems []Problem }
+
+func (e *Invalid) Error() string {
+	errs := make([]error, len(e.Problems))
+	for i, p := range e.Problems {
+		errs[i] = p
+	}
+	return "the workflow can't be shared: " + errors.Join(errs...).Error()
+}
+
+func (e *Invalid) Unwrap() error { return domain.ErrValidation }
 
 type export struct {
 	t                  *domain.WorkflowTemplate
@@ -102,6 +147,8 @@ type export struct {
 	slots              map[[2]string]*flowv1.WorkflowBundleSlot // by kind and the value here
 	order              []*flowv1.WorkflowBundleSlot
 	steps, transitions map[string]string // keys by ID
+	// hooksAt and rulesAt are where the hooks and rules of the bundle are from.
+	hooksAt, rulesAt []string
 }
 
 func (x *export) leave(part, why string) { x.left = append(x.left, Left{Part: part, Why: why}) }
@@ -149,14 +196,17 @@ func (x *export) slotFor(kind, value, label string) string {
 	return x.slots[id].Key
 }
 
-func (x *export) step(s domain.Step) *flowv1.WorkflowBundleStep {
+func (x *export) step(s domain.Step, at string) *flowv1.WorkflowBundleStep {
 	out := &flowv1.WorkflowBundleStep{Key: x.steps[s.ID], Name: s.Name, Type: string(s.Type)}
 	name := cmp.Or(s.Name, out.Key)
 	if a := s.Approval; a != nil && s.Type == domain.StepTypeGate {
 		role := a.ApproverRoleID
+		if role != "" {
+			x.leave(at+".approval.approver_role_id", whyRoleSlot)
+		}
 		if len(a.AllowedApprovers) > 0 {
-			x.leave("step "+out.Key+" allowed_approvers", "they are people of this fort; a role to choose takes their place")
-			role = cmp.Or(role, "allowed_approvers of "+s.ID)
+			x.leave(at+".approval.allowed_approvers", whyPeople)
+			role = cmp.Or(role, namedApprovers(s.ID))
 		}
 		out.Approval = &flowv1.WorkflowBundleApproval{
 			Mode: string(a.Mode), RequiredApprovers: uint32(max(a.RequiredApprovers, 0)), ApproverRoleSlot: x.slot("role", role, "Approvers of "+name), //nolint:gosec // Check refuses a huge one
@@ -167,11 +217,14 @@ func (x *export) step(s domain.Step) *flowv1.WorkflowBundleStep {
 			if a.Subject.Kind == domain.GateKindWorkItemContent {
 				out.Approval.SubjectKind = a.Subject.Kind
 			} else {
-				x.leave("step "+out.Key+" approval subject", "it names a target of this fort")
+				x.leave(at+".approval.subject", whyConnected)
 			}
 		}
 	}
 	if w := s.TimedWake; w != nil {
+		if w.AgentID != "" {
+			x.leave(at+".timed_wake.agent_id", whyAgentSlot)
+		}
 		out.TimedWake = &flowv1.WorkflowBundleTimedWake{
 			AtField: w.AtField, DefaultTimeUtc: w.DefaultTimeUTC, AgentSlot: x.slot("agent", w.AgentID, "Agent to wake at "+name),
 			Prompt: cmp.Or(strings.TrimSpace(w.Prompt), domain.DefaultTimedWakePrompt), OnlyInStep: w.OnlyInStep,
@@ -180,9 +233,8 @@ func (x *export) step(s domain.Step) *flowv1.WorkflowBundleStep {
 	return out
 }
 
-func (x *export) hookName(h domain.IntegrationHook) string {
-	return "hook " + h.Action + " on " + x.transitions[h.TransitionID]
-}
+// namedApprovers stands for the allowed approvers of a step without a role.
+func namedApprovers(stepID string) string { return "allowed_approvers of " + stepID }
 
 // forgeDefaults is the adapter that "git-forge" means for an action.
 var forgeDefaults = map[string]string{
@@ -190,15 +242,16 @@ var forgeDefaults = map[string]string{
 }
 
 // hook returns the portable form of h, or why it has none.
-func (x *export) hook(h domain.IntegrationHook) (*flowv1.WorkflowBundleHook, string) {
+func (x *export) hook(h domain.IntegrationHook, at string) (*flowv1.WorkflowBundleHook, string) {
 	out := &flowv1.WorkflowBundleHook{Transition: x.transitions[h.TransitionID], AdapterType: h.AdapterType, Action: h.Action}
-	if h.Event != "" && h.Event != "on_transition" {
-		return nil, "it runs on another event than a transition"
+	// Nothing reads the event: every hook runs on its transition, and "transition" is also in use.
+	if !slices.Contains([]string{"", "on_transition", "transition"}, h.Event) {
+		return nil, whyRefused
 	}
 	var cfg map[string]json.RawMessage
 	if len(h.Config) > 0 {
 		if err := json.Unmarshal(h.Config, &cfg); err != nil {
-			return nil, "its settings can't be read"
+			return nil, whyRefused
 		}
 	}
 	text := func(name string) string {
@@ -212,12 +265,12 @@ func (x *export) hook(h domain.IntegrationHook) (*flowv1.WorkflowBundleHook, str
 			adapter = text("adapter")
 		}
 		if def := forgeDefaults[h.Action]; def != "" && adapter != "" && adapter != def {
-			return nil, "it names a forge of this fort"
+			return nil, whyConnected
 		}
 		out.AdapterType = "git-forge"
 	}
 	if _, ok := hookFields[out.AdapterType+" "+out.Action]; !ok {
-		return nil, "no portable workflow can have it"
+		return nil, whyRefused
 	}
 	known := []string{}
 	switch h.Action {
@@ -233,11 +286,11 @@ func (x *export) hook(h domain.IntegrationHook) (*flowv1.WorkflowBundleHook, str
 		out.JobSlot = x.slotFor("job", h.ID, "Job for "+out.Transition)
 	}
 	if out.Text != "" && checkPlaceholders(out.Text, true) != nil {
-		return nil, "its text has more than simple placeholders about the item"
+		return nil, whyRefused
 	}
 	for name := range cfg {
 		if !slices.Contains(known, name) {
-			x.leave(x.hookName(h)+" settings", "they are of this fort")
+			x.leave(at+".config", whyConnected)
 			break
 		}
 	}
@@ -245,17 +298,17 @@ func (x *export) hook(h domain.IntegrationHook) (*flowv1.WorkflowBundleHook, str
 }
 
 // rule returns the portable form of r, or why it has none.
-func (x *export) rule(r *domain.InstanceRule) (*flowv1.WorkflowBundleRule, string) {
+func (x *export) rule(r *domain.InstanceRule, at string) (*flowv1.WorkflowBundleRule, string) {
 	if r.Disabled {
-		return nil, "it is turned off"
+		return nil, whyOff
 	}
 	out := &flowv1.WorkflowBundleRule{
 		Key: r.Key, On: r.On, Schedule: r.Schedule, When: r.When, Vars: r.Vars, FailureNotice: r.FailureNotice,
 		Cooldown: r.Cooldown, After: r.After, Floor: uint32(max(r.Floor, 0)), //nolint:gosec // Check refuses a huge one
 	}
-	for _, a := range r.Do {
+	for i, a := range r.Do {
 		act := &flowv1.WorkflowBundleRuleAction{Optional: a.Optional}
-		if why := x.action(&a, act, r.Key); why != "" {
+		if why := x.action(&a, act, fmt.Sprintf("%s.do[%d]", at, i)); why != "" {
 			return nil, why
 		}
 		out.Actions = append(out.Actions, act)
@@ -263,12 +316,7 @@ func (x *export) rule(r *domain.InstanceRule) (*flowv1.WorkflowBundleRule, strin
 	return out, ""
 }
 
-const (
-	whyInstance = "it acts on another instance of this fort"
-	whyComputed = "it works out its target from a template"
-)
-
-func (x *export) action(a *domain.RuleAction, out *flowv1.WorkflowBundleRuleAction, rule string) string {
+func (x *export) action(a *domain.RuleAction, out *flowv1.WorkflowBundleRuleAction, at string) string {
 	transition := func(ref string) string { return cmp.Or(x.transitions[ref], ref) }
 	computed := func(refs ...string) bool {
 		return slices.ContainsFunc(refs, func(s string) bool { return strings.Contains(s, "{{") })
@@ -301,7 +349,7 @@ func (x *export) action(a *domain.RuleAction, out *flowv1.WorkflowBundleRuleActi
 		}
 		post := &flowv1.WorkflowBundlePost{ChannelSlot: x.slotFor("channel", strings.TrimSpace(a.Post.Channel), "Channel for updates"), Text: a.Post.Text}
 		if a.Post.Mentions == nil {
-			x.leave("rule "+rule+" mentions", "whom the instance mentions is a setting of this fort")
+			x.leave(at+".post.mentions", whyPeople)
 		}
 		for _, m := range a.Post.Mentions {
 			if s := x.slot("agent", strings.TrimPrefix(strings.TrimSpace(m), "@"), "Agent to mention"); s != "" {
@@ -313,7 +361,7 @@ func (x *export) action(a *domain.RuleAction, out *flowv1.WorkflowBundleRuleActi
 		from, to := a.Link.From, a.Link.To
 		for _, ref := range []string{from, to} {
 			if !slices.Contains([]string{"", domain.RuleItemSource, domain.RuleItemCreated}, ref) {
-				return "it links a work item of this fort"
+				return whyInstance
 			}
 		}
 		out.Kind = &flowv1.WorkflowBundleRuleAction_Link{Link: &flowv1.WorkflowBundleLinkItems{From: from, To: to, Type: a.Link.Type}}
@@ -323,7 +371,7 @@ func (x *export) action(a *domain.RuleAction, out *flowv1.WorkflowBundleRuleActi
 			return whyComputed
 		}
 		if len(g.For) > 0 || len(g.AttachmentIDs) > 0 || len(g.ItemAttachmentIDs) > 0 {
-			x.leave("rule "+rule+" gate_card", "whom the card is for and its attachments are of this fort; the gate still decides who may answer")
+			x.leave(at+".gate_card.for", whyPeople)
 		}
 		card := &flowv1.WorkflowBundleGateCard{
 			ChannelSlot: x.slotFor("channel", strings.TrimSpace(g.Channel), "Channel for updates"), Question: g.Question,
@@ -346,7 +394,7 @@ func (x *export) action(a *domain.RuleAction, out *flowv1.WorkflowBundleRuleActi
 			AgentSlot: x.slot("agent", a.Wake.AgentID, "Agent to wake"), Prompt: a.Wake.Prompt,
 		}}
 	default:
-		return "it has an action that no portable workflow can have"
+		return whyRefused
 	}
 	return ""
 }
@@ -385,7 +433,7 @@ var inPart = regexp.MustCompile(`^(hooks|starter_rules)\[(\d+)\]|^(ui_config)\b`
 // dropRefused leaves out the hooks, rules and view that Check refuses. Steps, gates and
 // transitions are never dropped: the workflow would mean something else.
 func (x *export) dropRefused(b *flowv1.WorkflowBundle, problems []Problem) bool {
-	hooks, rules, ui := map[int]string{}, map[int]string{}, false
+	hooks, rules, ui := map[int]bool{}, map[int]bool{}, false
 	for _, p := range problems {
 		m := inPart.FindStringSubmatch(p.Location)
 		if m == nil {
@@ -396,32 +444,32 @@ func (x *export) dropRefused(b *flowv1.WorkflowBundle, problems []Problem) bool 
 		case m[3] != "":
 			ui = true
 		case m[1] == "hooks":
-			hooks[i] = p.Location
+			hooks[i] = true
 		default:
-			rules[i] = p.Location
+			rules[i] = true
 		}
 	}
-	// The locations say where; the messages could quote a value.
+	// The reason is the same for all: the problems could quote a value.
 	var keptHooks []*flowv1.WorkflowBundleHook
 	for i, h := range b.Hooks {
-		if hooks[i] == "" {
+		if !hooks[i] {
 			keptHooks = append(keptHooks, h)
 			continue
 		}
-		x.leave("hook "+h.Action+" on "+h.Transition, "a portable workflow can't have "+hooks[i])
+		x.leave(x.hooksAt[i], whyRefused)
 	}
 	var keptRules []*flowv1.WorkflowBundleRule
 	for i, r := range b.StarterRules {
-		if rules[i] == "" {
+		if !rules[i] {
 			keptRules = append(keptRules, r)
 			continue
 		}
-		x.leave("rule "+r.Key, "a portable workflow can't have "+rules[i])
+		x.leave(x.rulesAt[i], whyRefused)
 	}
 	b.Hooks, b.StarterRules = keptHooks, keptRules
 	if ui {
 		b.UiConfig = nil
-		x.leave("ui_config", "it has settings that a portable workflow can't have")
+		x.leave("ui_config", whyRefused)
 	}
 	return ui || len(hooks) > 0 || len(rules) > 0
 }
