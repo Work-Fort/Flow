@@ -58,6 +58,22 @@ function nested(v: unknown, depth: number): JSX.Element {
   );
 }
 
+/** A value that needs the full width: text as Markdown, lists and objects as lists. */
+export function WideValue(props: { name: string; value: unknown }) {
+  const links = () => (props.name === 'action_urls' ? actionLinks({ action_urls: props.value }) : []);
+  return (
+    <Show when={typeof props.value !== 'string'} fallback={<Markdown text={props.value as string} />}>
+      <void-prose compact width="full">
+        {links().length > 0 && links().length === (props.value as unknown[]).length ? (
+          <ul>{links().map((l) => <li><a href={l.url} target="_blank" rel="noopener noreferrer">{l.label}</a></li>)}</ul>
+        ) : (
+          nested(props.value, 0)
+        )}
+      </void-prose>
+    </Show>
+  );
+}
+
 export function ItemFields(props: Props) {
   const entries = createMemo((): Entry[] => {
     const fields = props.fields ?? {};
@@ -81,20 +97,6 @@ export function ItemFields(props: Props) {
     const list = props.directory?.principals;
     return e.key === 'requester' || list?.some((p) => p.principal === e.value) ? assigneeLabel(list, e.value) : null;
   };
-
-  function wideValue(e: Entry): JSX.Element {
-    if (typeof e.value === 'string') return <Markdown text={e.value} />;
-    const links = e.key === 'action_urls' ? actionLinks({ action_urls: e.value }) : [];
-    return (
-      <void-prose compact width="full">
-        {links.length > 0 && links.length === (e.value as unknown[]).length ? (
-          <ul>{links.map((l) => <li><a href={l.url} target="_blank" rel="noopener noreferrer">{l.label}</a></li>)}</ul>
-        ) : (
-          nested(e.value, 0)
-        )}
-      </void-prose>
-    );
-  }
 
   return (
     <Show when={shown().length > 0}>
@@ -125,7 +127,7 @@ export function ItemFields(props: Props) {
                 {(e) => (
                   <div data-read-field={e.key}>
                     <dt>{e.label}</dt>
-                    <dd style={{ 'overflow-wrap': 'anywhere' }}>{wideValue(e)}</dd>
+                    <dd style={{ 'overflow-wrap': 'anywhere' }}><WideValue name={e.key} value={e.value} /></dd>
                   </div>
                 )}
               </For>

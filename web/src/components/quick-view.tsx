@@ -36,7 +36,7 @@ import { PriorityLabel } from './priority-label';
 import { ItemID } from './primitives/item-id';
 import { isPlainClick } from './primitives/item-link';
 import { OverflowMenu } from './primitives/overflow-menu';
-import { StandardBlocks, type BlockContext } from './quick-view-blocks';
+import { QuickViewBlocks, type BlockContext } from './quick-view-blocks';
 import { NARROW, QUICK_VIEW_CSS } from './quick-view-styles';
 
 interface Props {
@@ -141,6 +141,8 @@ function ItemWindow(props: WindowProps) {
   const [item, { mutate: setItem, refetch: refetchItem }] = createResource(() => workItemsAPI.get(id));
   const [instance] = createResource(() => item()?.instance_id, fetchInstance);
   const [template] = createResource(() => instance()?.template_id, fetchTemplate);
+  /** The workflow chooses what the middle shows; one that cannot be read gets the standard view. */
+  const layoutKnown = () => !!template() || !!instance.error || !!template.error;
   const draft = itemDraft(id);
   const [error, setError] = createSignal('');
   const narrow = createMediaQuery(NARROW);
@@ -448,8 +450,8 @@ function ItemWindow(props: WindowProps) {
               <void-banner-description>Failed to load {id}: {errorText(item.error)}</void-banner-description>
             </void-banner>
           </Show>
-          <Show when={!item() && item.loading}><void-skeleton shape="text" /></Show>
-          <Show when={item()}><StandardBlocks ctx={ctx} /></Show>
+          <Show when={item() ? !layoutKnown() : item.loading}><void-skeleton shape="text" /></Show>
+          <Show when={item() && layoutKnown()}><QuickViewBlocks ctx={ctx} /></Show>
         </div>
         <Show when={!narrow()}>
           <aside class="flow-qv-side" aria-label="Discussion">

@@ -16,6 +16,33 @@ export interface FieldHint {
   required?: boolean;
 }
 
+/** A value of the strip at the top of the quick view. */
+export interface QuickViewFact {
+  key: string;
+  label?: string;
+}
+
+export const QUICK_VIEW_BLOCK_TYPES = ['text', 'pictures', 'checklist', 'progress', 'files', 'links', 'response'] as const;
+export type QuickViewBlockType = (typeof QUICK_VIEW_BLOCK_TYPES)[number];
+
+/** One part of the quick view's middle, in the order given. */
+export interface QuickViewBlock {
+  type: QuickViewBlockType;
+  /** What `text`, `checklist` and `progress` show: `description` or a `fields` key. */
+  key?: string;
+  label?: string;
+  /** The value of `progress` that means done. Without it a number is a percentage. */
+  max?: number;
+}
+
+/** What the quick view shows; a part left out is the standard one. */
+export interface QuickViewConfig {
+  facts?: QuickViewFact[];
+  blocks?: QuickViewBlock[];
+}
+
+export const MAX_QUICK_VIEW_FACTS = 4;
+
 export interface UIConfig {
   default_view?: string;
   views?: string[];
@@ -23,6 +50,7 @@ export interface UIConfig {
   table_columns?: string[];
   collapsed_steps?: string[];
   field_hints?: FieldHint[];
+  quick_view?: QuickViewConfig;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -72,6 +100,41 @@ export function parseFieldHints(raw: unknown): FieldHint[] | undefined {
   return out;
 }
 
+const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
+/** Blocks about the item as a whole: a second one would only repeat the first. */
+const ONCE: readonly QuickViewBlockType[] = ['pictures', 'files', 'links', 'response'];
+
+/** Parses `quick_view`. Entries it does not know are left out, and a part without any entry is not set. */
+export function parseQuickView(raw: unknown): QuickViewConfig | undefined {
+  if (!isRecord(raw)) return undefined;
+  const facts: QuickViewFact[] = [];
+  for (const entry of Array.isArray(raw.facts) ? raw.facts : []) {
+    const obj: Record<string, unknown> = isRecord(entry) ? entry : { key: entry };
+    const key = text(obj.key);
+    if (key && !facts.some((f) => f.key === key)) facts.push({ key, label: text(obj.label) });
+  }
+  const blocks: QuickViewBlock[] = [];
+  for (const entry of Array.isArray(raw.blocks) ? raw.blocks : []) {
+    const obj: Record<string, unknown> = isRecord(entry) ? entry : { type: entry };
+    const type = QUICK_VIEW_BLOCK_TYPES.find((t) => t === obj.type);
+    if (!type) continue;
+    const label = text(obj.label);
+    if (ONCE.includes(type)) {
+      if (!blocks.some((b) => b.type === type)) blocks.push({ type, label });
+      continue;
+    }
+    const key = text(obj.key);
+    if (!key) continue;
+    const max = type === 'progress' && typeof obj.max === 'number' && obj.max > 0 ? obj.max : undefined;
+    blocks.push({ type, key, label, max });
+  }
+  const out: QuickViewConfig = {};
+  if (facts.length > 0) out.facts = facts.slice(0, MAX_QUICK_VIEW_FACTS);
+  if (blocks.length > 0) out.blocks = blocks;
+  return out.facts || out.blocks ? out : undefined;
+}
+
 /** Parses an opaque ui_config value; anything malformed yields `{}`. */
 export function parseUIConfig(raw: unknown): UIConfig {
   let value = raw;
@@ -95,6 +158,8 @@ export function parseUIConfig(raw: unknown): UIConfig {
   if (collapsed) cfg.collapsed_steps = collapsed;
   const hints = parseFieldHints(value.field_hints);
   if (hints) cfg.field_hints = hints;
+  const quickView = parseQuickView(value.quick_view);
+  if (quickView) cfg.quick_view = quickView;
   return cfg;
 }
 

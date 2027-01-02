@@ -37,6 +37,48 @@ describe('parseUIConfig', () => {
   });
 });
 
+describe('quick_view', () => {
+  const parse = (quick_view: unknown) => parseUIConfig({ quick_view }).quick_view;
+
+  it('keeps at most four facts, by key or with a label', () => {
+    expect(parse({ facts: ['assignee', { key: ' starts_on ', label: 'Starts' }, 'assignee', 3, { label: 'x' }, 'a', 'b', 'c'] })).toEqual({
+      facts: [{ key: 'assignee' }, { key: 'starts_on', label: 'Starts' }, { key: 'a' }, { key: 'b' }],
+    });
+  });
+
+  it('keeps the blocks in order, without unknown, incomplete and repeated ones', () => {
+    expect(
+      parse({
+        blocks: [
+          'response',
+          { type: 'text' },
+          { type: 'text', key: 'description', label: 'What is wrong' },
+          { type: 'text', key: 'cause' },
+          { type: 'iframe', key: 'x' },
+          { type: 'progress', key: 'tasks', max: -1 },
+          { type: 'progress', key: 'boxes', max: 12 },
+          'response',
+        ],
+      })
+    ).toEqual({
+      blocks: [
+        { type: 'response' },
+        { type: 'text', key: 'description', label: 'What is wrong' },
+        { type: 'text', key: 'cause' },
+        { type: 'progress', key: 'tasks' },
+        { type: 'progress', key: 'boxes', max: 12 },
+      ],
+    });
+  });
+
+  it('is not set when nothing in it is usable, so the template or the standard view applies', () => {
+    for (const bad of [null, 'x', [], {}, { facts: [], blocks: [] }, { facts: 'assignee', blocks: [{ type: 'nope' }] }]) expect(parse(bad)).toBeUndefined();
+    const template = parseUIConfig({ quick_view: { facts: ['team'] } });
+    expect(mergeUIConfig(parseUIConfig({ quick_view: {} }), template).quick_view).toEqual({ facts: [{ key: 'team' }] });
+    expect(mergeUIConfig(parseUIConfig({ quick_view: { blocks: ['files'] } }), template).quick_view).toEqual({ blocks: [{ type: 'files' }] });
+  });
+});
+
 describe('resolveView precedence (#flow#4448)', () => {
   const base = { instance: {}, template: {}, stepCount: 3, isRegistered: registered(['kanban', 'list']) };
 

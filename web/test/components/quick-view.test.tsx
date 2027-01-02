@@ -89,6 +89,11 @@ interface Opts {
   approvals?: unknown[];
   attachments?: unknown[];
   gate?: () => unknown;
+  /** `ui_config` of the template and the instance. */
+  ui?: unknown;
+  instanceUI?: unknown;
+  /** The template cannot be read. */
+  noTemplate?: boolean;
   /** Answers a move instead of making it. */
   refuse?: (c: Call) => { status: number; body: unknown } | undefined;
 }
@@ -97,8 +102,8 @@ function routes(opts: Opts = {}) {
   let current = opts.item ?? item();
   return mockFetch((c) => {
     const path = c.url.split('?')[0].replace(/^\/v1\//, '');
-    if (path === 'instances/ins_q') return { body: { id: 'ins_q', template_id: 'tpl_q', project_id: 'prj_1', name: 'Flow development', status: 'active' } };
-    if (path === 'templates/tpl_q') return { body: template };
+    if (path === 'instances/ins_q') return { body: { id: 'ins_q', template_id: 'tpl_q', project_id: 'prj_1', name: 'Flow development', status: 'active', ui_config: opts.instanceUI } };
+    if (path === 'templates/tpl_q') return opts.noTemplate ? { status: 403, body: { detail: 'no' } } : { body: { ...template, ui_config: opts.ui } };
     const m = path.match(/^items\/(wi_\d)(?:\/(.+))?$/);
     if (!m) return undefined;
     if (!m[2]) {
@@ -462,6 +467,115 @@ describe('quick view content', () => {
     await tick();
     expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ assigned_agent_id: 'agt_dev', expected_updated_at: '2026-12-18T10:00:00Z' });
     expect(changed).toBe(1);
+  });
+});
+
+describe('quick view content chosen by the workflow', () => {
+  const blocks = () => all('[data-block]').map((b) => b.dataset.block);
+  const heads = () => all('.flow-qv-block > h3').map((h) => h.textContent);
+  const facts = () => all('[data-fact]').map((f) => [f.querySelector('dt')!.textContent, f.querySelector('dd')!.textContent]);
+  const file = (n: number, content_type: string) => ({
+    id: `att_${n}`, work_item_id: 'wi_1', filename: `file-${n}`, content_type, size_bytes: 2000, source: 'upload', created_at: '2026-12-18T10:00:00Z', url: `/media/att_${n}`,
+  });
+  const tasks = [{ text: 'Contract signed', done: true, note: 'sub-kaz' }, { text: 'Laptop set up', note: 'Due Monday' }];
+
+  it('shows its facts and blocks in its order, and the rest of the window as always', async () => {
+    routes({
+      ui: {
+        field_hints: { team: { type: 'string', label: 'Group' } },
+        quick_view: {
+          facts: [{ key: 'starts_on', label: 'Starts' }, 'team', { key: 'guide' }, 'remote'],
+          blocks: [
+            { type: 'progress', key: 'tasks' },
+            { type: 'checklist', key: 'tasks', label: 'Before the first day' },
+            { type: 'text', key: 'description', label: 'About' },
+            { type: 'text', key: 'missing' },
+            'links',
+            'pictures',
+            'files',
+            'response',
+          ],
+        },
+      },
+      item: item({ fields: { ...item().fields, starts_on: '2027-01-04', team: 'Support', guide: 'agt_dev', remote: true, tasks } }),
+      attachments: [file(1, 'image/png'), file(2, 'application/pdf')],
+      comments: [comment(1)],
+    });
+    await mount();
+    expect(facts()).toEqual([['Starts', expect.stringMatching(/Jan 4/)], ['Group', 'Support'], ['Guide', 'Flow Dev'], ['Remote', 'Yes']]);
+    expect(blocks()).toEqual(['facts', 'progress', 'checklist', 'text', 'links', 'pictures', 'files', 'response']);
+    expect(heads()).toEqual(['1 of 2 done', 'Before the first day', 'About', 'Links', 'Pictures', 'Files', 'Response']);
+    const bar = q('[data-block="progress"] void-progress')!;
+    expect([bar.getAttribute('value'), bar.getAttribute('max')]).toEqual(['1', '2']);
+    expect(all('[data-task]').map((t) => [t.dataset.task, t.querySelector('svg')!.getAttribute('aria-label'), t.textContent])).toEqual([
+      ['done', 'Done', 'Contract signedKaz Walker'],
+      ['open', 'Not done', 'Laptop set upDue Monday'],
+    ]);
+    // Each file shows once, and no link is left out for want of a fact.
+    expect(all('[data-block="pictures"] [data-attachment]').map((a) => a.dataset.attachment)).toEqual(['att_1']);
+    expect(all('[data-block="files"] [data-attachment]').map((a) => a.dataset.attachment)).toEqual(['att_2']);
+    expect(all('[data-block="links"] a').map((a) => a.textContent)).toEqual(['Runbook', 'Plan']);
+
+    expect(q('void-dialog-title')!.textContent).toBe('Rotate the key');
+    expect(q('[data-testid="quick-view-step"]')!.textContent).toBe('In progress');
+    expect(moves().map((m) => m.label)).toEqual(['Return to triage', 'Ready for review']);
+    expect(q('[data-comment="cmt_1"]')).not.toBeNull();
+  });
+
+  it('keeps the standard blocks with its own facts, and the standard facts with its own blocks', async () => {
+    routes({ ui: { quick_view: { facts: ['assignee', 'ticket'] } } });
+    await mount();
+    expect(all('[data-fact] dt').map((d) => d.textContent)).toEqual(['Assignee', 'Ticket']);
+    expect(blocks()).toEqual(['facts', 'instructions', 'description', 'fields', 'links', 'response']);
+    expect(all('[data-block="links"] a')).toHaveLength(2);
+    unmount();
+
+    routes({ ui: { quick_view: { blocks: [{ type: 'text', key: 'description' }, 'links'] } } });
+    await mount();
+    expect(all('[data-fact] dt').map((d) => d.textContent)).toEqual(['Assignee', 'Asked by', 'Due', 'Link']);
+    expect(blocks()).toEqual(['facts', 'text', 'links']);
+    expect(all('[data-block="links"] a').map((a) => a.textContent)).toEqual(['Plan']);
+  });
+
+  it('prefers the view of the instance over that of the template', async () => {
+    routes({ ui: { quick_view: { blocks: ['links'] } }, instanceUI: { quick_view: { blocks: ['response'] } } });
+    await mount();
+    expect(blocks()).toEqual(['facts', 'response']);
+  });
+
+  it('names a percentage, which says little by itself', async () => {
+    routes({ ui: { quick_view: { blocks: [{ type: 'progress', key: 'coverage' }] } }, item: item({ fields: { coverage: 40 } }) });
+    await mount();
+    expect(heads()).toEqual(['Coverage']);
+    expect(q('[data-block="progress"]')!.textContent).toContain('40%');
+  });
+
+  it('always shows what a gate approves', async () => {
+    routes({
+      ui: { quick_view: { blocks: [{ type: 'text', key: 'description' }] } },
+      item: item({ current_step_id: 'stp_review', fields: {} }),
+      gate: () => ({ can_approve: true, subject: { kind: 'release', ref: 'c'.repeat(40), digest: 'a'.repeat(64), details: [{ key: 'app', label: 'App', value: 'docs' }] } }),
+    });
+    await mount();
+    await tick(40);
+    expect(blocks()).toEqual(['facts', 'gate-subject', 'text']);
+  });
+
+  it('sends the response it was given a name for', async () => {
+    const calls = routes({ ui: { quick_view: { blocks: [{ type: 'response', label: 'Your answer' }] } } });
+    await mount();
+    expect(heads()).toEqual(['Your answer']);
+    input(q('void-textarea[name="response"]'), 'Yes');
+    click(q('void-button[data-transition="trn_ready"]'));
+    await tick();
+    expect(calls.find((c) => c.method === 'PATCH')!.body).toMatchObject({ fields_patch: { response: 'Yes' } });
+  });
+
+  it('shows the standard view when the workflow cannot be read', async () => {
+    routes({ noTemplate: true });
+    await mount();
+    expect(blocks()).toContain('description');
+    expect(q('.flow-qv-main void-skeleton')).toBeNull();
   });
 });
 

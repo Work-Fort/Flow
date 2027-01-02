@@ -135,6 +135,15 @@ void-dialog-body.flow-qv-body[data-discussion="hidden"] { grid-template-columns:
 .flow-qv-assignee .void-combobox-input:hover { background: var(--void-color-bg-hover); }
 
 .flow-qv-tags, .flow-qv-links { display: flex; flex-wrap: wrap; gap: var(--void-space-2) var(--void-space-5); margin: 0; padding: 0; list-style: none; }
+.flow-qv-checklist { margin: 0; padding: 0; list-style: none; }
+.flow-qv-checklist li { display: flex; align-items: center; gap: var(--void-space-3); min-block-size: 2.75rem; padding-block: var(--void-space-2); }
+.flow-qv-checklist li + li { border-block-start: 1px solid var(--void-color-border); }
+.flow-qv-checklist li > span { min-inline-size: 0; overflow-wrap: anywhere; }
+.flow-qv-checklist svg { flex: none; stroke: var(--void-color-text-muted); stroke-width: 1.5; }
+.flow-qv-checklist [data-task="done"] circle { fill: var(--void-color-success); stroke: none; }
+.flow-qv-checklist [data-task="done"] path { stroke: var(--void-color-page); stroke-width: 2; }
+.flow-qv-checklist li > .flow-qv-checklist-note { flex: none; max-inline-size: 40%; margin-inline-start: auto; color: var(--void-color-text-secondary); font-size: var(--void-text-sm); text-align: end; }
+
 /* Pictures of any shape on even cards. */
 .flow-qv-main void-image { inline-size: 100%; max-inline-size: 100%; }
 .flow-qv-main void-image img { inline-size: 100%; aspect-ratio: 16 / 9; object-fit: contain; }
