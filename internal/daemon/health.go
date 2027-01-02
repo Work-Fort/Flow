@@ -131,8 +131,11 @@ func (h *HealthService) WatchLoops(l *liveness.Loops) {
 // StartPeriodic runs the periodic checks at once and then on the given interval
 // until ctx is cancelled. The checks run side by side, each with a timeout, and
 // a check that is still running is not started again, so one slow dependency
-// delays no other result.
+// delays no other result. It returns after the last check has ended: until then
+// a check may use the database, which the caller closes next.
 func (h *HealthService) StartPeriodic(ctx context.Context, interval time.Duration) {
+	var running sync.WaitGroup
+	defer running.Wait()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -140,7 +143,7 @@ func (h *HealthService) StartPeriodic(ctx context.Context, interval time.Duratio
 		checks := append([]registeredCheck(nil), h.periodic...)
 		h.mu.RUnlock()
 		for _, c := range checks {
-			go h.run(ctx, c)
+			running.Go(func() { h.run(ctx, c) })
 		}
 		select {
 		case <-ctx.Done():

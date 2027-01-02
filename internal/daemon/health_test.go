@@ -121,6 +121,35 @@ func TestHealthSlowDependencyDelaysNothing(t *testing.T) {
 	})
 }
 
+// TestHealthStopWaitsForChecks checks that StartPeriodic returns only after a check
+// that was running when ctx ended: the database is closed next.
+func TestHealthStopWaitsForChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		h := NewHealthService()
+		release, stopped := make(chan struct{}), make(chan struct{})
+		h.RegisterBackgroundCheck("db", func(context.Context) CheckResult {
+			<-release
+			return CheckResult{Severity: SeverityOK}
+		})
+		go func() {
+			defer close(stopped)
+			h.StartPeriodic(ctx, time.Minute)
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case <-stopped:
+			t.Error("StartPeriodic returned while a check was running")
+		default:
+		}
+		close(release)
+		<-stopped
+	})
+}
+
 func TestHealthLoops(t *testing.T) {
 	now := time.Now()
 	loops := liveness.NewWithClock(func() time.Time { return now })
