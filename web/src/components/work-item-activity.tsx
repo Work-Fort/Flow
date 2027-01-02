@@ -12,7 +12,7 @@ import { initials, mediaKind, splitTimestamps } from '../lib/media';
 import type { toneColor } from '../lib/step-tone';
 import { openSharkfin, sharkfinLabel, type TimelineEntry } from '../lib/timeline';
 import { reactionMessage } from '../lib/sharkfin-reactions';
-import type { Comment, SharkfinLink } from '../stores/media';
+import type { Attachment, Comment, SharkfinLink } from '../stores/media';
 import { principalName, type PrincipalDirectory } from '../stores/principals';
 import { CommentReactions } from './comment-reactions';
 import { Markdown } from './markdown';
@@ -196,30 +196,49 @@ export function CommentContent(p: { act: ItemActivity; c: Comment; row: () => HT
   );
 }
 
+interface ItemFilesProps {
+  act: ItemActivity;
+  itemId: string;
+  readOnly?: boolean;
+  keepFiles?: boolean;
+  /** Shows only these of the item's files, and no gallery when there are none. */
+  only?: (a: Attachment) => boolean;
+  /** Another gallery of the item tells whether its files load. */
+  quiet?: boolean;
+  /** They are pictures to look at: only a name below each. */
+  pictures?: boolean;
+}
+
 /** The item's files, as a gallery. */
-export function ItemFiles(p: { act: ItemActivity; itemId: string; readOnly?: boolean; keepFiles?: boolean }) {
+export function ItemFiles(p: ItemFilesProps) {
   const act = () => p.act;
+  const shown = createMemo(() => {
+    const all = act().attachments();
+    return p.only ? all?.filter(p.only) : all;
+  });
   return (
     <>
-      <Show when={act().attachments.error && !act().attachments()}>
+      <Show when={!p.quiet && act().attachments.error && !act().attachments()}>
         <void-banner color="error">
           <void-banner-description>Could not load attachments: {errorText(act().attachments.error)}</void-banner-description>
         </void-banner>
       </Show>
-      <Show when={act().refreshError()}>
+      <Show when={!p.quiet && act().refreshError()}>
         <void-banner color="warning">
           <void-banner-description>{act().refreshError()}</void-banner-description>
         </void-banner>
       </Show>
-      <Show when={act().attachments()} fallback={<Show when={act().attachments.loading}><void-skeleton shape="text" /></Show>}>
+      <Show when={!p.quiet && !act().attachments() && act().attachments.loading}><void-skeleton shape="text" /></Show>
+      <Show when={shown() && (!p.only || shown()!.length > 0)}>
         <MediaGallery
           itemId={p.itemId}
-          attachments={act().attachments()!}
+          attachments={shown()!}
           controller={act().controller}
           onExpire={act().expire}
           onCapture={p.readOnly ? undefined : act().insert}
           onDelete={p.readOnly || p.keepFiles ? undefined : act().deleteAttachment}
           disabled={act().sending()}
+          pictures={p.pictures}
         />
       </Show>
     </>

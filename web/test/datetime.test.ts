@@ -74,6 +74,7 @@ describe('formatShortDate', () => {
 
   it('passes unparseable and empty input through', () => {
     expect(formatShortDate('soon', opts)).toBe('soon');
+    expect(formatShortDate('2026-12-20', { ...opts, timeZone: 'UTC', weekday: true })).toBe('Sun, Dec 20');
     expect(formatShortDate(undefined, opts)).toBe('');
   });
 });

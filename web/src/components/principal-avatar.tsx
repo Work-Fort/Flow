@@ -22,7 +22,7 @@ export function PrincipalAvatar(props: { name: string; size?: string }) {
         // Dark enough for white initials in both colour schemes.
         background: `oklch(0.45 0.13 ${hue(props.name)})`,
         color: '#fff',
-        ...(props.size ? { 'inline-size': props.size, 'block-size': props.size, 'font-size': '0.625rem' } : {}),
+        ...(props.size ? { 'inline-size': props.size, 'block-size': props.size, 'font-size': `calc(${props.size} * 5 / 12)` } : {}),
       }}
     ></void-avatar>
   );

@@ -70,6 +70,8 @@ interface GalleryProps {
   onCapture?: (timestamp: string) => void;
   onDelete?: (id: string) => Promise<void>;
   disabled?: boolean;
+  /** Pictures to look at: each fills its card, with only its name below. */
+  pictures?: boolean;
 }
 
 export function MediaGallery(props: GalleryProps) {
@@ -147,7 +149,7 @@ export function MediaGallery(props: GalleryProps) {
                 const kind = mediaKind(content_type);
                 onCleanup(() => props.controller.unregister(id));
                 return (
-                  <void-card variant="bordered" data-attachment={a().id} data-kind={kind}>
+                  <void-card variant="bordered" padding={props.pictures ? 'none' : undefined} data-picture={props.pictures ? '' : undefined} data-attachment={a().id} data-kind={kind}>
                     <void-card-body>
                       <void-stack gap="tight">
                         <Show when={kind === 'image'}>
@@ -199,10 +201,10 @@ export function MediaGallery(props: GalleryProps) {
                             </void-player-header>
                           </void-player>
                         </Show>
-                        <void-actions style={{ 'flex-wrap': 'nowrap', 'align-items': 'start' }}>
+                        <void-actions style={{ 'flex-wrap': 'nowrap', 'align-items': props.pictures ? 'center' : 'start' }}>
                           <void-row-text style={{ flex: '1', 'min-inline-size': '0', 'overflow-wrap': 'anywhere' }}>
                             <span data-filename="">{a().filename}</span>
-                            <span data-void-type="caption">{origin(a())} {formatBytes(a().size_bytes)}</span>
+                            <Show when={!props.pictures}><span data-void-type="caption">{origin(a())} {formatBytes(a().size_bytes)}</span></Show>
                           </void-row-text>
                           <FileMenu id={a().id} name={a().filename} />
                         </void-actions>

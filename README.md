@@ -2958,6 +2958,48 @@ template; the backend never inspects them):
 | `table_columns` | Columns of the list view (`title`, `step`, `priority`, `assigned_agent_id`, `created_at`, `updated_at`, or a `fields` key). |
 | `collapsed_steps` | Step IDs or keys whose board lanes start collapsed. |
 | `field_hints` | Typed editors for `fields` keys: a map `{"requirements": {"type": "string_list"}}` or a list of `{key, type, label?, description?, options?}`; `type` is `string`, `string_list`, `enum`, `boolean`, `number` or `markdown`. Other keys remain editable as inferred types or raw JSON. |
+| `quick_view` | What the middle of the quick view shows: `{person?, facts?, blocks?}`, see below. |
+
+`quick_view` chooses the content of the window that opens from the action
+queue. Its header, status, moves and discussion are the same for every
+workflow, and so is the box that says what a gate approves.
+
+```json
+{
+  "quick_view": {
+    "person": {"name": "full_name", "role": "job"},
+    "facts": [{"key": "starts_on", "label": "Starts"}, "team", "assignee", "link"],
+    "blocks": [
+      {"type": "text", "key": "description", "label": "What is wrong"},
+      {"type": "pictures"},
+      {"type": "progress", "key": "tasks"},
+      {"type": "checklist", "key": "tasks", "label": "Before the first day"},
+      {"type": "files"},
+      {"type": "links"},
+      {"type": "response"}
+    ]
+  }
+}
+```
+
+- `person`: whom the item is about, above the facts: `{name, role?}`, both keys
+  as in `facts`. Without a value for `name` it is left out.
+- `facts`: up to 4, each a key or `{key, label?}`. A key is `assignee`, `link`
+  (the item's first link), another key that `table_columns` takes, or a
+  `fields` key. Without `facts`: `assignee`, `requester`, `due_at`, `link`.
+- `blocks`: in the order shown, each `{type, key?, label?}` or only the type. A
+  block with nothing to show is left out. Without `blocks`: the instructions,
+  description, other fields, files, links and response.
+- `text`, `checklist` and `progress` need a `key`: `description` or a `fields`
+  key. They can be used more than once, the other types once.
+- `checklist` reads the `- [x]` lines of a text, or a list of strings (`[x] `
+  in front means done) and `{text, done?, note?}` objects. It is read-only.
+- `progress` reads a checklist, `{done, total}`, or a number: a percentage, or
+  a count when the block has a `max`.
+- `pictures` shows the attached pictures, and `files` then only the other files.
+- Entries that are not valid are ignored. Like every key, the `quick_view` of an
+  instance replaces the one of its template as a whole.
+- A `fields` key that no fact or block names shows only on the item's full page.
 
 The view in use is, in order: the user's last choice (kept in the
 browser per instance), then `instance.ui_config.default_view`, then
