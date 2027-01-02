@@ -413,7 +413,7 @@ export function ActionQueue(props: Props) {
   }
 
   /** One row of a plain list, as on the phone: the title, and the rest in one line. */
-  const lineRow = (entry: SearchEntry, facts: string[]) => (
+  const lineRow = (entry: SearchEntry, facts: () => string[]) => (
     <li
       data-item={entry.id}
       onClick={(e: MouseEvent) => {
@@ -423,7 +423,7 @@ export function ActionQueue(props: Props) {
       <div>
         <span class="flow-aq-title">{titleLink(entry)}</span>
         <span data-void-type="caption">
-          {facts.filter(Boolean).join(', ')}
+          {facts().filter(Boolean).join(', ')}
         </span>
         {note(entry)}
       </div>
@@ -433,9 +433,9 @@ export function ActionQueue(props: Props) {
     </li>
   );
   const project = (entry: SearchEntry) => entry.projectName || entry.projectId;
-  const phoneRow = (entry: SearchEntry) => lineRow(entry, [project(entry), entry.status || entry.currentStepId, dated(entry) ? dueLabel(entry) : '']);
+  const phoneRow = (entry: SearchEntry) => lineRow(entry, () => [project(entry), entry.status || entry.currentStepId, dated(entry) ? dueLabel(entry) : '']);
   /** One row of the group "Blocked", whose heading says the step but no day. */
-  const blockedRow = (entry: SearchEntry) => lineRow(entry, [project(entry), dueDay(entry.dueAt)]);
+  const blockedRow = (entry: SearchEntry) => lineRow(entry, () => [project(entry), dueDay(entry.dueAt)]);
 
   const heading = (s: Section) => (
     <>
