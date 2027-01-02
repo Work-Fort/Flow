@@ -7,14 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/infra/evaluators"
+	"github.com/Work-Fort/Flow/internal/infra/sharkfin"
 	"github.com/Work-Fort/Flow/internal/infra/sqlite"
 )
 
@@ -550,6 +555,139 @@ func TestAnswerGateCard_StaleStep(t *testing.T) {
 	}
 	if len(f.approvals(t, w.ID)) != 1 {
 		t.Fatal("stale answer was recorded")
+	}
+}
+
+func TestCreateGateCard_ClosesReplacedInChat(t *testing.T) {
+	ctx := context.Background()
+	f := newGateCardFixture(t)
+	chat := &resolvingChat{gateChat: f.chat}
+	f.svc.WithChat(chat)
+	w := f.item(t, "wi_1", "")
+	other := f.item(t, "wi_2", "")
+	post := func(id, actor string) *domain.GateCard {
+		t.Helper()
+		card, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: id, Actor: actor})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return card
+	}
+	post(other.ID, "show-lead")
+	first := post(w.ID, "show-lead")
+	if res := chat.resolutions(); len(res) != 0 {
+		t.Fatalf("closed without a replacement: %+v", res)
+	}
+
+	second := post(w.ID, "@Show-Lead")
+	want := domain.ChatQuestionResolution{
+		Channel: "show", Seq: first.QuestionSeq, MessageID: first.QuestionMessageID,
+		Summary: fmt.Sprintf("Superseded by #show#%d", second.QuestionSeq), ResolvedBy: "show-lead", Silent: true, Source: GateCardSourceFlow,
+	}
+	if res := chat.resolutions(); len(res) != 1 || !reflect.DeepEqual(res[0], want) {
+		t.Fatalf("resolutions = %+v, want %+v", res, want)
+	}
+
+	// Chat fails: the new card is posted all the same, and the audit says so.
+	// Only the card that was open is closed, not the one replaced before.
+	chat.resolveE = errors.New("sharkfin down")
+	third := post(w.ID, "")
+	res := chat.resolutions()
+	if len(res) != 2 || res[1].MessageID != second.QuestionMessageID || res[1].ResolvedBy != GateCardSourceFlow {
+		t.Fatalf("resolutions = %+v", res)
+	}
+	cards, err := f.svc.ListGateCards(ctx, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := map[string]string{}
+	for _, c := range cards {
+		status[c.ID] = c.Status
+	}
+	if len(cards) != 3 || status[first.ID] != domain.GateCardSuperseded || status[second.ID] != domain.GateCardSuperseded || status[third.ID] != domain.GateCardOpen {
+		t.Fatalf("statuses = %v", status)
+	}
+	failed := 0
+	for _, ev := range f.audits(t, domain.AuditEventGateCardPosted) {
+		if strings.Contains(string(ev.Payload), `"chat_error":"sharkfin down"`) {
+			failed++
+			if !strings.Contains(string(ev.Payload), third.ID) {
+				t.Errorf("chat_error on the wrong event: %s", ev.Payload)
+			}
+		}
+	}
+	if failed != 1 {
+		t.Errorf("%d events with chat_error, want 1", failed)
+	}
+}
+
+// sharkfinResolvingChat closes question cards with the Sharkfin adapter.
+type sharkfinResolvingChat struct {
+	*gateChat
+	sharkfin *sharkfin.Adapter
+}
+
+func (c *sharkfinResolvingChat) ResolveQuestion(ctx context.Context, r domain.ChatQuestionResolution) error {
+	return c.sharkfin.ResolveQuestion(ctx, r)
+}
+
+// Sharkfin answers 409 for a card that is already resolved.
+func TestCreateGateCard_ReplacedAlreadyResolvedInSharkfin(t *testing.T) {
+	ctx := context.Background()
+	f := newGateCardFixture(t)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		http.Error(w, "already resolved", http.StatusConflict)
+	}))
+	defer srv.Close()
+	f.svc.WithChat(&sharkfinResolvingChat{gateChat: f.chat, sharkfin: sharkfin.New(srv.URL, "token")})
+	w := f.item(t, "wi_1", "")
+	for range 2 {
+		if _, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("%d calls to Sharkfin, want 1", calls.Load())
+	}
+	for _, ev := range f.audits(t, domain.AuditEventGateCardPosted) {
+		if strings.Contains(string(ev.Payload), "chat_error") {
+			t.Fatalf("409 reported as an error: %s", ev.Payload)
+		}
+	}
+}
+
+// movingChat moves the item while its card is being posted.
+type movingChat struct {
+	*resolvingChat
+	move func()
+}
+
+func (c *movingChat) AskQuestion(ctx context.Context, q domain.ChatQuestion) (int64, int64, error) {
+	c.move()
+	return c.resolvingChat.AskQuestion(ctx, q)
+}
+
+func TestCreateGateCard_ItemLeftWhilePosting(t *testing.T) {
+	ctx := context.Background()
+	f := newGateCardFixture(t)
+	w := f.item(t, "wi_1", "")
+	chat := &movingChat{resolvingChat: &resolvingChat{gateChat: f.chat}, move: func() {
+		if _, err := f.svc.ApproveItem(ctx, ApproveRequest{WorkItemID: w.ID, AgentID: "kaz", CallerID: "kaz"}); err != nil {
+			t.Error(err)
+		}
+	}}
+	f.svc.WithChat(chat)
+	card, err := f.svc.CreateGateCard(ctx, CreateGateCardRequest{WorkItemID: w.ID, Actor: "show-lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card.Status != domain.GateCardResolved {
+		t.Fatalf("card = %+v", card)
+	}
+	if res := chat.resolutions(); len(res) != 1 || res[0].MessageID != card.QuestionMessageID || !res[0].Silent || res[0].Source != GateCardSourceFlow {
+		t.Fatalf("resolutions = %+v", res)
 	}
 }
 

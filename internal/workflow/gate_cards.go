@@ -11,6 +11,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -288,6 +289,11 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	if card.QuestionMessageID, card.QuestionSeq, err = asker.AskQuestion(ctx, q); err != nil {
 		return nil, err
 	}
+	// Read before they are superseded: these are still open in chat.
+	replaced, err := s.openGateCards(ctx, w.ID, step.ID)
+	if err != nil {
+		log.Warn("open gate cards not read; replaced cards stay open in chat", "work_item", w.ID, "err", err)
+	}
 	superseded, err := s.store.SupersedeOpenGateCards(ctx, w.ID, step.ID)
 	if err != nil {
 		return nil, err
@@ -295,14 +301,67 @@ func (s *Service) CreateGateCard(ctx context.Context, req CreateGateCardRequest)
 	if err := s.store.CreateGateCard(ctx, card); err != nil {
 		return nil, err
 	}
+	payload := map[string]any{
+		"work_item_id": w.ID, "gate_card_id": card.ID, "step_id": step.ID, "channel": card.Channel,
+		"question_message_id": card.QuestionMessageID, "superseded": superseded,
+	}
+	if chatErr := s.closeReplacedGateCards(ctx, replaced, card, req.Actor); chatErr != "" {
+		payload["chat_error"] = chatErr
+	}
 	s.recordAudit(ctx, inst, domain.AuditEvent{
-		Type: domain.AuditEventGateCardPosted, AgentID: req.Actor, WorkflowID: inst.ID,
-		Payload: mustMarshalJSON(map[string]any{
-			"work_item_id": w.ID, "gate_card_id": card.ID, "step_id": step.ID, "channel": card.Channel,
-			"question_message_id": card.QuestionMessageID, "superseded": superseded,
-		}),
+		Type: domain.AuditEventGateCardPosted, AgentID: req.Actor, WorkflowID: inst.ID, Payload: mustMarshalJSON(payload),
 	})
-	return card, nil
+	return s.closeIfLeftMeanwhile(ctx, tmpl, inst, card), nil
+}
+
+// openGateCards returns the open cards of an item at a step.
+func (s *Service) openGateCards(ctx context.Context, workItemID, stepID string) ([]*domain.GateCard, error) {
+	cards, err := s.store.ListGateCardsByWorkItem(ctx, workItemID)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(cards, func(c *domain.GateCard) bool {
+		return c.Status != domain.GateCardOpen || c.StepID != stepID
+	}), nil
+}
+
+// closeReplacedGateCards closes in chat the cards that card superseded, so that
+// they no longer wait for an answer there. It returns what went wrong, if
+// anything: card is posted either way.
+func (s *Service) closeReplacedGateCards(ctx context.Context, replaced []*domain.GateCard, card *domain.GateCard, actor string) string {
+	summary := "Superseded by a newer card"
+	if card.QuestionSeq > 0 {
+		summary = "Superseded by #" + card.Channel + "#" + strconv.FormatInt(card.QuestionSeq, 10)
+	}
+	var failed []string
+	for _, old := range replaced {
+		if err := s.closeGateCardInChat(ctx, old, domain.ChatQuestionResolution{
+			Summary: summary, ResolvedBy: cmpOr(normalizeHandle(actor), GateCardSourceFlow),
+		}); err != nil {
+			failed = append(failed, err.Error())
+		}
+	}
+	return strings.Join(failed, "; ")
+}
+
+// closeIfLeftMeanwhile closes card if its item left the gate while the card was
+// being posted, which can take minutes with attachments: the move could not
+// close a card that was not stored yet. It returns the card as it is now.
+func (s *Service) closeIfLeftMeanwhile(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, card *domain.GateCard) *domain.GateCard {
+	now, err := s.store.GetWorkItem(ctx, card.WorkItemID)
+	if err != nil {
+		log.Warn("work item not read after posting its gate card", "gate_card", card.ID, "work_item", card.WorkItemID, "err", err)
+		return card
+	}
+	if now.CurrentStepID == card.StepID {
+		return card
+	}
+	// Whoever posts the card is not who moved the item.
+	s.closeLeftGateCards(withGateDecision(ctx, gateDecision{}), tmpl, inst, now, card.StepID)
+	if stored, err := s.store.GetGateCardByMessageID(ctx, card.QuestionMessageID); err == nil {
+		return stored
+	}
+	return card
 }
 
 // gateCardTags is the start of a card's question that mentions the people who
@@ -854,6 +913,25 @@ func withAnsweringGateCard(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, answeringGateCardKey{}, id)
 }
 
+// closeGateCardInChat closes a card's question in chat as r says, without a
+// reply there. A failure is logged and returned; it is nil without a chat
+// provider that closes questions.
+func (s *Service) closeGateCardInChat(ctx context.Context, card *domain.GateCard, r domain.ChatQuestionResolution) error {
+	resolver, ok := s.chat.(domain.ChatQuestionResolver)
+	if !ok {
+		return nil
+	}
+	r.Channel, r.Seq, r.MessageID = card.Channel, card.QuestionSeq, card.QuestionMessageID
+	r.Silent, r.Source = true, GateCardSourceFlow
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gateCardResolveTimeout)
+	defer cancel()
+	if err := resolver.ResolveQuestion(rctx, r); err != nil {
+		log.Warn("gate card not closed in chat", "gate_card", card.ID, "work_item", card.WorkItemID, "err", err)
+		return err
+	}
+	return nil
+}
+
 // closeLeftGateCards closes the open gate cards of an item at the step it
 // just left: in chat (Sharkfin's a2ui-resolve, so the card shows the
 // outcome and can no longer be answered) and in Flow.
@@ -873,7 +951,6 @@ func (s *Service) closeLeftGateCards(ctx context.Context, tmpl *domain.WorkflowT
 	if st := findStep(tmpl, item.CurrentStepID); st != nil {
 		toName = cmpOr(st.Name, st.Key)
 	}
-	resolver, _ := s.chat.(domain.ChatQuestionResolver)
 	for _, card := range cards {
 		if card.Status != domain.GateCardOpen || card.StepID != fromStepID || card.ID == skip {
 			continue
@@ -890,19 +967,9 @@ func (s *Service) closeLeftGateCards(ctx context.Context, tmpl *domain.WorkflowT
 			summary += " by @" + actor
 		}
 		summary += ": " + item.ID + " moved to " + toName
-		chatErr := ""
-		if resolver != nil {
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gateCardResolveTimeout)
-			err := resolver.ResolveQuestion(rctx, domain.ChatQuestionResolution{
-				Channel: card.Channel, Seq: card.QuestionSeq, MessageID: card.QuestionMessageID,
-				Summary: summary, ResolvedBy: actor, Choices: gateCardChoices(card, d), Silent: true, Source: GateCardSourceFlow,
-			})
-			cancel()
-			if err != nil {
-				chatErr = err.Error()
-				log.Warn("gate card not closed in chat", "gate_card", card.ID, "work_item", item.ID, "err", err)
-			}
-		}
+		chatErr := s.closeGateCardInChat(ctx, card, domain.ChatQuestionResolution{
+			Summary: summary, ResolvedBy: actor, Choices: gateCardChoices(card, d),
+		})
 		if err := s.store.ResolveGateCard(ctx, card.ID, 0, cmpOr(actor, GateCardSourceFlow), time.Now()); err != nil && !errors.Is(err, domain.ErrInvalidState) {
 			log.Warn("gate card not marked resolved", "gate_card", card.ID, "err", err)
 			continue
@@ -910,8 +977,8 @@ func (s *Service) closeLeftGateCards(ctx context.Context, tmpl *domain.WorkflowT
 		payload := map[string]any{"work_item_id": item.ID, "gate_card_id": card.ID, "step_id": card.StepID,
 			"to_step_id": item.CurrentStepID, "decision": d.decision, "responder": actor, "source": GateCardSourceFlow,
 			"question_message_id": card.QuestionMessageID}
-		if chatErr != "" {
-			payload["chat_error"] = chatErr
+		if chatErr != nil {
+			payload["chat_error"] = chatErr.Error()
 		}
 		s.recordAudit(ctx, inst, domain.AuditEvent{Type: domain.AuditEventGateCardResolved, AgentID: actor, WorkflowID: card.InstanceID,
 			Payload: mustMarshalJSON(payload)})
