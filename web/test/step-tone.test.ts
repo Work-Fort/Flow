@@ -15,6 +15,8 @@ describe('step tone', () => {
     expect(['todo', 'doing', 'review', 'done', 'no'].map((id) => stepTone(tpl, id))).toEqual(['neutral', 'info', 'warning', 'success', 'danger']);
     const action = { ...tpl, steps: [step('stp_ha_open', 'Open', 0)] } as unknown as Template;
     expect(stepTone(action, 'stp_ha_open')).toBe('warning');
+    const waits = { ...tpl, steps: [step('stp_ha_open', 'Open', 0), step('stp_ha_blocked', 'Blocked', 1)] } as unknown as Template;
+    expect(stepTone(waits, 'stp_ha_blocked')).toBe('danger');
   });
 
   it('is neutral while the template or the step is unknown', () => {

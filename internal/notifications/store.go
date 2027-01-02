@@ -24,6 +24,7 @@ import (
 //     its active notifications dismissed;
 //   - an item reassigned away from someone has their notifications
 //     dismissed for them;
+//   - an item at a blocked step notifies nobody: it waits for someone else;
 //   - an approval or rejection dismisses the item for the approver.
 //
 // Work items are never deleted (an instance with items cannot be deleted).
@@ -115,7 +116,7 @@ func (s *Store) dueChanged(before, after *domain.WorkItem) {
 	was, _ := domain.ItemDueAt(before.Fields)
 	is, _ := domain.ItemDueAt(after.Fields)
 	if !was.Equal(is) {
-		s.hub.Publish(&domain.Notification{Kind: KindRefresh, WorkItemID: after.ID})
+		s.hub.Publish(&domain.Notification{Kind: KindRefresh, WorkItemID: after.ID, StepID: after.CurrentStepID})
 	}
 }
 
@@ -176,6 +177,11 @@ func (s *Store) itemChanged(ctx context.Context, before, after *domain.WorkItem)
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
+	// A blocked item has no notification whose dismissal would tell the
+	// streams to count again, and counts itself once it is nearly due.
+	if domain.IsBlockedStep(after.CurrentStepID) || before != nil && domain.IsBlockedStep(before.CurrentStepID) {
+		defer s.hub.Publish(&domain.Notification{Kind: KindRefresh, WorkItemID: after.ID, StepID: domain.HumanActionBlockedStepID})
+	}
 	switch {
 	case before == nil:
 	case stepChanged:
@@ -190,7 +196,7 @@ func (s *Store) itemChanged(ctx context.Context, before, after *domain.WorkItem)
 		log.Warn("notifications: load work item context", "work_item", after.ID, "err", err)
 		return
 	}
-	if ic.step == nil || ic.terminal {
+	if ic.step == nil || ic.terminal || domain.IsBlockedStep(ic.step.ID) {
 		return
 	}
 	if assignee := strings.TrimSpace(after.AssignedAgentID); assignee != "" {

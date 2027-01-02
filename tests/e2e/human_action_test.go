@@ -120,3 +120,67 @@ func TestHumanAction_InboxRoundTrip(t *testing.T) {
 		t.Fatalf("closed = %+v", res)
 	}
 }
+
+// TestHumanAction_BlockRoundTrip blocks an item over HTTP and the CLI: a reason
+// is required and kept, the item leaves its assignee's inbox but not the other
+// lists, and unblocking brings it back.
+func TestHumanAction_BlockRoundTrip(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+	tok := env.Daemon.SignJWT("usr-kaz", "kaz", "Kaz", "user")
+	kaz := harness.NewClient(env.Daemon.BaseURL(), tok)
+
+	var inst, item struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := kaz.PostJSON("/v1/instances", map[string]any{
+		"template_id": "tpl_builtin_human_action", "team_id": "t", "name": "asks",
+	}, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: %d %s %v", status, body, err)
+	}
+	if status, body, err := kaz.PostJSON("/v1/instances/"+inst.ID+"/items", map[string]any{
+		"title": "Save the signing secret", "assigned_agent_id": "kaz",
+	}, &item); err != nil || status != http.StatusCreated {
+		t.Fatalf("create item: %d %s %v", status, body, err)
+	}
+	inbox := func(want int32) {
+		t.Helper()
+		if res := searchItems(t, kaz, "needs_my_action=true"); res.GetTotal() != want {
+			t.Fatalf("inbox = %v, want %d", res, want)
+		}
+	}
+	inbox(1)
+
+	if status, body, err := kaz.PostJSON("/v1/items/"+item.ID+"/transition", map[string]any{"transition_id": "block"}, nil); err != nil || status != http.StatusUnprocessableEntity {
+		t.Fatalf("block without a reason: %d %s %v", status, body, err)
+	}
+	inbox(1)
+
+	dir := t.TempDir()
+	tokFile := filepath.Join(dir, "tok")
+	if err := os.WriteFile(tokFile, []byte(tok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := runFlowCLI(t, env.Daemon.Binary(), dir, filepath.Join(dir, "xdg"),
+		[]string{"FLOW_URL=" + env.Daemon.BaseURL(), "FLOW_TOKEN_FILE=" + tokFile},
+		"items", "transition", item.ID, "--transition", "block", "--reason", "The webhook URL"); code != 0 {
+		t.Fatalf("flow items transition: %d %s %s", code, out, errOut)
+	}
+	inbox(0)
+	if res := searchItems(t, kaz, "assignee=me&step_id=blocked&state=open"); res.GetTotal() != 1 || res.GetItems()[0].GetStatus() != "Blocked" || res.GetItems()[0].GetActionKind() != "" {
+		t.Fatalf("blocked = %v", res)
+	}
+	var history []struct {
+		ToStepID string `json:"to_step_id"`
+		Reason   string `json:"reason"`
+	}
+	if status, body, err := kaz.GetJSON("/v1/items/"+item.ID+"/history", &history); err != nil || status != http.StatusOK ||
+		len(history) != 1 || history[0].ToStepID != "stp_ha_blocked" || history[0].Reason != "The webhook URL" {
+		t.Fatalf("history: %d %s %v", status, body, err)
+	}
+
+	if status, body, err := kaz.PostJSON("/v1/items/"+item.ID+"/transition", map[string]any{"transition_id": "unblock"}, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("unblock: %d %s %v", status, body, err)
+	}
+	inbox(1)
+}

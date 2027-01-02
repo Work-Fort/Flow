@@ -234,9 +234,9 @@ func (s *Service) requireApprovals(ctx context.Context, itemID string) error {
 }
 
 // goesForward reports whether a transition takes an item on in its work, which
-// needs the approvals it depends on. Closing it and sending it back do not.
+// needs the approvals it depends on. Closing it, sending it back and blocking it do not.
 func goesForward(tmpl *domain.WorkflowTemplate, tr *domain.Transition) bool {
-	if closesWithoutPublishing(tmpl, tr.ID) || reworksOpenPR(tmpl, tr.ID) || reworksFromReview(tmpl, tr.ID) || endsUnapproved(tmpl, tr.ToStepID) {
+	if closesWithoutPublishing(tmpl, tr.ID) || reworksOpenPR(tmpl, tr.ID) || reworksFromReview(tmpl, tr.ID) || endsUnapproved(tmpl, tr.ToStepID) || domain.IsBlockedStep(tr.ToStepID) {
 		return false
 	}
 	from, to := findStep(tmpl, tr.FromStepID), findStep(tmpl, tr.ToStepID)

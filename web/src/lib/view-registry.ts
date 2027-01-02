@@ -34,6 +34,8 @@ export interface WorkspaceViewProps {
   planning?: WorkspacePlanning;
   /** The items with an open blocker, by ID, each with what blocks it. */
   blocked?: ReadonlyMap<string, string>;
+  /** What an item at the blocked step waits for; '' when unknown. */
+  blockReason?: (itemId: string) => string;
   /** Display name of an assignee; defaults to the stored value. */
   ownerName?: (id: string) => string;
 }

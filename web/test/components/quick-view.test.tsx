@@ -24,6 +24,9 @@ const template = {
     step('stp_done', 'Done', 3),
     step('stp_closed', 'Closed', 4),
     step('stp_stuck', 'Stuck', 5),
+    step('stp_ha_blocked', 'Blocked', 6),
+    step('stp_ha_open', 'Open', 7),
+    step('stp_ha_done', 'Done', 8),
   ],
   transitions: [
     move('trn_back', 'Return to triage', 'stp_dev', 'stp_triage'),
@@ -33,10 +36,13 @@ const template = {
     move('trn_done', 'Finish', 'stp_review', 'stp_done'),
     move('trn_retry', 'Send back', 'stp_stuck', 'stp_dev'),
     move('trn_drop', 'Close Without Publishing', 'stp_stuck', 'stp_closed'),
+    move('trn_ha_block', 'Block', 'stp_ha_open', 'stp_ha_blocked'),
+    move('trn_ha_complete', 'Complete', 'stp_ha_open', 'stp_ha_done'),
   ],
   integration_hooks: [
     { id: 'hk_1', transition_id: 'trn_close', action: 'close_without_publishing' },
     { id: 'hk_2', transition_id: 'trn_drop', action: 'close_without_publishing' },
+    { id: 'hk_3', transition_id: 'trn_ha_block', action: 'require_reason' },
   ],
 };
 
@@ -374,6 +380,70 @@ describe('quick view moves', () => {
       { label: 'Send back', variant: 'outline', color: null },
       { label: 'Close Without Publishing', variant: 'outline', color: null },
     ]);
+  });
+
+  it('asks in a small window what a blocked item waits for', async () => {
+    let refused = true;
+    const calls = routes({ item: item({ current_step_id: 'stp_ha_open' }), refuse: (c) => (c.url.endsWith('/transition') && refused ? { status: 422, body: { detail: 'not now' } } : undefined) });
+    mount();
+    await tick();
+    const button = () => q('[data-transition="trn_ha_block"]')!;
+    const dialog = () => q('[data-block-dialog]')!;
+    expect(button().textContent!.trim()).toBe('Block…');
+    expect(button().getAttribute('variant')).toBe('outline');
+    expect(button().hasAttribute('color')).toBe(false);
+    expect(q('[data-transition="trn_ha_complete"]')!.getAttribute('variant')).toBe('filled');
+    expect(dialog().hasAttribute('open')).toBe(false);
+
+    click(button());
+    await tick();
+    expect(dialog().hasAttribute('open')).toBe(true);
+    expect(q('[data-testid="reason-box"]')).toBeNull();
+    expect(dialog().querySelector('void-field')!.getAttribute('label')).toBe('What are you waiting for?');
+    expect([...dialog().querySelectorAll('void-button')].map((b) => b.textContent!.trim())).toEqual(['Cancel', 'Block']);
+    const confirm = () => dialog().querySelector<HTMLElement>('[data-action="confirm-block"]')!;
+    const field = () => dialog().querySelector<HTMLElement>('void-input')!;
+    // Nothing is sent without a reason.
+    input(field(), '   ');
+    await tick();
+    expect(confirm().hasAttribute('disabled')).toBe(true);
+    field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await tick();
+    expect(posted(calls, 'transition')).toEqual([]);
+
+    // A refusal keeps the window and what was written.
+    input(field(), ' The webhook URL ');
+    await tick();
+    click(confirm());
+    await tick();
+    expect(dialog().textContent).toContain('not now');
+    expect(field().getAttribute('value')).toBe(' The webhook URL ');
+    refused = false;
+    click(confirm());
+    await tick();
+    expect(posted(calls, 'transition').at(-1)).toEqual({ transition_id: 'trn_ha_block', reason: 'The webhook URL' });
+    expect(dialog().hasAttribute('open')).toBe(false);
+  });
+
+  it('blocks nothing when its window is cancelled', async () => {
+    const calls = routes({ item: item({ current_step_id: 'stp_ha_open' }) });
+    mount();
+    await tick();
+    for (const leave of [
+      () => click(q('[data-action="cancel-block"]')),
+      () => q('[data-block-dialog]')!.dispatchEvent(new CustomEvent('void-close', { detail: { reason: 'escape' }, cancelable: true })),
+    ]) {
+      click(q('[data-transition="trn_ha_block"]'));
+      await tick();
+      input(q('[data-block-dialog] void-input'), 'half');
+      leave();
+      await tick();
+      expect(q('[data-block-dialog]')!.hasAttribute('open')).toBe(false);
+      // The quick view itself stays.
+      expect(q('void-dialog[data-quick-view]')!.hasAttribute('open')).toBe(true);
+    }
+    expect(posted(calls, 'transition')).toEqual([]);
+    expect(hasUnsentDrafts()).toBe(false);
   });
 
   it('asks for a needed reason in place, and never disables its button', async () => {

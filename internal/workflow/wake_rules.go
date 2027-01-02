@@ -142,9 +142,9 @@ func finalSteps(tmpl *domain.WorkflowTemplate) map[string]bool {
 }
 
 // activeItem reports whether an item at stepID counts as work in progress:
-// past the first step and not at a final step.
+// past the first step and not at a final or blocked step.
 func activeItem(first *domain.Step, final map[string]bool, stepID string) bool {
-	return (first == nil || stepID != first.ID) && !final[stepID]
+	return (first == nil || stepID != first.ID) && !final[stepID] && !domain.IsBlockedStep(stepID)
 }
 
 // readyPriority orders priorities, most urgent first.

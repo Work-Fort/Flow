@@ -294,6 +294,8 @@ func (t *refTemplate) boardPhase(step domain.Step) string {
 		return boardPhaseDone
 	case isInProgress(step):
 		return boardPhaseInProgress
+	case domain.IsBlockedStep(step.ID):
+		return boardPhaseOpen
 	case slices.ContainsFunc(t.ordered, isInProgress), t.ordered[0].ID == step.ID:
 		return boardPhaseOpen
 	default:

@@ -20,13 +20,16 @@ const humanAction = {
   updated_at: '2026-01-01T00:00:00Z',
   steps: [
     { id: 'stp_ha_open', template_id: HA, key: 'open', name: 'Open', type: 'task', position: 0 },
-    { id: 'stp_ha_done', template_id: HA, key: 'done', name: 'Done', type: 'task', position: 1 },
-    { id: 'stp_ha_declined', template_id: HA, key: 'declined', name: 'Declined', type: 'task', position: 2 },
+    { id: 'stp_ha_done', template_id: HA, key: 'done', name: 'Done', type: 'task', position: 2 },
+    { id: 'stp_ha_declined', template_id: HA, key: 'declined', name: 'Declined', type: 'task', position: 3 },
+    { id: 'stp_ha_blocked', template_id: HA, key: 'blocked', name: 'Blocked', type: 'task', position: 1 },
   ],
   transitions: [
     { id: 'trn_ha_complete', template_id: HA, key: 'complete', name: 'Complete', from_step_id: 'stp_ha_open', to_step_id: 'stp_ha_done' },
     { id: 'trn_ha_decline', template_id: HA, key: 'decline', name: 'Decline', from_step_id: 'stp_ha_open', to_step_id: 'stp_ha_declined' },
+    { id: 'trn_ha_block', template_id: HA, key: 'block', name: 'Block', from_step_id: 'stp_ha_open', to_step_id: 'stp_ha_blocked' },
   ],
+  integration_hooks: [{ id: 'ih_ha_block_reason', transition_id: 'trn_ha_block', action: 'require_reason' }],
 };
 
 const gated = {
@@ -110,6 +113,10 @@ interface Opts {
   within?: string;
   /** The total of a one-row count, by due_within ('all' without one). */
   counts?: Record<string, number>;
+  /** The caller's items at the blocked step, and their reasons by ID. */
+  blocked?: ReturnType<typeof entry>[];
+  blockedTotal?: number;
+  reasons?: Record<string, string>;
 }
 
 function routes(opts: Opts = {}) {
@@ -123,6 +130,17 @@ function routes(opts: Opts = {}) {
     if (path === '/v1/templates') return { body: [humanAction, gated] };
     if (path === '/v1/me/preferences') return { body: { preferences: opts.within ? { badge_due_within: opts.within } : {} } };
     if (path === '/v1/items' && opts.counts && params(c).limit === '1') return { body: { total: opts.counts[params(c).due_within ?? 'all'] } };
+    if (path === '/v1/items' && params(c).step_id === 'stp_ha_blocked') return { body: { items: opts.blocked ?? [], total: opts.blockedTotal ?? opts.blocked?.length ?? 0 } };
+    const past = path.match(/^\/v1\/items\/(\w+)\/history$/);
+    if (past && opts.reasons) {
+      const reason = opts.reasons[past[1]];
+      return reason === undefined
+        ? { status: 500, body: { detail: 'no' } }
+        : { body: [
+            { id: 'h2', to_step_id: 'stp_ha_blocked', reason, timestamp: '2026-12-19T00:00:00Z' },
+            { id: 'h1', to_step_id: 'stp_ha_blocked', reason: 'an older reason', timestamp: '2026-12-18T00:00:00Z' },
+          ] };
+    }
     if (path === '/v1/items') return { body: { ...(items.length ? { items } : {}), total: opts.total ?? items.length } };
     if (path === '/v1/instances/ins_ha') return { body: instances[0] };
     if (path === '/v1/instances/ins_dev') return { body: instances[1] };
@@ -188,7 +206,7 @@ function mount(init: { mode?: QueueMode; filters?: QueueFilters; drawer?: string
 const q = <T extends Element = HTMLElement>(sel: string) => el.querySelector(sel) as T | null;
 const allSearches = (calls: Call[]) => calls.filter((c) => c.url.startsWith('/v1/items?') || c.url === '/v1/items');
 /** The searches of the page itself, without the one-row counts of each window. */
-const searches = (calls: Call[]) => allSearches(calls).filter((c) => params(c).limit !== '1');
+const searches = (calls: Call[]) => allSearches(calls).filter((c) => params(c).limit !== '1' && params(c).step_id !== 'stp_ha_blocked');
 function params(c: Call): Record<string, string> {
   const out: Record<string, string> = {};
   new URLSearchParams(c.url.split('?')[1] ?? '').forEach((v, k) => (out[k] = v));
@@ -783,5 +801,72 @@ describe('quick view', () => {
     expect(summaryRefreshes).toBe(1);
     expect(searches(calls).length).toBe(before + 1);
     expect(view().querySelector('[data-testid="quick-view-step"]')!.textContent).toBe('Done');
+  });
+});
+
+describe('ActionQueue: blocked items', () => {
+  const atBlocked = (id: string, over: Record<string, unknown> = {}) =>
+    entry({ id, title: `Ask ${id}`, current_step_id: 'stp_ha_blocked', status: 'Blocked', tone: 'danger', action_kind: undefined, due_at: undefined, ...over });
+
+  it('counts them in a quiet row, which lists them with what they wait for', async () => {
+    const back = atBlocked('wi_7', { action_kind: 'assigned', due_at: '2026-12-01T09:00:00Z' });
+    const calls = routes({ blocked: [back, atBlocked('wi_8'), atBlocked('wi_9')], reasons: { wi_8: 'The webhook URL' } });
+    mount({ filters: { project_id: 'prj_ops', due_within: '24h', priority: 'high' } });
+    await tick();
+    const row = q('[data-action="toggle-blocked"]')!;
+    expect(row.textContent!.replace(/\s+/g, ' ').trim()).toBe('Blocked 2');
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(q('[data-blocked] li')).toBeNull();
+    const asked = calls.find((c) => params(c).step_id === 'stp_ha_blocked')!;
+    expect(params(asked)).toEqual({ assignee: 'me', step_id: 'stp_ha_blocked', state: 'open', sort: 'due_asc', limit: '200', project_id: 'prj_ops', priority: 'high' });
+    // Nobody asked for the reasons yet.
+    expect(calls.some((c) => c.url.endsWith('/history'))).toBe(false);
+
+    click(row);
+    await tick();
+    expect(q('[data-action="toggle-blocked"]')!.getAttribute('aria-expanded')).toBe('true');
+    expect([...el.querySelectorAll('[data-blocked] li')].map((li) => li.getAttribute('data-item'))).toEqual(['wi_8', 'wi_9']);
+    expect(q('[data-blocked] [data-item="wi_8"] [data-blocked-note]')!.textContent).toBe('BlockedThe webhook URL');
+    // An unreadable history leaves the tag alone.
+    expect(q('[data-blocked] [data-item="wi_9"] [data-blocked-note]')!.textContent).toBe('Blocked');
+    click(q('[data-blocked] [data-item="wi_8"] a'));
+    await tick();
+    expect(navs.at(-1)!.change.drawerItemId).toBe('wi_8');
+  });
+
+  it('counts past the listed ones, below an empty queue too', async () => {
+    routes({ items: [], blocked: [atBlocked('wi_8')], blockedTotal: 412 });
+    mount();
+    await tick();
+    expect(q('[data-empty]')).not.toBeNull();
+    expect(q('[data-action="toggle-blocked"]')!.textContent).toContain('412');
+  });
+
+  it('has no row without any, in All Issues, or for filters that leave none', async () => {
+    routes({ blocked: [atBlocked('wi_7', { action_kind: 'assigned' })] });
+    mount();
+    await tick();
+    expect(q('[data-blocked]')).toBeNull();
+    dispose?.();
+    el.remove();
+
+    for (const init of [{ mode: 'all' as const }, { filters: { assignee: 'agt_dev' } }, { filters: { action_kind: 'approval' } }]) {
+      const calls = routes({ blocked: [atBlocked('wi_8')] });
+      mount(init);
+      await tick();
+      expect(q('[data-blocked]')).toBeNull();
+      expect(calls.some((c) => params(c).step_id === 'stp_ha_blocked')).toBe(false);
+      dispose?.();
+      el.remove();
+    }
+  });
+
+  it.each(['needs', 'all'] as const)('tags one that is in the list, with its reason (%s)', async (mode) => {
+    routes({ items: [entry(), atBlocked('wi_7', { action_kind: 'assigned', due_at: '2026-12-01T09:00:00Z' })], reasons: { wi_7: 'The webhook URL' } });
+    mount({ mode });
+    await tick();
+    expect(q('[data-item="wi_7"] td:first-child [data-blocked-note]')!.textContent).toBe('BlockedThe webhook URL');
+    expect(q('[data-item="wi_1"] [data-blocked-note]')).toBeNull();
+    expect(q('[data-item="wi_7"] [data-action="quick-complete"]')).toBeNull();
   });
 });

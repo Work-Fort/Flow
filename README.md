@@ -2760,7 +2760,7 @@ by ID or key; an unknown or unreadable one returns no items):
 |-----------|---------|
 | `project_id`, `instance_id`, `template_id` | Only items of these |
 | `assignee` | `me` (the caller), `unassigned`, or a principal or username (resolved through the Hive directory when available) |
-| `needs_my_action` | Open items assigned to the caller, or at a gate that explicitly targets them (an `approver_role_id` in their groups or Hive roles, or assigned to them) that they may still decide: they hold `work_item:write`, have not approved or rejected it yet, are not refused as the requester (`no_self_approval`) and the gate's guards allow them. Gates with no approver role and no assignee (the `dual-forge-sdlc` publish gate) never match; find them with `step_type=gate`. |
+| `needs_my_action` | Open items assigned to the caller, or at a gate that explicitly targets them (an `approver_role_id` in their groups or Hive roles, or assigned to them) that they may still decide (a `human-action` item at `blocked` only when it is [nearly due](#human-actions)): they hold `work_item:write`, have not approved or rejected it yet, are not refused as the requester (`no_self_approval`) and the gate's guards allow them. Gates with no approver role and no assignee (the `dual-forge-sdlc` publish gate) never match; find them with `step_type=gate`. |
 | `action_kind` | `assigned` or `approval` (implies `needs_my_action`) |
 | `due_within` | With `needs_my_action` (otherwise 422): only items due within this time from now, such as `24h` or `86400s`. Overdue items and items whose `due_at` is missing or can't be read always match, as for [`badge_due_within`](#preferences). `total` is then the count for that window under the other filters |
 | `priority` | `critical`, `high`, `normal`, `low` |
@@ -2918,8 +2918,10 @@ exactly one directory entry (case-insensitively) stores that entry's
 
 The built-in `human-action` template asks someone, a person or an agent, to do
 something: create an item in an instance of it with `assigned_agent_id` set.
-Steps: `open` (waiting, tone warning), `done` and `declined`; transitions
-`complete` and `decline`. Its `fields` are free-form JSON; by convention
+Steps: `open` (waiting, tone warning), `blocked` (tone danger), `done` and
+`declined`. From `open`, the transitions are `complete`, `decline` and `block`;
+from `blocked`, they are `unblock` (back to `open`), `complete_blocked` and
+`decline_blocked`. Its `fields` are free-form JSON; by convention
 `instructions` (markdown), `action_urls` (`[{"label", "url"}]`), `requester`
 (set to the creator when empty), `notify_channel`, `response` and `due_at`.
 Completing or declining posts the outcome (with `response`, when set) to the
@@ -2927,10 +2929,21 @@ item's `notify_channel`, else `reply_channel`, else the instance's chat
 channel, and `@mentions` the requester (or `requested_by`) so the agent that
 asked is woken; a person Hive knows is mentioned for being the requester only if
 their [preferences](#preferences) say so.
-Any chat `post_message` hook may do the same with
-`"mention_field": "<field>"`; hook templates may use `{{item.id}}`,
-`{{item.title}}`, `{{item.priority}}` and `{{item.fields.<key>}}` (empty when
-missing), and `{{if item.fields.<key>}}...{{end}}`.
+
+An assignee who can't go on before someone else has done something blocks the
+item: `flow items transition <id> --transition block --reason "<what it waits
+for>"`. The reason is required and is posted like an outcome, mentioning the
+requester. `unblock` posts to the same channel and mentions the assignee (a
+person unless their preferences turn `status` notices off). A blocked item is
+not in its assignee's `needs_my_action` list, counts or badge, and doesn't count
+towards `max_wip`. It comes back when it is unblocked, and also while it is
+still blocked once its `due_at` is less than 24 hours away or has passed (Flow
+doesn't know the assignee's time zone, and this covers "due today" in all of them).
+
+Any chat `post_message` hook may mention someone with
+`"mention_field": "<field>"` (`assigned_agent_id` is the item's assignee); hook
+templates may use `{{item.id}}`, `{{item.title}}`, `{{item.priority}}`,
+`{{transition.reason}}` and `{{item.fields.<key>}}` (empty when missing), and `{{if item.fields.<key>}}...{{end}}`.
 
 ### Notification stream
 

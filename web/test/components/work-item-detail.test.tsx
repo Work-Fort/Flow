@@ -516,3 +516,38 @@ describe('WorkItemDetail Combine links', () => {
     expect(el.querySelector('[aria-label="Code and reviews"]')).toBeNull();
   });
 });
+
+describe('WorkItemDetail: blocking', () => {
+  const asks = {
+    ...template,
+    steps: [
+      { id: 'stp_todo', template_id: 'tpl_1', key: 'open', name: 'Open', type: 'task', position: 0 },
+      { id: 'stp_ha_blocked', template_id: 'tpl_1', key: 'blocked', name: 'Blocked', type: 'task', position: 1 },
+      { id: 'stp_done', template_id: 'tpl_1', key: 'done', name: 'Done', type: 'task', position: 2 },
+    ],
+    transitions: [
+      { id: 'trn_block', template_id: 'tpl_1', key: 'block', name: 'Block', from_step_id: 'stp_todo', to_step_id: 'stp_ha_blocked' },
+      { id: 'trn_complete', template_id: 'tpl_1', key: 'complete', name: 'Complete', from_step_id: 'stp_todo', to_step_id: 'stp_done' },
+    ],
+    integration_hooks: [{ id: 'h', transition_id: 'trn_block', action: 'require_reason' }],
+  };
+
+  it('offers Complete first, and asks what the item waits for before it blocks it', async () => {
+    const calls = routes(asks, undefined, { current_step_id: 'stp_todo' });
+    const el = await mount();
+    expect(el.querySelector('[data-testid="head-actions"] void-button[variant="filled"]')!.getAttribute('data-transition')).toBe('trn_complete');
+    const entry = el.querySelector('void-dropdown-menu-item[data-transition="trn_block"]')!;
+    expect(entry.textContent!.trim()).toBe('Block…');
+    entry.dispatchEvent(new CustomEvent('void-select'));
+    await tick();
+    const dialog = el.querySelector('[data-block-dialog]')!;
+    expect(dialog.hasAttribute('open')).toBe(true);
+    expect(disabled(dialog.querySelector('[data-action="confirm-block"]'))).toBe(true);
+    input(dialog.querySelector('void-input'), 'The webhook URL');
+    await tick();
+    click(dialog.querySelector('[data-action="confirm-block"]'));
+    await tick();
+    expect(calls.filter((c) => c.url.endsWith('/transition')).map((c) => c.body)).toEqual([{ transition_id: 'trn_block', reason: 'The webhook URL' }]);
+    expect(dialog.hasAttribute('open')).toBe(false);
+  });
+});

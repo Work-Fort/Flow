@@ -81,6 +81,8 @@ func negativeStep(step domain.Step) bool {
 // stepTone derives a tone from where a step sits in the template topology.
 func (t *refTemplate) stepTone(step domain.Step) string {
 	switch {
+	case domain.IsBlockedStep(step.ID):
+		return toneDanger
 	case step.Type == domain.StepTypeGate, actionStepIDs[step.ID]:
 		return toneWarning
 	case len(t.ordered) > 0 && t.ordered[0].ID == step.ID:

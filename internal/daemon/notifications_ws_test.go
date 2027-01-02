@@ -299,6 +299,61 @@ func TestNotificationStreamBadgeWithoutDismiss(t *testing.T) {
 	ann.quiet(100 * time.Millisecond)
 }
 
+// A blocked item leaves the badge without notifying its assignee, and comes back
+// when its due time comes near, when that time changes and when it is unblocked.
+func TestNotificationStreamBlocked(t *testing.T) {
+	e := newNotifyEnv(t)
+	ctx := context.Background()
+	n0 := e.badgeOf(annIdentity)
+	ann := e.dial("ann", "since=0&dismiss=true")
+	expectBadge(t, ann.next(), n0)
+	if err := e.ns.CreateWorkItem(ctx, &domain.WorkItem{ID: "wi_b", InstanceID: "ins_ha", Title: "Sign it",
+		CurrentStepID: "stp_ha_open", AssignedAgentID: "ann", Priority: domain.PriorityHigh}); err != nil {
+		t.Fatal(err)
+	}
+	expectNotificationFrame(t, ann.next(), "wi_b", "assigned")
+	expectBadge(t, ann.next(), n0+1)
+
+	move := func(key string) {
+		t.Helper()
+		if _, err := e.svc.TransitionItem(ctx, workflow.TransitionRequest{WorkItemID: "wi_b", TransitionID: key, Reason: "waits"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	due := func(d time.Duration) {
+		t.Helper()
+		patch := map[string]json.RawMessage{"due_at": json.RawMessage(`"` + time.Now().Add(d).UTC().Format(time.RFC3339Nano) + `"`)}
+		if _, err := e.ns.PatchWorkItem(ctx, "wi_b", &domain.WorkItemPatch{FieldsPatch: patch}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move("block")
+	expectDismissFrame(t, ann.next(), "wi_b")
+	expectBadge(t, ann.next(), n0)
+	ann.quiet(100 * time.Millisecond)
+
+	due(time.Hour)
+	expectBadge(t, ann.next(), n0+1)
+	due(24*time.Hour + 1500*time.Millisecond)
+	expectBadge(t, ann.next(), n0)
+	expectBadge(t, ann.next(), n0+1) // the timer, a day before it is due
+
+	due(72 * time.Hour)
+	expectBadge(t, ann.next(), n0)
+	move("unblock")
+	expectNotificationFrame(t, ann.next(), "wi_b", "assigned")
+	expectBadge(t, ann.next(), n0+1)
+
+	// Nearly due and blocked, it has no notification left to dismiss.
+	move("block")
+	expectDismissFrame(t, ann.next(), "wi_b")
+	expectBadge(t, ann.next(), n0)
+	due(time.Hour)
+	expectBadge(t, ann.next(), n0+1)
+	move("complete_blocked")
+	expectBadge(t, ann.next(), n0)
+}
+
 func TestNotificationStreamReplaysActive(t *testing.T) {
 	e := newNotifyEnv(t)
 	ctx := context.Background()

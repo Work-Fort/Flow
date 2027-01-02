@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createMemo, For, Show } from 'solid-js';
+import { BlockedNote } from '../blocked-note';
 import { PriorityLabel } from '../priority-label';
 import { TagList } from '../tag-list';
 import { CARD_HEADER, LaneBoard, type BoardLane } from '../primitives/lane-board';
 import { DEFAULT_CARD_FIELDS, columnLabel, itemText } from '../../lib/item-columns';
+import { isBlockedStep } from '../../lib/blocked-step';
 import { compareRank, isBelowCutlineStarted, itemHorizon } from '../../lib/planning';
 import type { WorkspaceViewProps } from '../../lib/view-registry';
 import { milestoneLabel } from '../../stores/milestones';
@@ -72,7 +74,8 @@ export function KanbanView(props: WorkspaceViewProps) {
     const below = () => isBelowCutlineStarted(props.template, item, milestoneById());
     const blocked = () => !!props.blocked?.has(item.id);
     const showMilestone = () => !!m() && !(activeOnly() && picked());
-    const bare = () => !blocked() && !below() && item.bucket !== 'icebox' && !showMilestone() && !item.tags?.length && cardFields(item).length === 0;
+    const waits = () => isBlockedStep(item.current_step_id);
+    const bare = () => !waits() && !blocked() && !below() && item.bucket !== 'icebox' && !showMilestone() && !item.tags?.length && cardFields(item).length === 0;
     return (
       <void-card padding="sm" data-item={item.id} style={{ '--void-card-header-rule': 'none' }}>
         <void-card-header style={CARD_HEADER}>
@@ -84,6 +87,7 @@ export function KanbanView(props: WorkspaceViewProps) {
         </void-card-header>
         <Show when={!bare()}>
           <void-card-body>
+            <Show when={waits()}><BlockedNote reason={props.blockReason?.(item.id)} /></Show>
             <void-actions>
               <Show when={blocked()}>
                 <void-badge size="sm" color="error" data-cue="blocked" title={props.blocked!.get(item.id)}>blocked</void-badge>

@@ -2,6 +2,7 @@
 // The tone of a step. The daemon sends it with search results; screens that
 // have the template derive the same one (`stepTone` in refs_diagram.go).
 import { orderedSteps, type Template } from '../stores/templates';
+import { isBlockedStep } from './blocked-step';
 import { isTerminalStep } from './planning';
 
 export type StepTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
@@ -15,6 +16,7 @@ export function stepTone(t: Template | null | undefined, stepId: string): StepTo
   const steps = orderedSteps(t);
   const step = steps.find((s) => s.id === stepId);
   if (!step) return 'neutral';
+  if (isBlockedStep(step.id)) return 'danger';
   if (step.type === 'gate' || ACTION_STEPS.includes(step.id)) return 'warning';
   if (steps[0].id === step.id) return 'neutral';
   if (isTerminalStep(t, step.id)) return NEGATIVE_STEP.test(`${step.key} ${step.name}`) ? 'danger' : 'success';
