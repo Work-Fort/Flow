@@ -3,7 +3,14 @@
 // message (Flow REST, Slice 4A). Signed `url` / `download_url` values are
 // relative to Flow's base URL: resolve them with `resolveFlowUrl` before
 // handing them to <video>/<img>/<a>.
-import { flowAPI } from '../client';
+import {
+  CommitWorkItemAttachmentUploadRequestSchema,
+  InitWorkItemAttachmentUploadRequestSchema,
+  InitWorkItemAttachmentUploadResponseSchema,
+  type InitWorkItemAttachmentUploadResponse,
+} from '@workfort/proto';
+import { FlowAPIError, flowAPI } from '../client';
+import { decodeWire, encodeWire } from '../lib/wire';
 
 export type AttachmentSource = 'upload' | 'sharkfin' | 'nexus' | string;
 
@@ -106,16 +113,70 @@ type WireAttachment = Omit<Attachment, 'size_bytes' | 'content_type'> & {
  */
 export function decodeAttachments(body: WireAttachment[] | { attachments?: WireAttachment[] }): Attachment[] {
   const list = Array.isArray(body) ? body : (body.attachments ?? []);
-  return list.map((a) => ({ ...a, content_type: a.content_type ?? '', size_bytes: Number(a.size_bytes ?? 0) }));
+  return list.map(decodeAttachment);
+}
+
+function decodeAttachment(a: WireAttachment): Attachment {
+  return { ...a, content_type: a.content_type ?? '', size_bytes: Number(a.size_bytes ?? 0) };
 }
 
 const enc = encodeURIComponent;
 const item = (id: string) => `/v1/items/${enc(id)}`;
 
+/** Starts a direct upload, or returns undefined when Flow takes the file itself. */
+async function initUpload(itemId: string, file: File): Promise<InitWorkItemAttachmentUploadResponse | undefined> {
+  const request = encodeWire(InitWorkItemAttachmentUploadRequestSchema, {
+    filename: file.name,
+    contentType: file.type,
+    sizeBytes: BigInt(file.size),
+  });
+  try {
+    return decodeWire(InitWorkItemAttachmentUploadResponseSchema, await flowAPI.post<unknown>(`${item(itemId)}/attachments/uploads`, request));
+  } catch (err) {
+    // 404 and 405 are from a Flow that doesn't know the route. If the item is what is
+    // missing, the other upload says so.
+    if (err instanceof FlowAPIError && [404, 405, 501].includes(err.status)) return undefined;
+    throw err;
+  }
+}
+
+async function putFile(init: InitWorkItemAttachmentUploadResponse, file: File): Promise<void> {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(init.headers)) {
+    // The browser sets it itself, from the size of the file.
+    if (name.toLowerCase() !== 'content-length') headers.set(name, value);
+  }
+  // The URL is the permission: the storage gets no cookies and no address of a page.
+  const res = await fetch(init.uploadUrl, { method: init.method, headers, body: file, credentials: 'omit', referrerPolicy: 'no-referrer' });
+  if (!res.ok) throw new FlowAPIError(res.status, res.statusText || 'Upload failed');
+}
+
+/** How long to wait before a commit whose answer was lost is sent again: it makes one attachment. */
+const commitRetries = [1000, 2000, 3000];
+
+async function commitUpload(itemId: string, uploadId: string): Promise<Attachment> {
+  const path = `${item(itemId)}/attachments/uploads/${enc(uploadId)}/commit`;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return decodeAttachment(await flowAPI.post<WireAttachment>(path, encodeWire(CommitWorkItemAttachmentUploadRequestSchema, {})));
+    } catch (err) {
+      const refused = err instanceof FlowAPIError && err.status < 500;
+      if (refused || attempt >= commitRetries.length) throw err;
+      await new Promise((resolve) => setTimeout(resolve, commitRetries[attempt]));
+    }
+  }
+}
+
 export const mediaAPI = {
   list: async (itemId: string) =>
     decodeAttachments(await flowAPI.get<Parameters<typeof decodeAttachments>[0]>(`${item(itemId)}/attachments`)),
-  upload: (itemId: string, file: File) => {
+  /** Sends a file straight to Flow's object storage if that takes it, else through Flow. */
+  upload: async (itemId: string, file: File): Promise<Attachment> => {
+    const init = await initUpload(itemId, file);
+    if (init) {
+      await putFile(init, file);
+      return commitUpload(itemId, init.uploadId);
+    }
     const form = new FormData();
     form.append('file', file, file.name);
     return flowAPI.post<Attachment>(`${item(itemId)}/attachments`, form);

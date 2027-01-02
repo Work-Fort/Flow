@@ -12,10 +12,9 @@ import (
 	"mime"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
-
-	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/media"
@@ -43,6 +42,11 @@ type MediaConfig struct {
 	MaxUploadBytes int64
 	// URLTTL is how long playback URLs stay valid (<= 0: media.DefaultURLTTL).
 	URLTTL time.Duration
+	// Quota, if set, accounts for the bytes of all attachments.
+	Quota MediaQuota
+	// UploadsPerMinute caps the direct uploads that one caller starts (0:
+	// DefaultUploadsPerMinute, negative: no limit).
+	UploadsPerMinute int
 }
 
 // WithMedia enables work item attachments. Returns s for chaining.
@@ -55,6 +59,9 @@ func (s *Service) WithMedia(cfg MediaConfig) *Service {
 	}
 	if cfg.URLTTL <= 0 {
 		cfg.URLTTL = media.DefaultURLTTL
+	}
+	if cfg.UploadsPerMinute == 0 {
+		cfg.UploadsPerMinute = DefaultUploadsPerMinute
 	}
 	s.media = &cfg
 	return s
@@ -104,18 +111,18 @@ type AddAttachmentRequest struct {
 // AddAttachment stores a file as an attachment of a work item. Errors:
 //   - domain.ErrNotFound if the item does not exist
 //   - ErrAttachmentTooLarge above the size limit
+//   - domain.ErrMediaQuotaExceeded when the quota has no room
 //   - domain.ErrInvalidState when attachments are not configured
 func (s *Service) AddAttachment(ctx context.Context, req AddAttachmentRequest) (*domain.WorkItemAttachment, error) {
 	if err := s.requireMedia(); err != nil {
 		return nil, err
 	}
-	if _, err := s.store.GetWorkItem(ctx, req.WorkItemID); err != nil {
+	if err := s.roomForAttachment(ctx, req.WorkItemID); err != nil {
 		return nil, err
 	}
-	if existing, err := s.store.ListWorkItemAttachments(ctx, req.WorkItemID); err != nil {
-		return nil, err
-	} else if len(existing) >= maxAttachmentsPerItem {
-		return nil, fmt.Errorf("%w: a work item has at most %d attachments", domain.ErrValidation, maxAttachmentsPerItem)
+	if s.DirectUploads() && req.Size < 0 {
+		// It would have to be kept on disk first.
+		return nil, fmt.Errorf("%w: the size of the file is unknown", domain.ErrValidation)
 	}
 	limit := s.media.MaxUploadBytes
 	if req.Size > limit {
@@ -124,29 +131,74 @@ func (s *Service) AddAttachment(ctx context.Context, req AddAttachmentRequest) (
 	name := cleanFilename(req.Filename)
 	br := bufio.NewReaderSize(io.LimitReader(req.Body, limit+1), 512)
 	head, _ := br.Peek(512)
-	ct := strings.TrimSpace(req.ContentType)
-	if mt, _, err := mime.ParseMediaType(ct); err != nil || mt == "application/octet-stream" || mt == "" {
-		ct = uploadContentType(name, head)
-	}
+	ct := declaredContentType(req.ContentType, name, head)
 	a := &domain.WorkItemAttachment{
-		ID: newID("att"), WorkItemID: req.WorkItemID, Filename: name, ContentType: ct,
+		ID: longID("att"), WorkItemID: req.WorkItemID, Filename: name, ContentType: ct,
 		SharkfinAttachmentID: req.SharkfinAttachmentID, Source: cmpOr(req.Source, domain.AttachmentSourceUpload),
 		CreatedBy: req.CreatedBy,
 	}
+	a.InlineSafe = media.IsRaster(ct) && media.SniffRaster(head) == strings.ToLower(ct)
 	a.StorageKey = a.WorkItemID + "/" + a.ID
-	sum := sha256.New()
-	n, err := s.putMedia(ctx, a.StorageKey, io.TeeReader(br, sum), req.Size, limit, ct)
-	if err != nil {
+	if s.DirectUploads() {
+		a.StorageKey = blobPrefix + a.ID
+	}
+	if s.media.Quota != nil {
+		a.QuotaID = a.ID
+	}
+	// Queued first: a file that nobody records is deleted, also after a crash.
+	if err := s.store.QueueObjectDeletion(ctx, domain.ObjectDeletion{
+		StorageKey: a.StorageKey, QuotaID: a.QuotaID, NotBefore: s.media.Signer.Now().Add(storeIntent),
+	}); err != nil {
 		return nil, err
 	}
-	a.SizeBytes, a.SHA256 = n, hex.EncodeToString(sum.Sum(nil))
-	if err := s.store.CreateWorkItemAttachment(ctx, a); err != nil {
-		_ = s.media.Store.Delete(context.WithoutCancel(ctx), a.StorageKey)
+	if err := s.storeAttachment(ctx, a, br, req.Size, limit); err != nil {
+		if !errors.Is(err, errRecordUnknown) {
+			s.dropObject(ctx, a.StorageKey, a.QuotaID)
+		}
 		return nil, err
 	}
 	s.contentEdited(ctx, nil, a.WorkItemID, a.CreatedBy)
+	s.commitQuota(context.WithoutCancel(ctx), domain.QuotaReservation{AttachmentID: a.ID, QuotaID: a.QuotaID})
 	return a, nil
 }
+
+// storeAttachment reserves quota for a, stores its bytes and records it.
+func (s *Service) storeAttachment(ctx context.Context, a *domain.WorkItemAttachment, r io.Reader, size, limit int64) error {
+	if size >= 0 {
+		if err := s.quota().Reserve(ctx, a.ID, size); err != nil {
+			return fmt.Errorf("reserve storage quota: %w", err)
+		}
+	}
+	sum := sha256.New()
+	n, err := s.putMedia(ctx, a.StorageKey, io.TeeReader(r, sum), size, limit, a.ContentType)
+	if err != nil {
+		return err
+	}
+	if size < 0 {
+		if err := s.quota().Reserve(ctx, a.ID, n); err != nil {
+			return fmt.Errorf("reserve storage quota: %w", err)
+		}
+	}
+	a.SizeBytes, a.SHA256 = n, hex.EncodeToString(sum.Sum(nil))
+	err = s.store.RecordAttachment(ctx, a)
+	if err == nil {
+		return nil
+	}
+	// A lost answer of the database doesn't say whether the attachment is there. Its
+	// file must only go when it isn't.
+	switch _, gerr := s.store.GetWorkItemAttachment(context.WithoutCancel(ctx), a.ID); {
+	case gerr == nil:
+		return nil
+	case errors.Is(gerr, domain.ErrNotFound):
+		return err
+	default:
+		return errors.Join(errRecordUnknown, err)
+	}
+}
+
+// errRecordUnknown means that an attachment may or may not be recorded. If it isn't,
+// its queued file is deleted later.
+var errRecordUnknown = errors.New("the attachment may not be recorded")
 
 // putMedia stores r (which yields at most limit+1 bytes) under key and
 // returns its size. A body of unknown size is streamed to a store that takes
@@ -295,11 +347,8 @@ func (s *Service) DeleteAttachment(ctx context.Context, workItemID, attachmentID
 		return err
 	}
 	s.contentEdited(ctx, nil, workItemID, actor)
-	if s.media != nil {
-		if err := s.media.Store.Delete(context.WithoutCancel(ctx), a.StorageKey); err != nil {
-			log.Warn("attachment bytes not deleted", "attachment", a.ID, "key", a.StorageKey, "err", err)
-		}
-	}
+	// The database queued the file.
+	s.sweepObject(ctx, a.StorageKey)
 	return nil
 }
 
@@ -331,8 +380,10 @@ func (s *Service) MediaObject(ctx context.Context, attachmentID, exp, sig, dispo
 	if err != nil {
 		return nil, media.Object{}, err
 	}
+	e, _ := strconv.ParseInt(exp, 10, 64) // verified above
 	return s.media.Store, media.Object{
 		Key: a.StorageKey, ID: a.ID, Filename: a.Filename, ContentType: a.ContentType,
-		ModTime: a.CreatedAt, Disposition: disposition,
+		ModTime: a.CreatedAt, Disposition: disposition, InlineSafe: a.InlineSafe,
+		TTL: time.Unix(e, 0).Sub(s.media.Signer.Now()),
 	}, nil
 }

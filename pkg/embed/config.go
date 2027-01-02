@@ -3,6 +3,7 @@ package embed
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	flowdaemon "github.com/Work-Fort/Flow/internal/daemon"
+	"github.com/Work-Fort/Flow/internal/domain"
 	"github.com/Work-Fort/Flow/internal/schedules"
 	"github.com/Work-Fort/Flow/internal/workflow"
 )
@@ -118,12 +120,25 @@ type Config struct {
 	// GitHubToken is for the GitHub API.
 	GitHubToken string
 
-	// MediaDir keeps the attachments of work items. Without it and DataDir there are
-	// none.
+	// MediaDir keeps the attachments of work items, unless MediaS3 or MediaInDatabase
+	// says where else. Without any of these and DataDir there are none.
 	MediaDir string
+	// MediaS3 keeps them in an S3-compatible bucket. Nothing is then written to
+	// MediaDir but the secret, and only without a MediaSigningSecret.
+	MediaS3 *MediaS3Config
+	// MediaInDatabase keeps them in the database.
+	MediaInDatabase bool
 	// MediaSigningSecret signs the URLs of attachments. Without it a secret is
 	// created in MediaDir at the first start.
 	MediaSigningSecret string
+	// MediaMaxUploadBytes limits the size of one attachment. Default: 2 GiB.
+	MediaMaxUploadBytes int64
+	// MediaUploadsPerMinute limits the direct uploads that one caller starts. Default:
+	// 120; a negative number means no limit.
+	MediaUploadsPerMinute int
+	// MediaQuota accounts for the bytes of all attachments, in a quota that Flow can
+	// share with other services. nil: there is no quota.
+	MediaQuota MediaQuota
 	// AuditSinkFile, when set, also gets every audit event, as a hash chain.
 	AuditSinkFile string
 
@@ -158,6 +173,9 @@ type Config struct {
 	// AdvisoryInterval is how often the security advisories of the catalogs that Pylon
 	// approves are read and compared with the imported templates.
 	AdvisoryInterval time.Duration
+	// MediaSweepInterval is how often stored files that no attachment refers to, and
+	// uploads that were never finished, are deleted.
+	MediaSweepInterval time.Duration
 	// WorkerLivenessInterval is how often workers are checked, and
 	// TeardownReconcileInterval how often failed removals of them are tried again,
 	// which can't be turned off. Both only count with Nexus.
@@ -180,6 +198,44 @@ type Issuer struct {
 	// empty.
 	SubjectPrefix, UsernamePrefix, GroupsPrefix string
 }
+
+// MediaS3Config is a bucket for attachments (path-style addressing).
+type MediaS3Config struct {
+	Endpoint, Bucket string
+	// Prefix starts all keys; Flow's own are below it, in "flow/". Default: FortID. Forts
+	// that share a bucket need different ones.
+	Prefix string
+	// Region defaults to "us-east-1".
+	Region               string
+	AccessKey, SecretKey string
+	// CACertFile is a PEM bundle to check the endpoint's TLS certificate with.
+	CACertFile string
+	// Direct makes clients upload and download straight from the bucket, by presigned
+	// URLs, so that no file passes through this process or its disk. They must be able
+	// to reach Endpoint, and for browsers the bucket needs CORS rules that allow PUT,
+	// GET and HEAD with the headers Content-Type, If-None-Match, Range and
+	// x-amz-checksum-sha256.
+	Direct bool
+}
+
+// MediaQuota accounts for stored bytes. Each reservation has an ID. Flow repeats
+// calls after errors and crashes, so each must be idempotent for its ID.
+type MediaQuota interface {
+	// Reserve sets bytes aside for id, atomically with all other reservations: what is
+	// committed and reserved must stay within the quota. If it wouldn't, the error is
+	// ErrMediaQuotaExceeded.
+	Reserve(ctx context.Context, id string, bytes int64) error
+	// Commit turns the reservation into stored bytes. It does nothing for an ID that was
+	// released.
+	Commit(ctx context.Context, id string) error
+	// Release gives the bytes of id back, reserved or committed. It does nothing for an
+	// unknown ID.
+	Release(ctx context.Context, id string) error
+}
+
+// ErrMediaQuotaExceeded is what MediaQuota.Reserve returns, or wraps, when a file
+// doesn't fit.
+var ErrMediaQuotaExceeded = domain.ErrMediaQuotaExceeded
 
 // Nexus is how Flow runs workers and jobs on Nexus.
 type Nexus struct {
@@ -232,8 +288,16 @@ func (c Config) withDefaults() (Config, error) {
 			return c, errors.New("OIDCJWKSURL and OIDCAudience need an OIDCIssuer")
 		}
 	}
-	if c.MediaSigningSecret != "" && c.MediaDir == "" {
-		return c, errors.New("MediaSigningSecret needs a MediaDir or DataDir")
+	elsewhere := c.MediaS3 != nil || c.MediaInDatabase
+	switch {
+	case c.MediaS3 != nil && c.MediaInDatabase:
+		return c, errors.New("MediaS3 and MediaInDatabase are both set")
+	case c.MediaSigningSecret != "" && c.MediaDir == "" && !elsewhere:
+		return c, errors.New("MediaSigningSecret needs a MediaDir, DataDir, MediaS3 or MediaInDatabase")
+	case elsewhere && c.MediaSigningSecret == "" && c.MediaDir == "":
+		return c, errors.New("MediaS3 and MediaInDatabase need a MediaSigningSecret, or a MediaDir or DataDir to keep one in")
+	case c.MediaMaxUploadBytes < 0:
+		return c, errors.New("MediaMaxUploadBytes must not be negative")
 	}
 	if c.LeaseTTL < 0 {
 		return c, errors.New("LeaseTTL must not be negative")
@@ -256,6 +320,7 @@ func (c Config) withDefaults() (Config, error) {
 		{&c.StaleSweepInterval, workflow.DefaultStaleSweepInterval},
 		{&c.ModelIssueInterval, workflow.DefaultModelIssueInterval},
 		{&c.AdvisoryInterval, workflow.DefaultAdvisoryInterval},
+		{&c.MediaSweepInterval, workflow.DefaultMediaSweepInterval},
 		{&c.WorkerLivenessInterval, workflow.DefaultWorkerLivenessInterval},
 	} {
 		if *i.interval == 0 {

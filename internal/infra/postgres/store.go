@@ -43,6 +43,7 @@ type Store struct {
 	db *sql.DB
 	*sqlquery.Publications
 	sqlquery.Ceremonies
+	sqlquery.AttachmentUploads
 }
 
 // Open creates a new PostgreSQL store, running migrations.
@@ -61,7 +62,8 @@ func Open(dsn string) (*Store, error) {
 		return nil, err
 	}
 
-	return &Store{db: db, ProvisioningRuns: sqlquery.ProvisioningRuns{DB: db, Postgres: true, IsUnique: isUniqueViolation}, Publications: sqlquery.NewPublications(db, true), Ceremonies: newCeremonies(db)}, nil
+	return &Store{db: db, ProvisioningRuns: sqlquery.ProvisioningRuns{DB: db, Postgres: true, IsUnique: isUniqueViolation}, Publications: sqlquery.NewPublications(db, true), Ceremonies: newCeremonies(db),
+		AttachmentUploads: sqlquery.AttachmentUploads{DB: db, Postgres: true, IsUnique: isUniqueViolation}}, nil
 }
 
 // migrate brings db up to the latest migration and backfills keys. It uses a

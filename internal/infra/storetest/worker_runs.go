@@ -315,7 +315,7 @@ func RunWorkerRunNodeMigration(t *testing.T, db *sql.DB, open func(t *testing.T)
 	if !ok {
 		t.Fatal("migration 079 has no down part")
 	}
-	if _, err := db.Exec(strings.Join(slices.Concat(forget091, forget090, forget089, forget088, forget087, forget085, forget084, forget083, forget081, forget080), ";") + ";" + down + `; DELETE FROM goose_db_version WHERE version_id >= 79`); err != nil {
+	if _, err := db.Exec(undoAll(db, slices.Concat(forget092, forget091, forget090, forget089, forget088, forget087, forget085, forget084, forget083, forget081, forget080)) + ";" + down + `; DELETE FROM goose_db_version WHERE version_id >= 79`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`SELECT node_url FROM worker_runs`); err == nil {
@@ -343,7 +343,7 @@ func RunWorkerRunAttributionMigration(t *testing.T, db *sql.DB, open func(t *tes
 	if !ok {
 		t.Fatal("migration 072 has no down part")
 	}
-	if _, err := db.Exec(strings.Join(slices.Concat(forget091, forget090, forget089, forget088, forget087, forget085, forget084, forget083, forget081, forget080, forget079, forget078, forget077, forget076, forget075, forget074, forget073), ";") + ";" + down + `; DELETE FROM goose_db_version WHERE version_id >= 72`); err != nil {
+	if _, err := db.Exec(undoAll(db, slices.Concat(forget092, forget091, forget090, forget089, forget088, forget087, forget085, forget084, forget083, forget081, forget080, forget079, forget078, forget077, forget076, forget075, forget074, forget073)) + ";" + down + `; DELETE FROM goose_db_version WHERE version_id >= 72`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`SELECT project_id FROM worker_runs`); err == nil {

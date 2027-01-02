@@ -29,6 +29,11 @@ type Object struct {
 	ModTime     time.Time
 	// Disposition is "" (inline) or DispositionAttachment.
 	Disposition string
+	// InlineSafe is whether the file is known to be what ContentType says, a picture
+	// that a browser may show in place.
+	InlineSafe bool
+	// TTL is how long the URL that asks for the object stays valid.
+	TTL time.Duration
 }
 
 // ETag is the strong entity tag of an object.

@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,8 @@ import (
 	"github.com/Work-Fort/Proto/wire"
 	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	flowauth "github.com/Work-Fort/Flow/internal/auth"
 	"github.com/Work-Fort/Flow/internal/domain"
@@ -244,6 +247,8 @@ type UpdateCommentInput struct {
 
 func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service, authz *AuthzService) {
 	mux.Handle("POST /v1/items/{id}/attachments", handleAttachmentUpload(svc, authz))
+	mux.Handle("POST /v1/items/{id}/attachments/uploads", handleInitUpload(svc, authz))
+	mux.Handle("POST /v1/items/{id}/attachments/uploads/{upload_id}/commit", handleCommitUpload(svc, authz))
 	mux.Handle("GET "+media.PathPrefix+"{att_id}", handleSignedMedia(svc))
 	mux.Handle("HEAD "+media.PathPrefix+"{att_id}", handleSignedMedia(svc))
 
@@ -252,7 +257,7 @@ func registerMediaRoutes(api huma.API, mux *http.ServeMux, svc *workflow.Service
 		Method:      http.MethodGet,
 		Path:        "/v1/items/{id}/attachments",
 		Summary:     "List a work item's attachments with short-lived signed playback URLs",
-		Description: "Upload with POST /v1/items/{id}/attachments: multipart/form-data (a file part), a raw body with ?filename=, or JSON {\"sharkfin_attachment_id\": \"att_...\"} to copy a Sharkfin attachment that the signed-in person may read.",
+		Description: "Upload with POST /v1/items/{id}/attachments: multipart/form-data (a file part), a raw body with ?filename=, or JSON {\"sharkfin_attachment_id\": \"att_...\"} to copy a Sharkfin attachment that the signed-in person may read. When Flow keeps files in an object storage that takes them directly, it refuses file bodies: start with POST /v1/items/{id}/attachments/uploads (workfort.flow.v1.InitWorkItemAttachmentUploadRequest), which answers 501 otherwise.",
 		Tags:        []string{"Attachments"},
 		Responses: map[string]*huma.Response{"200": {
 			Description: "workfort.flow.v1.ListWorkItemAttachmentsResponse as ProtoJSON; empty fields are left out",
@@ -512,11 +517,15 @@ func handleAttachmentUpload(svc *workflow.Service, authz *AuthzService) http.Han
 			writeProblem(w, http.StatusConflict, "work item attachments are not configured")
 			return
 		}
+		mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if mt != "application/json" && svc.DirectUploads() {
+			writeProblem(w, http.StatusConflict, "this Flow takes files straight into its object storage: start with POST /v1/items/{id}/attachments/uploads")
+			return
+		}
 		rc := http.NewResponseController(w)
 		_ = rc.SetReadDeadline(time.Now().Add(uploadTimeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(uploadTimeout))
 		actor := resolveActorFromContext(ctx, "")
-		mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		var (
 			a   *domain.WorkItemAttachment
 			err error
@@ -562,6 +571,74 @@ func handleAttachmentUpload(svc *workflow.Service, authz *AuthzService) http.Han
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(attachmentToResponse(svc, a, 0))
+	})
+}
+
+// maxUploadCall bounds the body of an init or commit.
+const maxUploadCall = 16 << 10
+
+// readUploadCall decodes the body of an init or commit, or answers itself and
+// returns false. No body is an empty message.
+func readUploadCall(w http.ResponseWriter, r *http.Request, m proto.Message) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxUploadCall))
+	if err == nil && len(bytes.TrimSpace(body)) > 0 {
+		err = wire.Unmarshal(body, m)
+	}
+	if err != nil {
+		writeProblem(w, http.StatusBadRequest, "the request body is not valid")
+		return false
+	}
+	return true
+}
+
+// handleInitUpload is POST /v1/items/{id}/attachments/uploads.
+func handleInitUpload(svc *workflow.Service, authz *AuthzService) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, id := r.Context(), r.PathValue("id")
+		w.Header().Set("Cache-Control", "no-store")
+		if !authz.AuthorizeHTTP(w, r, policy.CapWorkItemCreate, authz.ResolveWorkItemProject(ctx, id)) {
+			return
+		}
+		var req flowv1.InitWorkItemAttachmentUploadRequest
+		if !readUploadCall(w, r, &req) {
+			return
+		}
+		u, put, err := svc.InitUpload(ctx, workflow.InitUploadRequest{
+			WorkItemID: id, Filename: req.GetFilename(), ContentType: req.GetContentType(), SizeBytes: req.GetSizeBytes(),
+			SHA256: req.GetSha256(), CreatedBy: resolveActorFromContext(ctx, ""),
+		})
+		if err != nil {
+			if errors.Is(err, workflow.ErrUploadRateLimited) {
+				w.Header().Set("Retry-After", "60")
+			}
+			writeDomainError(w, err)
+			return
+		}
+		writeProto(w, http.StatusCreated, &flowv1.InitWorkItemAttachmentUploadResponse{
+			UploadId: u.ID, UploadUrl: put.URL, Method: http.MethodPut, Headers: put.Headers, ExpiresAt: timestamppb.New(put.ExpiresAt),
+		})
+	})
+}
+
+// handleCommitUpload is POST /v1/items/{id}/attachments/uploads/{upload_id}/commit.
+func handleCommitUpload(svc *workflow.Service, authz *AuthzService) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, id := r.Context(), r.PathValue("id")
+		w.Header().Set("Cache-Control", "no-store")
+		if !authz.AuthorizeHTTP(w, r, policy.CapWorkItemCreate, authz.ResolveWorkItemProject(ctx, id)) {
+			return
+		}
+		if !readUploadCall(w, r, &flowv1.CommitWorkItemAttachmentUploadRequest{}) {
+			return
+		}
+		// The storage may take a while to copy a large file.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(workflow.CommitUploadTimeout + 10*time.Second))
+		a, err := svc.CommitUpload(ctx, id, r.PathValue("upload_id"), resolveActorFromContext(ctx, ""))
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		writeProto(w, http.StatusOK, attachmentToProto(svc, a))
 	})
 }
 

@@ -17,6 +17,7 @@
 package embed
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -128,6 +129,7 @@ func (m *Module) start(ctx context.Context, cfg Config) error {
 		StaleSweepInterval:        cfg.StaleSweepInterval,
 		ModelIssueInterval:        cfg.ModelIssueInterval,
 		AdvisoryInterval:          cfg.AdvisoryInterval,
+		MediaSweepInterval:        cfg.MediaSweepInterval,
 		WorkerLivenessInterval:    cfg.WorkerLivenessInterval,
 		TeardownReconcileInterval: cfg.TeardownReconcileInterval,
 		RuntimeSeed: func() (domain.RuntimeSettings, error) {
@@ -144,7 +146,7 @@ func (m *Module) start(ctx context.Context, cfg Config) error {
 	if sc.Forges, err = forges(cfg); err != nil {
 		return err
 	}
-	if sc.Media, err = mediaConfig(cfg); err != nil {
+	if sc.Media, err = mediaConfig(cfg, store); err != nil {
 		return err
 	}
 	if cfg.Nexus != nil {
@@ -273,11 +275,22 @@ func forges(cfg Config) (*domain.ForgeRegistry, error) {
 	return reg, nil
 }
 
-func mediaConfig(cfg Config) (workflow.MediaConfig, error) {
-	if cfg.MediaDir == "" {
+func mediaConfig(cfg Config, db domain.MediaObjectStore) (_ workflow.MediaConfig, err error) {
+	var files media.Store
+	switch {
+	case cfg.MediaS3 != nil:
+		c := cfg.MediaS3
+		files, err = media.NewS3Store(media.S3Config{
+			Endpoint: c.Endpoint, Bucket: c.Bucket, Prefix: cmp.Or(c.Prefix, cfg.FortID), Region: c.Region,
+			AccessKey: c.AccessKey, SecretKey: c.SecretKey, CACertPath: c.CACertFile, Direct: c.Direct,
+		})
+	case cfg.MediaInDatabase:
+		files = media.NewDBStore(db)
+	case cfg.MediaDir != "":
+		files, err = media.NewFSStore(cfg.MediaDir)
+	default:
 		return workflow.MediaConfig{}, nil
 	}
-	files, err := media.NewFSStore(cfg.MediaDir)
 	if err != nil {
 		return workflow.MediaConfig{}, fmt.Errorf("init media store: %w", err)
 	}
@@ -291,7 +304,10 @@ func mediaConfig(cfg Config) (workflow.MediaConfig, error) {
 	if err != nil {
 		return workflow.MediaConfig{}, err
 	}
-	return workflow.MediaConfig{Store: files, Signer: signer, MaxUploadBytes: workflow.DefaultMaxAttachmentBytes, URLTTL: media.DefaultURLTTL}, nil
+	return workflow.MediaConfig{
+		Store: files, Signer: signer, MaxUploadBytes: cfg.MediaMaxUploadBytes, URLTTL: media.DefaultURLTTL,
+		Quota: cfg.MediaQuota, UploadsPerMinute: cfg.MediaUploadsPerMinute,
+	}, nil
 }
 
 // useNexus sets the runtime of workers and the client for jobs.

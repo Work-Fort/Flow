@@ -46,3 +46,14 @@ func UndoSQL(db interface {
 	q, _, _ = strings.Cut(q, " ON ")
 	return q
 }
+
+// undoAll joins the statements of list for the database of db.
+func undoAll(db interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, list []string) string {
+	var b strings.Builder
+	for _, q := range list {
+		b.WriteString(UndoSQL(db, q) + ";")
+	}
+	return b.String()
+}

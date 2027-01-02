@@ -14,34 +14,20 @@ import (
 )
 
 const workItemAttachmentColumns = `id, work_item_id, filename, content_type, size_bytes, storage_key,
-	sharkfin_attachment_id, source, created_by, created_at, sha256`
+	sharkfin_attachment_id, source, created_by, created_at, sha256, inline_safe, quota_id`
 
 const workItemCommentColumns = `id, work_item_id, author_principal, author_display_name, body, attachment_ids,
 	kind, created_at, edited_at, deleted_at, sharkfin_channel, sharkfin_message_id`
 
 // CreateWorkItemAttachment stores a.
 func (s *Store) CreateWorkItemAttachment(ctx context.Context, a *domain.WorkItemAttachment) error {
-	if a.CreatedAt.IsZero() {
-		a.CreatedAt = time.Now()
-	}
-	a.CreatedAt = domain.NormalizeTimestamp(a.CreatedAt)
-	_, err := s.db.ExecContext(ctx, q(`INSERT INTO work_item_attachments (`+workItemAttachmentColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		a.ID, a.WorkItemID, a.Filename, a.ContentType, a.SizeBytes, a.StorageKey,
-		a.SharkfinAttachmentID, a.Source, a.CreatedBy, a.CreatedAt, a.SHA256)
-	if err != nil {
-		if isUniqueViolation(err) {
-			return fmt.Errorf("%w: attachment %s", domain.ErrAlreadyExists, a.ID)
-		}
-		return fmt.Errorf("create work item attachment: %w", err)
-	}
-	return nil
+	return s.InsertAttachment(ctx, s.db, a)
 }
 
 func scanWorkItemAttachment(row interface{ Scan(...any) error }) (*domain.WorkItemAttachment, error) {
 	var a domain.WorkItemAttachment
 	if err := row.Scan(&a.ID, &a.WorkItemID, &a.Filename, &a.ContentType, &a.SizeBytes, &a.StorageKey,
-		&a.SharkfinAttachmentID, &a.Source, &a.CreatedBy, &a.CreatedAt, &a.SHA256); err != nil {
+		&a.SharkfinAttachmentID, &a.Source, &a.CreatedBy, &a.CreatedAt, &a.SHA256, &a.InlineSafe, &a.QuotaID); err != nil {
 		return nil, err
 	}
 	a.CreatedAt = a.CreatedAt.UTC()

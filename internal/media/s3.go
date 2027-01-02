@@ -11,10 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -28,13 +29,16 @@ type S3Config struct {
 	AccessKey  string
 	SecretKey  string
 	CACertPath string
+	// Direct makes clients send and get files straight from the bucket, by presigned
+	// URLs. They must be able to reach Endpoint, and it needs the keys.
+	Direct bool
 	// HTTPClient is for tests.
 	HTTPClient *http.Client
 	Now        func() time.Time
 }
 
-// S3Store keeps objects in an S3-compatible bucket and streams them through
-// Flow, so that playback always uses Flow's signed /media URLs.
+// S3Store keeps objects in an S3-compatible bucket. It streams them through Flow,
+// or, when it is direct, redirects Flow's signed /media URLs to presigned ones.
 type S3Store struct {
 	endpoint  *url.URL
 	bucket    string
@@ -42,12 +46,16 @@ type S3Store struct {
 	region    string
 	accessKey string
 	secretKey string
+	direct    bool
 	client    *http.Client
 	now       func() time.Time
 }
 
 // unsignedPayload lets uploads stream without hashing the body first.
 const unsignedPayload = "UNSIGNED-PAYLOAD"
+
+// amzTime is how S3 writes times.
+const amzTime = "20060102T150405Z"
 
 // NewS3Store validates cfg.
 func NewS3Store(cfg S3Config) (*S3Store, error) {
@@ -57,6 +65,9 @@ func NewS3Store(cfg S3Config) (*S3Store, error) {
 	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/"))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("media s3: invalid endpoint %q", cfg.Endpoint)
+	}
+	if cfg.Direct && (cfg.AccessKey == "" || cfg.SecretKey == "") {
+		return nil, errors.New("media s3: direct uploads and downloads need an access key and a secret key")
 	}
 	prefix := strings.Trim(strings.TrimSpace(cfg.Prefix), "/")
 	if prefix != "" {
@@ -89,7 +100,7 @@ func NewS3Store(cfg S3Config) (*S3Store, error) {
 	}
 	return &S3Store{
 		endpoint: u, bucket: strings.Trim(strings.TrimSpace(cfg.Bucket), "/"), prefix: prefix, region: region,
-		accessKey: cfg.AccessKey, secretKey: cfg.SecretKey, client: client, now: now,
+		accessKey: cfg.AccessKey, secretKey: cfg.SecretKey, direct: cfg.Direct, client: client, now: now,
 	}, nil
 }
 
@@ -119,7 +130,7 @@ func (s *S3Store) request(ctx context.Context, method, key string, body io.Reade
 
 func (s *S3Store) do(req *http.Request) (*http.Response, error) {
 	now := s.now().UTC()
-	req.Header.Set("x-amz-date", now.Format("20060102T150405Z"))
+	req.Header.Set("x-amz-date", now.Format(amzTime))
 	req.Header.Set("x-amz-content-sha256", unsignedPayload)
 	if s.accessKey != "" && s.secretKey != "" {
 		signV4(req, now, s.region, s.accessKey, s.secretKey)
@@ -194,6 +205,10 @@ func (s *S3Store) Delete(ctx context.Context, key string) error {
 // Serve streams the object, passing Range on to the bucket. Conditional
 // requests are answered here against the attachment's own ETag.
 func (s *S3Store) Serve(w http.ResponseWriter, r *http.Request, o Object) {
+	if s.direct {
+		s.redirect(w, r, o)
+		return
+	}
 	etag := o.ETag()
 	if inm := r.Header.Get("If-None-Match"); inm != "" && etagMatches(inm, etag) {
 		setHeaders(w, o)
@@ -243,41 +258,42 @@ func (s *S3Store) Serve(w http.ResponseWriter, r *http.Request, o Object) {
 	}
 }
 
-// signV4 signs req with AWS Signature Version 4 over its host and x-amz-*
-// headers.
+// signV4 signs req with AWS Signature Version 4 over its host and all its x-amz-*
+// headers, as S3 demands.
 func signV4(req *http.Request, now time.Time, region, accessKey, secretKey string) {
-	amzDate := now.Format("20060102T150405Z")
+	headers := map[string]string{"host": req.URL.Host}
+	for k, v := range req.Header {
+		if k = strings.ToLower(k); strings.HasPrefix(k, "x-amz-") {
+			headers[k] = strings.Join(v, ",")
+		}
+	}
+	signed, sig, scope := signature(req.Method, req.URL, headers, headers["x-amz-content-sha256"], now, region, secretKey)
+	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s", accessKey, scope, signed, sig))
+}
+
+// signature is the AWS Signature Version 4 of a request with headers, whose names
+// are lowercase. It also returns the names of the signed headers and the scope.
+func signature(method string, u *url.URL, headers map[string]string, payload string, now time.Time, region, secretKey string) (signed, sig, scope string) {
 	dateStamp := now.Format("20060102")
-	host := req.URL.Host
-	headers := map[string]string{
-		"host":                 host,
-		"x-amz-content-sha256": req.Header.Get("x-amz-content-sha256"),
-		"x-amz-date":           amzDate,
-	}
-	keys := make([]string, 0, len(headers))
-	for k := range headers {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(headers))
 	var canon strings.Builder
 	for _, k := range keys {
 		canon.WriteString(k + ":" + strings.TrimSpace(headers[k]) + "\n")
 	}
-	signed := strings.Join(keys, ";")
-	uri := req.URL.EscapedPath()
+	signed = strings.Join(keys, ";")
+	uri := u.EscapedPath()
 	if uri == "" {
 		uri = "/"
 	}
-	canonicalReq := strings.Join([]string{req.Method, uri, req.URL.RawQuery, canon.String(), signed, headers["x-amz-content-sha256"]}, "\n")
+	canonicalReq := strings.Join([]string{method, uri, u.RawQuery, canon.String(), signed, payload}, "\n")
 	sum := sha256.Sum256([]byte(canonicalReq))
-	scope := dateStamp + "/" + region + "/s3/aws4_request"
-	toSign := strings.Join([]string{"AWS4-HMAC-SHA256", amzDate, scope, hex.EncodeToString(sum[:])}, "\n")
+	scope = dateStamp + "/" + region + "/s3/aws4_request"
+	toSign := strings.Join([]string{"AWS4-HMAC-SHA256", now.Format(amzTime), scope, hex.EncodeToString(sum[:])}, "\n")
 	k := hmacSHA256([]byte("AWS4"+secretKey), dateStamp)
 	k = hmacSHA256(k, region)
 	k = hmacSHA256(k, "s3")
 	k = hmacSHA256(k, "aws4_request")
-	sig := hex.EncodeToString(hmacSHA256(k, toSign))
-	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s", accessKey, scope, signed, sig))
+	return signed, hex.EncodeToString(hmacSHA256(k, toSign)), scope
 }
 
 func hmacSHA256(key []byte, data string) []byte {

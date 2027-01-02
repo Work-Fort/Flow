@@ -243,6 +243,9 @@ type ServerConfig struct {
 	// Media stores work item attachments and signs their /media playback
 	// URLs; a zero value disables attachments.
 	Media workflow.MediaConfig
+	// MediaSweepInterval is how often stored files that nothing refers to are deleted
+	// (<= 0 turns it off). Requires BackgroundCtx.
+	MediaSweepInterval time.Duration
 }
 
 // notificationStore is a store that writes the notification stream
@@ -463,6 +466,7 @@ func buildMux(cfg ServerConfig) (*http.ServeMux, *scheduler.Scheduler, *AuthzSer
 		cfg.spawn(func() { advisories.Run(cfg.BackgroundCtx, cfg.AdvisoryInterval) })
 		cfg.spawn(func() { svc.RunStaleSweep(cfg.BackgroundCtx, cfg.StaleSweepInterval) })
 		cfg.spawn(func() { svc.RunFleetPause(cfg.BackgroundCtx) })
+		cfg.spawn(func() { svc.RunMediaSweep(cfg.BackgroundCtx, cfg.MediaSweepInterval) })
 		svc.StartAutoStart(cfg.BackgroundCtx)
 		cfg.spawn(func() { pub.Run(cfg.BackgroundCtx, publicationInterval) })
 	}

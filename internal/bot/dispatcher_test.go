@@ -44,6 +44,8 @@ type fakeStore struct {
 	domain.WorkerResourceStore
 	domain.MilestoneStore // unused
 	domain.ScheduleStore
+	domain.AttachmentUploadStore // unused
+	domain.MediaObjectStore      // unused
 
 	projects     map[string]*domain.Project
 	vocabularies map[string]*domain.Vocabulary
