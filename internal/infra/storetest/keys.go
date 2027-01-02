@@ -331,7 +331,7 @@ var forgetProtected = []string{
 // forgetSince063 lists the statements that undo migration 063 and all later ones.
 // It starts with a DROP TABLE: an open SQLite connection only notices then that
 // the migrations ran again, and doesn't find a new column to drop before.
-var forgetSince063 = slices.Concat(forget073, forget090, forget089, forget088, forget087, forget085, forget084, forget083, forget081, forget080, forget079, forget078, forget077, forget076, forget074, forget075, forget071, forget072, forget069, forget070, forget068, forget067, forget066, forgetNoticeMentions, forgetProtected, forgetSignedDecisions)
+var forgetSince063 = slices.Concat(forget073, forget091, forget090, forget089, forget088, forget087, forget085, forget084, forget083, forget081, forget080, forget079, forget078, forget077, forget076, forget074, forget075, forget071, forget072, forget069, forget070, forget068, forget067, forget066, forgetNoticeMentions, forgetProtected, forgetSignedDecisions)
 
 // forgetNoticeMentions lists the statements that undo migration 065.
 var forgetNoticeMentions = []string{

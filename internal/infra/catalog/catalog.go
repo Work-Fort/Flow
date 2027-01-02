@@ -24,6 +24,8 @@ import (
 const (
 	requestTimeout = 15 * time.Second
 	maxEntry       = 1 << 20
+	maxAdvisories  = 16 << 20
+	maxETag        = 1 << 10
 )
 
 var errInternalAddress = errors.New("the address is not on the public internet")
@@ -74,7 +76,7 @@ func (c *Client) Entry(ctx context.Context, catalogURL, entryID string) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	body, err := get(ctx, c.catalog, u, maxEntry)
+	body, _, err := get(ctx, c.catalog, u, maxEntry, "")
 	if err == nil && len(body) > maxEntry {
 		return nil, errors.New("the catalog's answer is too long")
 	}
@@ -102,38 +104,65 @@ func (c *Client) Bundle(ctx context.Context, catalogURL, bundleURL string, max i
 	default:
 		return nil, errors.New("the workflow's address is not usable")
 	}
-	return get(ctx, client, u, max)
+	body, _, err := get(ctx, client, u, max, "")
+	return body, err
 }
 
-// get reads at most max+1 bytes.
-func get(ctx context.Context, client *http.Client, u *url.URL, max int64) ([]byte, error) {
+// Advisories implements domain.WorkflowCatalog. The request is the same whatever Flow
+// has imported.
+func (c *Client) Advisories(ctx context.Context, catalogURL, etag string) ([]byte, string, error) {
+	base, err := parseCatalog(catalogURL)
+	if err != nil {
+		return nil, "", err
+	}
+	u, err := base.Parse("advisories.json")
+	if err != nil {
+		return nil, "", err
+	}
+	body, newETag, err := get(ctx, c.catalog, u, maxAdvisories, etag)
+	if err == nil && len(body) > maxAdvisories {
+		return nil, "", errors.New("the catalog's advisories are too long")
+	}
+	if len(newETag) > maxETag {
+		newETag = ""
+	}
+	return body, newETag, err
+}
+
+// get reads at most max+1 bytes, and none if the answer still has the ETag etag.
+func get(ctx context.Context, client *http.Client, u *url.URL, max int64, etag string) (body []byte, newETag string, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Cache-Control", "no-cache, no-store")
 	req.Header.Set("Pragma", "no-cache")
 	req.Header.Set("User-Agent", "flow")
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("the catalog can't be reached: %w", err)
+		return nil, "", fmt.Errorf("the catalog can't be reached: %w", err)
 	}
 	defer resp.Body.Close()
 	switch {
+	case resp.StatusCode == http.StatusNotModified && etag != "":
+		return nil, etag, nil
 	case resp.StatusCode == http.StatusNotFound:
-		return nil, fmt.Errorf("%w: the catalog has nothing at %s", domain.ErrNotFound, u.Path)
+		return nil, "", fmt.Errorf("%w: the catalog has nothing at %s", domain.ErrNotFound, u.Path)
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		return nil, errors.New("the catalog answered with a redirect, which Flow doesn't follow")
+		return nil, "", errors.New("the catalog answered with a redirect, which Flow doesn't follow")
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("the catalog answered %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("the catalog answered %d", resp.StatusCode)
 	case resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity":
-		return nil, errors.New("the catalog's answer is encoded, which Flow didn't ask for")
+		return nil, "", errors.New("the catalog's answer is encoded, which Flow didn't ask for")
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	body, err = io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if err != nil {
-		return nil, fmt.Errorf("the catalog's answer can't be read: %w", err)
+		return nil, "", fmt.Errorf("the catalog's answer can't be read: %w", err)
 	}
-	return body, nil
+	return body, resp.Header.Get("ETag"), nil
 }

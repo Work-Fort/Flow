@@ -54,8 +54,16 @@ func (s *storeWithSink) CreateFirstPolicyRevision(ctx context.Context, rev *doma
 	return err
 }
 
-// The changes of ceremonies, setup grants and runtime settings are audited in their own transaction. Like an import,
+// The changes of ceremonies, reported advisories, setup grants and runtime settings are audited in their own transaction. Like an import,
 // they are already committed when the sink fails.
+
+func (s *storeWithSink) ReportTemplateAdvisory(ctx context.Context, templateID, advisoryID string, event *domain.AuditEvent) (bool, error) {
+	first, err := s.Store.ReportTemplateAdvisory(ctx, templateID, advisoryID, event)
+	if first {
+		s.appendCommitted(ctx, event)
+	}
+	return first, err
+}
 
 func (s *storeWithSink) CreateCeremony(ctx context.Context, rec *domain.CeremonyRecord, check func(*domain.CeremonyFacts) error) error {
 	err := s.Store.CreateCeremony(ctx, rec, check)

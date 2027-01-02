@@ -57,4 +57,7 @@ type WorkflowCatalog interface {
 	// Bundle returns the bytes at bundleURL, as the entry gives it. It reads at most
 	// one byte more than max, so that a longer file is noticed.
 	Bundle(ctx context.Context, catalogURL, bundleURL string, max int64) ([]byte, error)
+	// Advisories returns the JSON of the catalog's whole advisory feed and its ETag, or
+	// no body if the feed still has the ETag etag. A catalog without one is ErrNotFound.
+	Advisories(ctx context.Context, catalogURL, etag string) (body []byte, newETag string, err error)
 }

@@ -24,6 +24,7 @@ const (
 	ImportEntryNotFound      = "entry_not_found"
 	ImportEntryMismatch      = "entry_digest_mismatch"
 	ImportBundleMismatch     = "bundle_digest_mismatch"
+	ImportInstallsPaused     = "installs_paused"
 	ImportKeyTaken           = "key_taken"
 	ImportInvalidBundle      = "invalid_bundle"
 	ImportUnsupportedVersion = "unsupported_flow_version"
@@ -211,6 +212,14 @@ func (i TemplateImporter) published(ctx context.Context, src domain.CatalogSourc
 	}
 	if entryDigest != entry.GetEntryDigest() || entryDigest != req.GetExpectedDigest() {
 		return nil, nil, refuseImport(ImportEntryMismatch, "the published entry is not the one that was reviewed; look at it again")
+	}
+	// The catalog's answer of this moment counts, not what the caller saw. It ends with a
+	// fixed version or a waiver. What was imported before stays as it is.
+	if scan := entry.GetSecurityScan(); scan.GetInstallsPaused() {
+		if id := scan.GetAdvisoryId(); id != "" {
+			return nil, nil, refuseImport(ImportInstallsPaused, "the catalog paused new installs of this workflow because of a security problem: %q", id)
+		}
+		return nil, nil, refuseImport(ImportInstallsPaused, "the catalog paused new installs of this workflow because of a security problem")
 	}
 	if min := entry.GetMinFlowVersion(); !i.supports(min) {
 		return nil, nil, refuseImport(ImportUnsupportedVersion, "the workflow needs Flow %s or newer", min)

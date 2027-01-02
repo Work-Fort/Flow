@@ -31,6 +31,7 @@ var importStatus = map[string]int{
 	workflow.ImportEntryNotFound:      http.StatusNotFound,
 	workflow.ImportEntryMismatch:      http.StatusConflict,
 	workflow.ImportBundleMismatch:     http.StatusConflict,
+	workflow.ImportInstallsPaused:     http.StatusConflict,
 	workflow.ImportKeyTaken:           http.StatusConflict,
 	workflow.ImportInvalidBundle:      http.StatusUnprocessableEntity,
 	workflow.ImportUnsupportedVersion: http.StatusUnprocessableEntity,

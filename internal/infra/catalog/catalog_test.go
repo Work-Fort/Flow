@@ -96,3 +96,41 @@ func TestClientOtherHost(t *testing.T) {
 		t.Errorf("checked %v", asked)
 	}
 }
+
+func TestClientAdvisories(t *testing.T) {
+	answer := func(w http.ResponseWriter, _ *http.Request) {}
+	var seen *http.Request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen = r; answer(w, r) }))
+	defer srv.Close()
+	c, ctx := New(), context.Background()
+	for name, x := range map[string]struct {
+		etag   string
+		answer http.HandlerFunc
+		body   string
+		tag    string
+		err    bool
+	}{
+		"first": {"", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("ETag", `"1"`)
+			_, _ = w.Write([]byte("feed"))
+		}, "feed", `"1"`, false},
+		"unchanged":           {`"1"`, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotModified) }, "", `"1"`, false},
+		"304 to no condition": {"", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotModified) }, "", "", true},
+		"long ETag": {"", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("ETag", strings.Repeat("x", maxETag+1))
+			_, _ = w.Write([]byte("feed"))
+		}, "feed", "", false},
+		"redirect": {"", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/other.json", http.StatusFound) }, "", "", true},
+		"missing":  {"", http.NotFound, "", "", true},
+		"too long": {"", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, maxAdvisories+1)) }, "", "", true},
+	} {
+		answer = x.answer
+		body, tag, err := c.Advisories(ctx, srv.URL+"/catalog.json", x.etag)
+		if string(body) != x.body || tag != x.tag || (err != nil) != x.err {
+			t.Errorf("%s = %d bytes, %q, %v", name, len(body), tag, err)
+		}
+		if seen.URL.RequestURI() != "/advisories.json" || seen.Header.Get("If-None-Match") != x.etag || seen.Header.Get("Authorization") != "" || seen.Header.Get("Cookie") != "" {
+			t.Errorf("%s: asked %s with %v", name, seen.URL, seen.Header)
+		}
+	}
+}

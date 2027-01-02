@@ -3,7 +3,7 @@ module github.com/Work-Fort/Flow/tests/e2e
 go 1.27.5
 
 require (
-	github.com/Work-Fort/Proto v0.210.0
+	github.com/Work-Fort/Proto v0.213.0
 	github.com/jackc/pgx/v5 v5.14.1
 	github.com/lestrrat-go/jwx/v2 v2.1.7
 	google.golang.org/protobuf v1.36.12

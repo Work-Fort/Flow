@@ -155,6 +155,9 @@ type Config struct {
 	RuleScheduleInterval time.Duration
 	StaleSweepInterval   time.Duration
 	ModelIssueInterval   time.Duration
+	// AdvisoryInterval is how often the security advisories of the catalogs that Pylon
+	// approves are read and compared with the imported templates.
+	AdvisoryInterval time.Duration
 	// WorkerLivenessInterval is how often workers are checked, and
 	// TeardownReconcileInterval how often failed removals of them are tried again,
 	// which can't be turned off. Both only count with Nexus.
@@ -252,6 +255,7 @@ func (c Config) withDefaults() (Config, error) {
 		{&c.RuleScheduleInterval, workflow.DefaultRuleScheduleInterval},
 		{&c.StaleSweepInterval, workflow.DefaultStaleSweepInterval},
 		{&c.ModelIssueInterval, workflow.DefaultModelIssueInterval},
+		{&c.AdvisoryInterval, workflow.DefaultAdvisoryInterval},
 		{&c.WorkerLivenessInterval, workflow.DefaultWorkerLivenessInterval},
 	} {
 		if *i.interval == 0 {

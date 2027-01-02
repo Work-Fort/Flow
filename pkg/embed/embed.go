@@ -127,6 +127,7 @@ func (m *Module) start(ctx context.Context, cfg Config) error {
 		RuleScheduleInterval:      cfg.RuleScheduleInterval,
 		StaleSweepInterval:        cfg.StaleSweepInterval,
 		ModelIssueInterval:        cfg.ModelIssueInterval,
+		AdvisoryInterval:          cfg.AdvisoryInterval,
 		WorkerLivenessInterval:    cfg.WorkerLivenessInterval,
 		TeardownReconcileInterval: cfg.TeardownReconcileInterval,
 		RuntimeSeed: func() (domain.RuntimeSettings, error) {
