@@ -221,7 +221,6 @@ function Composer(props: { act: ItemActivity }) {
           class="flow-qv-send"
           size="sm"
           variant="filled"
-          color="success"
           type="submit"
           data-action="post-comment"
           aria-label="Send"

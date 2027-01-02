@@ -386,7 +386,6 @@ function ItemWindow(props: WindowProps) {
               {(m) => (
                 <void-button
                   variant={m().forward ? 'filled' : 'outline'}
-                  color={m().forward ? 'success' : undefined}
                   data-action={m().transition ? 'transition' : m().id}
                   data-transition={m().transition?.id}
                   data-transition-key={m().transition?.key}

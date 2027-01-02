@@ -263,7 +263,7 @@ export function MilestoneCompleteDialog(props: CompleteProps) {
       </void-dialog-body>
       <void-dialog-actions>
         <void-button variant="ghost" onClick={close}>Cancel</void-button>
-        <void-button variant="filled" color="success" data-action="confirm-complete" disabled={busy()} onClick={() => void submit()}>
+        <void-button variant="filled" data-action="confirm-complete" disabled={busy()} onClick={() => void submit()}>
           Complete
         </void-button>
       </void-dialog-actions>

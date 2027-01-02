@@ -246,7 +246,7 @@ describe('quick view moves', () => {
     await mount();
     expect(moves()).toEqual([
       { label: 'Return to triage', variant: 'outline', color: null },
-      { label: 'Ready for review', variant: 'filled', color: 'success' },
+      { label: 'Ready for review', variant: 'filled', color: null },
     ]);
     expect(menu()).toEqual(['Close Without Publishing', 'Cancel']);
   });
@@ -339,7 +339,7 @@ describe('quick view moves', () => {
     expect(q('[data-testid="quick-view-step"]')!.textContent).toBe('Waiting for your decision');
     expect(moves()).toEqual([
       { label: 'Reject', variant: 'outline', color: null },
-      { label: 'Approve', variant: 'filled', color: 'success' },
+      { label: 'Approve', variant: 'filled', color: null },
     ]);
     input(q('void-textarea[name="response"]'), 'Looks good');
     click(q('void-button[data-action="approve"]'));
