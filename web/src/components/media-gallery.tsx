@@ -201,7 +201,11 @@ export function MediaGallery(props: GalleryProps) {
                             </void-player-header>
                           </void-player>
                         </Show>
-                        <void-actions style={{ 'flex-wrap': 'nowrap', 'align-items': props.pictures ? 'center' : 'start' }}>
+                        {/* The text has a maximum width: on a wider card, the space goes before the menu. */}
+                        <void-actions
+                          data-file-row=""
+                          style={{ 'inline-size': '100%', 'justify-content': 'space-between', 'flex-wrap': 'nowrap', 'align-items': props.pictures ? 'center' : 'start' }}
+                        >
                           <void-row-text style={{ flex: '1', 'min-inline-size': '0', 'overflow-wrap': 'anywhere' }}>
                             <span data-filename="">{a().filename}</span>
                             <Show when={!props.pictures}><span data-void-type="caption">{origin(a())} {formatBytes(a().size_bytes)}</span></Show>
