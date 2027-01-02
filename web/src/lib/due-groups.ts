@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The day groups of the Action Queue, in the viewer's own time zone.
 import { dayNumber, formatDateTime, formatShortDate, formatShortDateTime, formatTime, type FormatOptions } from './datetime';
+import { formatZoned, fromHostTime } from './host-time-zone';
 
 export interface DueOptions extends FormatOptions {
   now?: Date;
@@ -77,7 +78,7 @@ function heading(iso: string, due: Due, opts: DueOptions): string {
   if (due.days === 0) return 'Today';
   if (due.days === 1) return 'Tomorrow';
   // A week from now has today's name again.
-  if (due.days < 7) return new Intl.DateTimeFormat(opts.locale, { weekday: 'long', timeZone: zoneOf(due, opts).timeZone }).format(new Date(iso));
+  if (due.days < 7) return formatZoned(new Date(iso), opts.locale, { weekday: 'long', timeZone: zoneOf(due, opts).timeZone });
   return formatShortDate(iso, zoneOf(due, opts));
 }
 
@@ -100,11 +101,10 @@ export function groupByDue<T extends { dueAt: string }>(entries: readonly T[], o
 /** The due time of a picked day (`YYYY-MM-DD`): its last minute where the viewer is. */
 export function endOfDay(day: string): string {
   const [y, m, d] = day.split('-').map(Number);
-  return new Date(y!, m! - 1, d, 23, 59).toISOString();
+  return fromHostTime(y!, m!, d!, 23, 59).toISOString();
 }
 
 /** Today where the viewer is, as `YYYY-MM-DD`. */
 export function today(now = new Date()): string {
-  const two = (n: number) => String(n).padStart(2, '0');
-  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+  return new Date(dayNumber(now) * 86_400_000).toISOString().slice(0, 10);
 }

@@ -2,7 +2,9 @@
 // Timestamp formatting that follows the host shell's clock preference.
 // Scope sets `window.__WORKFORT_HOUR_CYCLE__` ('h12' | 'h23') from the user's
 // settings; without it the browser's locale default applies. Times are shown
-// in the browser's local (system) time zone.
+// in the host's time zone (`host-time-zone.ts`), which is the browser's own
+// unless Scope says otherwise.
+import { formatZoned, zonedParts } from './host-time-zone';
 
 export type HourCycle = 'h12' | 'h23';
 
@@ -21,7 +23,7 @@ export function hourCyclePreference(): HourCycle | undefined {
 export interface FormatOptions {
   /** Overrides the shell preference (mainly for tests). */
   hourCycle?: HourCycle;
-  /** IANA zone; defaults to the browser's local zone (mainly for tests). */
+  /** IANA zone; defaults to the host's zone (mainly for tests). */
   timeZone?: string;
   locale?: string;
 }
@@ -45,12 +47,12 @@ export function formatDateTime(iso: string | null | undefined, opts: FormatOptio
   };
   if (hourCycle) fmt.hourCycle = hourCycle;
   if (opts.timeZone) fmt.timeZone = opts.timeZone;
-  return new Intl.DateTimeFormat(opts.locale, fmt).format(d);
+  return formatZoned(d, opts.locale, fmt);
 }
 
 /** Whether two dates fall in different years in the zone shown. */
 function otherYear(a: Date, b: Date, timeZone?: string): boolean {
-  const year = (x: Date) => new Intl.DateTimeFormat('en', { year: 'numeric', timeZone }).format(x);
+  const year = (x: Date) => formatZoned(x, 'en', { year: 'numeric', timeZone });
   return year(a) !== year(b);
 }
 
@@ -66,7 +68,7 @@ export function formatShortDate(iso: string | null | undefined, opts: FormatOpti
   if (opts.weekday) fmt.weekday = 'short';
   if (opts.timeZone) fmt.timeZone = opts.timeZone;
   if (otherYear(d, opts.now ?? new Date(), opts.timeZone)) fmt.year = 'numeric';
-  return new Intl.DateTimeFormat(opts.locale, fmt).format(d);
+  return formatZoned(d, opts.locale, fmt);
 }
 
 /**
@@ -83,7 +85,7 @@ export function formatShortDateTime(iso: string | null | undefined, opts: Format
   if (opts.timeZone) fmt.timeZone = opts.timeZone;
   if (otherYear(d, opts.now ?? new Date(), opts.timeZone)) fmt.year = 'numeric';
   if (hourCycle) fmt.hourCycle = hourCycle;
-  return new Intl.DateTimeFormat(opts.locale, fmt).format(d);
+  return formatZoned(d, opts.locale, fmt);
 }
 
 /**
@@ -102,7 +104,7 @@ export function formatLastSeen(d: Date, opts: FormatOptions & { now?: Date } = {
 
 /** The calendar day of `d` in the zone shown, as a count of days. */
 export function dayNumber(d: Date, timeZone?: string): number {
-  const parts = new Intl.DateTimeFormat('en', { year: 'numeric', month: 'numeric', day: 'numeric', timeZone }).formatToParts(d);
+  const parts = zonedParts(d, 'en', { year: 'numeric', month: 'numeric', day: 'numeric', timeZone });
   const of = (type: string) => Number(parts.find((p) => p.type === type)?.value);
   return Date.UTC(of('year'), of('month') - 1, of('day')) / 86_400_000;
 }
@@ -115,7 +117,7 @@ function daysAgo(d: Date, now: Date, timeZone?: string): number {
 /** The time of day only. */
 export function formatTime(d: Date, opts: FormatOptions = {}): string {
   const hourCycle = opts.hourCycle ?? hourCyclePreference();
-  return new Intl.DateTimeFormat(opts.locale, { hour: 'numeric', minute: '2-digit', timeZone: opts.timeZone, ...(hourCycle && { hourCycle }) }).format(d);
+  return formatZoned(d, opts.locale, { hour: 'numeric', minute: '2-digit', timeZone: opts.timeZone, ...(hourCycle && { hourCycle }) });
 }
 
 /**

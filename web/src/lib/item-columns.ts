@@ -3,6 +3,7 @@
 // properties are addressed by name; anything else (or `fields.<key>`) is
 // read from the item's free-form `fields` object.
 import { formatFieldValue } from './fields';
+import { zonedLocaleString } from './host-time-zone';
 import type { WorkItem } from '../stores/work-items';
 
 export const CORE_COLUMNS: Record<string, string> = {
@@ -50,7 +51,7 @@ export function itemText(item: WorkItem, key: string, stepName?: (id: string) =>
   const v = itemValue(item, key);
   if ((key === 'created_at' || key === 'updated_at') && typeof v === 'string') {
     const d = new Date(v);
-    return Number.isNaN(d.getTime()) ? v : d.toLocaleString();
+    return Number.isNaN(d.getTime()) ? v : zonedLocaleString(d);
   }
   return formatFieldValue(v);
 }

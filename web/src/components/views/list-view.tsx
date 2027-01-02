@@ -10,6 +10,7 @@ import { ItemLink } from '../primitives/item-link';
 import { OverflowMenu, type OverflowAction } from '../primitives/overflow-menu';
 import { StackedSections, type StackedSection } from '../primitives/stacked-sections';
 import { errorText } from '../../lib/errors';
+import { formatZoned } from '../../lib/host-time-zone';
 import { TagList } from '../tag-list';
 import { DEFAULT_TABLE_COLUMNS, columnLabel, itemText } from '../../lib/item-columns';
 import { buildStack, isBelowCutlineStarted, moveToMilestone, rankMove, type StackSection } from '../../lib/planning';
@@ -20,7 +21,7 @@ import { workItemPath, type PlacementBody, type WorkItem } from '../../stores/wo
 function formatDate(iso?: string): string {
   if (!iso) return '';
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  return Number.isNaN(d.getTime()) ? iso : formatZoned(d, undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 /** Ordered backlog stack honoring `table_columns`. */

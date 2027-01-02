@@ -3,6 +3,7 @@ import { createSignal, For, Show } from 'solid-js';
 import { createAuditStore, type AuditFilter } from '../stores/audit';
 import type { Project } from '../stores/projects';
 import { eventValue, listen } from '../lib/events';
+import { zonedLocaleString } from '../lib/host-time-zone';
 
 interface Props {
   project?: Project | null;
@@ -79,7 +80,7 @@ export function AuditLogView(props: Props) {
               {(event) => (
                 <void-row>
                   <void-row-text>
-                    <span>{new Date(event.occurred_at).toLocaleString()}</span>
+                    <span>{zonedLocaleString(new Date(event.occurred_at))}</span>
                     <Show when={event.project || event.agent_id}>
                       <span data-void-type="caption">
                         {[event.project, event.agent_id].filter(Boolean).join(' · ')}
