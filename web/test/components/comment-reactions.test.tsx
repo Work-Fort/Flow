@@ -311,6 +311,22 @@ describe('TestCommentReactionJourney', () => {
     expect(bar(11)).toBeNull();
   });
 
+  it('offers the add button as a pill with an icon, also without reactions', async () => {
+    chat = new Chat();
+    chat.groups = { 11: [{ emoji: '👍', users: ['flow-dev'] }] };
+    mount([notified('cmt_1', 11), notified('cmt_2', 12)]);
+    await settle();
+    for (const message of [11, 12]) {
+      const add = bar(message)!.querySelector<HTMLElement>('void-popover-trigger > [data-action="add-reaction"]')!;
+      expect(add.matches('button[type="button"].flow-react-add')).toBe(true);
+      expect(add.getAttribute('aria-label')).toBe('Add reaction');
+      expect(add.textContent).toBe('');
+      const icon = add.querySelector('svg')!;
+      expect(icon.getAttribute('viewBox')).toBe('0 0 24 24');
+      expect(icon.getAttribute('aria-hidden')).toBe('true');
+    }
+  });
+
   it('only shows the reactions to those who may read, but not react', async () => {
     chat = new Chat();
     chat.groups = { 11: [{ emoji: '👍', users: ['flow-dev'] }] };
