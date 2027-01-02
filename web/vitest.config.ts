@@ -1,7 +1,8 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import solid from '@solidjs/vite-plugin';
 
 export default defineConfig({
   plugins: [solid()],
-  test: { environment: 'jsdom' },
+  // test/browser runs in a real browser: `pnpm test:browser`.
+  test: { environment: 'jsdom', exclude: [...configDefaults.exclude, 'test/browser/**'] },
 });

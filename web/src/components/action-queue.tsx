@@ -53,7 +53,7 @@ import { FilterChips, FilterPopover } from './primitives/filter-popover';
 import { ItemID } from './primitives/item-id';
 import { ItemLink } from './primitives/item-link';
 import { PriorityLabel } from './priority-label';
-import { PHONE, QUEUE_CSS } from './queue-styles';
+import { ALL_STACK, PHONE, QUEUE_CSS } from './queue-styles';
 import { TagList } from './tag-list';
 
 /** The built-in human-action template and its one-click completion. */
@@ -359,7 +359,7 @@ export function ActionQueue(props: Props) {
           </Show>
         </td>
         <Show when={props.mode === 'all'}>
-          <td style={{ 'white-space': 'nowrap' }} title={formatDateTime(timestampISO(entry.updatedAt))}>{formatShortDateTime(timestampISO(entry.updatedAt))}</td>
+          <td title={formatDateTime(timestampISO(entry.updatedAt))}>{formatShortDateTime(timestampISO(entry.updatedAt))}</td>
         </Show>
         <td>
           <void-actions>
@@ -555,7 +555,7 @@ export function ActionQueue(props: Props) {
           }
         >
           <Show when={props.mode === 'needs' && phone()} fallback={
-            <void-table compact hoverable sticky-header={!grouped() || undefined} manual stack="48rem" class={grouped() ? 'flow-aq-grouped' : undefined} aria-label={props.mode === 'needs' ? 'Action queue' : 'All issues'}>
+            <void-table compact hoverable sticky-header={!grouped() || undefined} manual stack={props.mode === 'all' ? ALL_STACK : '48rem'} class={grouped() ? 'flow-aq-grouped' : props.mode === 'all' ? 'flow-aq-all' : undefined} aria-label={props.mode === 'needs' ? 'Action queue' : 'All issues'}>
               <table>
                 <thead>
                   <tr>

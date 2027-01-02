@@ -11,6 +11,7 @@ import {
   type QueueFilters,
   type Screen,
 } from '../lib/deeplink';
+import { adoptStyles } from '../lib/adopt-styles';
 import { useBusy } from '../lib/busy';
 import { hasUnsentDrafts } from '../lib/item-drafts';
 import { createResource } from '../lib/resource';
@@ -60,6 +61,27 @@ const FLOW_ICON = 'M4 3h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 
  *  board fit on a 1440px screen; narrow screens keep the theme's gutter. */
 const GUTTER = 'clamp(1rem, calc(4vw * var(--void-rhythm)), 2rem)';
 
+/** Long names wrap instead of making their row, and with it the page, wider than the window. */
+const SHELL_CSS = `
+[data-page] { overflow-wrap: break-word; }
+[data-page] void-tag {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding-block: 1px;
+  line-height: var(--void-leading-tight);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-page] void-card-body [data-void-type="caption"] { min-inline-size: 0; overflow-wrap: anywhere; }
+/* The names of moves come from the workflow. */
+[data-page] void-button:is([data-transition], [data-action="confirm-move"]) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+  text-align: center;
+}
+`;
+
 function Icon(props: { path: string }) {
   return (
     <svg viewBox="0 0 24 24" width="1.25em" height="1.25em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style={{ flex: 'none' }}>
@@ -69,6 +91,7 @@ function Icon(props: { path: string }) {
 }
 
 export function AppShell(props: { connected: boolean; route?: string; fort?: string }) {
+  adoptStyles(SHELL_CSS);
   // A closed quick view keeps what was typed in it only until the page reloads.
   useBusy(hasUnsentDrafts);
   const [screen, setScreen] = createSignal<Screen>('inbox');

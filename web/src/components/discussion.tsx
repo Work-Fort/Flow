@@ -6,6 +6,7 @@ import { createMemo, createSignal, For, Show, untrack } from 'solid-js';
 import { formatDateTime, formatDayTime, formatMessageTime } from '../lib/datetime';
 import { errorText } from '../lib/errors';
 import { listen } from '../lib/events';
+import { releaseFocusOnCleanup } from '../lib/release-focus';
 import type { ItemActivity } from '../lib/item-activity';
 import type { toneColor } from '../lib/step-tone';
 import type { TimelineEntry } from '../lib/timeline';
@@ -114,7 +115,10 @@ export function Discussion(props: Props) {
       multiple
       paste
       disabled={props.readOnly || act.sending() || undefined}
-      ref={listen('void-files', (e: Event) => act.addFiles((e as CustomEvent<{ files: File[] }>).detail?.files ?? []))}
+      ref={[
+        listen('void-files', (e: Event) => act.addFiles((e as CustomEvent<{ files: File[] }>).detail?.files ?? [])),
+        releaseFocusOnCleanup(),
+      ]}
     >
       <div class="flow-qv-scroll" role="log" aria-label="Discussion" tabindex="0" data-drawer-section="comments" ref={onScroll}>
         <div class="flow-qv-messages" data-timeline-list="">

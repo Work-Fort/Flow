@@ -14,6 +14,7 @@ import { priorityColor } from '../lib/item-columns';
 import { itemDraft } from '../lib/item-drafts';
 import { previewText } from '../lib/markdown';
 import { createMediaQuery } from '../lib/media-query';
+import { releaseFocus, releaseFocusOnCleanup } from '../lib/release-focus';
 import { createResource } from '../lib/resource';
 import { stepTone, toneColor } from '../lib/step-tone';
 import { fetchInstance } from '../stores/instances';
@@ -104,22 +105,30 @@ export function QuickView(props: Props) {
   adoptStyles(QUICK_VIEW_CSS);
   const [busy, setBusy] = createSignal(false);
   // The queue owns open state: keep the window up while an action runs.
+  let dialog: HTMLElement | undefined;
   const close = () => {
-    if (!untrack(busy)) props.onClose();
+    if (untrack(busy)) return;
+    releaseFocus(dialog);
+    props.onClose();
   };
   return (
     <void-dialog
       class="flow-qv"
       open={props.itemId ? true : undefined}
       data-quick-view=""
-      ref={listen('void-close', (e: Event) => {
-        if (busy()) {
-          e.preventDefault();
-          return;
-        }
-        // Also fired after the queue closed it.
-        if (props.itemId) props.onClose();
-      })}
+      ref={[
+        (el: HTMLElement) => {
+          dialog = el;
+        },
+        listen('void-close', (e: Event) => {
+          if (busy()) {
+            e.preventDefault();
+            return;
+          }
+          // Also fired after the queue closed it.
+          if (props.itemId) close();
+        }),
+      ]}
     >
       {/* Keyed: nothing of one item, such as its comments, shows in another's window. */}
       <Show when={props.itemId} keyed>
@@ -148,6 +157,11 @@ function ItemWindow(props: WindowProps) {
   const narrow = createMediaQuery(NARROW);
   const [hidden, setHidden] = createSignal(discussionHidden());
   const [drawer, setDrawer] = createSignal(false);
+  let drawerEl: HTMLElement | undefined;
+  const closeDrawer = () => {
+    releaseFocus(drawerEl);
+    setDrawer(false);
+  };
 
   useBusy(() => props.busy);
 
@@ -343,7 +357,7 @@ function ItemWindow(props: WindowProps) {
 
   return (
     // Takes the focus as the window opens: the ring then waits for the Tab key.
-    <div class="flow-qv-window" tabindex="-1" autofocus>
+    <div class="flow-qv-window" tabindex="-1" autofocus ref={releaseFocusOnCleanup()}>
       <div class="flow-qv-head">
         <div class="flow-qv-title">
           <void-dialog-title title={title()}>{title()}</void-dialog-title>
@@ -413,7 +427,7 @@ function ItemWindow(props: WindowProps) {
         </div>
         <Show when={asking()}>
           {(m) => (
-            <div class="flow-qv-reason" role="group" aria-label={m().label} data-testid="reason-box">
+            <div class="flow-qv-reason" role="group" aria-label={m().label} data-testid="reason-box" ref={releaseFocusOnCleanup()}>
               <void-field label={reasonQuestion(m().label)}>
                 <void-input
                   name="reason"
@@ -490,11 +504,17 @@ function ItemWindow(props: WindowProps) {
           side="bottom"
           open={drawer() || undefined}
           data-drawer="discussion"
-          ref={[listen('void-close', () => setDrawer(false)), followKeyboard()]}
+          ref={[
+            (el: HTMLElement) => {
+              drawerEl = el;
+            },
+            listen('void-close', closeDrawer),
+            followKeyboard(),
+          ]}
         >
           <void-drawer-title>
             Discussion
-            <void-button variant="ghost" size="sm" data-action="close-discussion" aria-label="Close" title="Close" onClick={() => setDrawer(false)}>
+            <void-button variant="ghost" size="sm" data-action="close-discussion" aria-label="Close" title="Close" onClick={closeDrawer}>
               <CloseIcon />
             </void-button>
           </void-drawer-title>

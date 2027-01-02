@@ -245,6 +245,117 @@ describe('quick view window', () => {
   });
 });
 
+describe('quick view focus', () => {
+  // WebKitGTK can crash when a focused text field is hidden or removed (WebKit #279313).
+  // The components are not registered here, so each test puts in the field they render.
+  /** Focuses a text field in `host`; tells how things stood when it was blurred. */
+  function field(host: Element | null) {
+    const text = document.createElement('textarea');
+    text.value = '★ unsent';
+    host!.append(text);
+    text.focus();
+    expect(document.activeElement).toBe(text);
+    const blurs: { connected: boolean; open: boolean }[] = [];
+    text.addEventListener('blur', () => blurs.push({ connected: text.isConnected, open: !!text.closest('void-drawer, void-dialog')?.hasAttribute('open') }));
+    return blurs;
+  }
+  const inTime = [{ connected: true, open: true }];
+
+  for (const name of ['comment', 'response']) {
+    const host = () => q(name === 'comment' ? 'void-compose-input[name="comment"]' : 'void-textarea[name="response"]');
+
+    it(`leaves the ${name} field before it closes from its button or with Escape`, async () => {
+      routes();
+      await mount();
+      let blurs = field(host());
+      click(q('[data-action="close"]'));
+      expect(closes).toBe(1);
+      expect(blurs).toEqual(inTime);
+
+      open('wi_1');
+      await tick();
+      blurs = field(host());
+      q('void-dialog[data-quick-view]')!.dispatchEvent(new CustomEvent('void-close', { detail: { reason: 'escape' }, cancelable: true }));
+      flush();
+      expect(closes).toBe(2);
+      expect(blurs).toEqual(inTime);
+    });
+
+    it(`leaves the ${name} field before the page removes it`, async () => {
+      routes();
+      await mount();
+      // Another item, as with the Back button.
+      let blurs = field(host());
+      open('wi_2');
+      expect(blurs.map((b) => b.connected)).toEqual([true]);
+      await tick();
+      blurs = field(host());
+      open(null);
+      expect(blurs.map((b) => b.connected)).toEqual([true]);
+      open('wi_1');
+      await tick();
+      blurs = field(host());
+      dispose!();
+      expect(blurs.map((b) => b.connected)).toEqual([true]);
+    });
+  }
+
+  it('leaves the message field before the discussion is hidden', async () => {
+    routes();
+    await mount();
+    const blurs = field(q('void-compose-input'));
+    click(q('[data-action="toggle-discussion"]'));
+    expect(q('void-compose-input')).toBeNull();
+    expect(blurs).toEqual(inTime);
+  });
+
+  it('leaves the message field before the phone drawer closes', async () => {
+    phone();
+    routes();
+    await mount();
+    const drawer = q('void-drawer[data-drawer="discussion"]')!;
+    for (const shut of [() => click(q('[data-action="close-discussion"]')), () => (drawer.dispatchEvent(new CustomEvent('void-close', { cancelable: true })), flush())]) {
+      click(q('[data-action="open-discussion"]'));
+      const blurs = field(drawer.querySelector('void-compose-input'));
+      shut();
+      expect(drawer.hasAttribute('open')).toBe(false);
+      expect(blurs).toEqual(inTime);
+    }
+  });
+
+  it('leaves the reason field before it goes away', async () => {
+    routes();
+    await mount();
+    click(item1('Close Without Publishing')!);
+    item1('Close Without Publishing')?.dispatchEvent(new CustomEvent('void-select'));
+    flush();
+    const blurs = field(q('void-input[name="reason"]'));
+    click(q('[data-action="cancel-move"]'));
+    expect(q('[data-testid="reason-box"]')).toBeNull();
+    expect(blurs).toEqual(inTime);
+  });
+
+  it('keeps the focus while a move is under way, and leaves a focus elsewhere alone', async () => {
+    routes();
+    await mount();
+    const outside = document.createElement('input');
+    el.append(outside);
+    outside.focus();
+    click(q('[data-action="close"]'));
+    expect(document.activeElement).toBe(outside);
+
+    open('wi_1');
+    await tick();
+    vi.stubGlobal('fetch', () => new Promise(() => {}));
+    click(q('[data-transition="trn_ready"]'));
+    const blurs = field(q('void-compose-input'));
+    const close = new CustomEvent('void-close', { cancelable: true });
+    q('void-dialog[data-quick-view]')!.dispatchEvent(close);
+    expect(close.defaultPrevented).toBe(true);
+    expect(blurs).toEqual([]);
+  });
+});
+
 describe('quick view moves', () => {
   it('shows two buttons and a menu, with only the forward move green', async () => {
     routes();

@@ -21,7 +21,7 @@ void-drawer.flow-qv-drawer::part(close) { display: none; }
 .flow-qv-head {
   flex: none;
   display: grid;
-  grid-template: "title tools" auto "state moves" auto / minmax(0, 1fr) auto;
+  grid-template: "title tools" auto "state moves" auto / minmax(0, 1fr) fit-content(60%);
   align-items: center;
   gap: var(--void-space-4) var(--void-space-6);
   padding: var(--void-space-5) var(--void-space-6) var(--void-space-4);
