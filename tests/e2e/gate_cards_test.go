@@ -551,3 +551,93 @@ func TestGateCards_RuleLatestVideo(t *testing.T) {
 		t.Fatalf("cards = %+v", cards)
 	}
 }
+
+// seedContentGate creates an instance whose review gate approves the item's
+// content: draft --submit--> review --approve--> done.
+func seedContentGate(t *testing.T, c *harness.Client) string {
+	t.Helper()
+	var tpl, inst struct {
+		ID string `json:"id"`
+	}
+	if status, body, err := c.PostJSON("/v1/templates", map[string]any{"name": "Design"}, &tpl); err != nil || status != http.StatusCreated {
+		t.Fatalf("create template: status=%d err=%v body=%s", status, err, body)
+	}
+	patch := map[string]any{
+		"steps": []map[string]any{
+			{"id": "stp_draft", "key": "draft", "name": "Draft", "type": "task", "position": 0},
+			{"id": "stp_review", "key": "review", "name": "Review", "type": "gate", "position": 1,
+				"approval": map[string]any{"mode": "any", "required_approvers": 1, "approver_role_id": "", "rejection_step_id": "stp_draft",
+					"subject": map[string]any{"kind": "work_item_content"}}},
+			{"id": "stp_done", "key": "done", "name": "Done", "type": "task", "position": 2},
+		},
+		"transitions": []map[string]any{
+			{"id": "trn_submit", "key": "submit", "name": "Submit", "from_step_id": "stp_draft", "to_step_id": "stp_review"},
+			{"id": "trn_approve", "key": "approve", "name": "Approve", "from_step_id": "stp_review", "to_step_id": "stp_done"},
+			{"id": "trn_reject", "key": "reject", "name": "Reject", "from_step_id": "stp_review", "to_step_id": "stp_draft"},
+		},
+	}
+	if status, body, err := c.PatchJSON("/v1/templates/"+tpl.ID, patch, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("seed template: status=%d err=%v body=%s", status, err, body)
+	}
+	if status, body, err := c.PostJSON("/v1/instances", map[string]any{
+		"template_id": tpl.ID, "team_id": "team-show", "name": "design", "key": "design",
+		"integration_configs": []map[string]any{{"adapter_type": "runtime", "config": map[string]any{"notify_channel": "show"}}},
+	}, &inst); err != nil || status != http.StatusCreated {
+		t.Fatalf("create instance: status=%d err=%v body=%s", status, err, body)
+	}
+	return inst.ID
+}
+
+// An edit withdraws the card of a gate that approves the item's content, and a
+// click that was already on its way gets a notice instead of nothing.
+func TestGateCards_EditWithdrawsCard(t *testing.T) {
+	env := harness.NewEnv(t)
+	defer env.Cleanup(t)
+	lead := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("usr-lead", "show-lead", "Show Lead", "user"))
+	sf := harness.NewClient(env.Daemon.BaseURL(), env.Daemon.SignJWT("svc-sharkfin", "sharkfin", "Sharkfin", "service"))
+	wi := submitToReview(t, lead, seedContentGate(t, lead), map[string]any{"requester": "show-lead"})
+	post := func() (card gateCardVM) {
+		t.Helper()
+		if status, body, err := lead.PostJSON("/v1/items/"+wi+"/gate-card", map[string]any{"for": []string{"kaz"}}, &card); err != nil || status != http.StatusCreated {
+			t.Fatalf("create gate card: status=%d err=%v body=%s", status, err, body)
+		}
+		return card
+	}
+	// noticed waits for a message in the card's channel with all of parts.
+	noticed := func(mention string, parts ...string) {
+		t.Helper()
+		eventually(t, "notice "+strings.Join(parts, ", "), func() bool {
+			return slices.ContainsFunc(env.Sharkfin.Messages(), func(m harness.SharkfinMessage) bool {
+				return m.Channel == "show" && slices.Contains(m.Mentions, mention) &&
+					!slices.ContainsFunc(parts, func(p string) bool { return !strings.Contains(m.Body, p) })
+			})
+		})
+	}
+
+	old := post()
+	if status, body, err := lead.PatchJSON("/v1/items/"+wi, map[string]any{"description": "Edited after the card."}, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("edit: status=%d err=%v body=%s", status, err, body)
+	}
+	ref := "#show#" + strconv.FormatInt(old.QuestionSeq, 10)
+	res := env.Sharkfin.Resolutions()
+	if len(res) != 1 || res[0].Channel != "show" || res[0].Seq != strconv.FormatInt(old.QuestionSeq, 10) || !res[0].Withdrawn || !res[0].Silent ||
+		res[0].Source != "flow" || res[0].Summary != "Item edited after card was posted" {
+		t.Fatalf("resolutions = %+v", res)
+	}
+	if cards := gateCards(t, lead, wi); len(cards) != 1 || cards[0].Status != "superseded" {
+		t.Fatalf("cards = %+v", cards)
+	}
+	noticed("show-lead", wi, ref, "was withdrawn")
+
+	answer(t, sf, old.QuestionMessageID, 901, "kaz", []string{"A"}, "")
+	if step := itemStep(t, lead, wi); step != "stp_review" || len(itemApprovals(t, lead, wi)) != 0 {
+		t.Fatalf("the stale answer acted: step %s", step)
+	}
+	noticed("kaz", wi, ref, "was not applied")
+
+	// A new card is for the new content.
+	answer(t, sf, post().QuestionMessageID, 902, "kaz", []string{"A"}, "")
+	if step := itemStep(t, lead, wi); step != "stp_done" {
+		t.Fatalf("item at %s, want stp_done", step)
+	}
+}

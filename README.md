@@ -1943,8 +1943,11 @@ it. Approvals keep the digest and who approved (`approver_kind`,
 `approver_principal`). Rejecting needs no digest.
 
 A gate card there shows the subject and its digest (for `work_item_content` only the
-question), and its answer approves only that subject. If the item has another one by
-then, the answer changes nothing.
+question), and its answer approves only that subject. At a `work_item_content` gate, an edit of the description or
+attachments withdraws the item's open card, in Flow (`superseded`) and in Sharkfin, audited as `gate_card_withdrawn`.
+Flow then says in the card's channel that a new card is needed, and mentions the item's `requester` (else the
+instance's Lead) and the instance's `notify_mentions`. If someone's answer arrives for a card whose subject no longer
+holds, it changes nothing, is audited as `gate_card_denied`, and Flow tells them so in the channel.
 Gates of kind `ceremony` and gates with `require_signature` take no cards.
 
 `"subject": {"kind": "work_item_content"}` approves the item's description and

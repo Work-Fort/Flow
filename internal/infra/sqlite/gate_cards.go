@@ -157,3 +157,14 @@ func (s *Store) SupersedeOpenGateCards(ctx context.Context, workItemID, stepID s
 	}
 	return res.RowsAffected()
 }
+
+// SupersedeGateCard marks a card superseded if it is open.
+func (s *Store) SupersedeGateCard(ctx context.Context, id string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE gate_cards SET status = ? WHERE id = ? AND status = ?`,
+		domain.GateCardSuperseded, id, domain.GateCardOpen)
+	if err != nil {
+		return false, fmt.Errorf("supersede gate card: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}

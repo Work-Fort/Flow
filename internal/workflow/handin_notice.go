@@ -17,7 +17,8 @@ import (
 // so there is one attempt more than there are delays.
 var handInRetryDelays = []time.Duration{time.Second, 3 * time.Second}
 
-// handInNotices tracks the hand-in notices being posted in the background.
+// handInNotices tracks the hand-in and gate card notices being posted in the
+// background.
 type handInNotices struct {
 	retryDelays []time.Duration
 	wg          sync.WaitGroup
@@ -65,15 +66,9 @@ func (s *Service) postHandIn(ctx context.Context, inst *domain.WorkflowInstance,
 		IdempotencyKey: noticeKey("hand-in:"+h.ID, channel),
 	}
 
-	var err error
-	attempts := len(s.handIns.retryDelays) + 1
-	for i := range attempts {
-		if i > 0 {
-			time.Sleep(s.handIns.retryDelays[i-1])
-		}
-		if _, err = s.sendNotice(ctx, inst, notice, map[string]any{"work_item_id": item.ID}); err == nil {
-			return
-		}
+	attempts, err := s.sendNoticeRetrying(ctx, inst, notice, item.ID)
+	if err == nil {
+		return
 	}
 	log.Warn("hand-in notice failed; nobody was told the item is ready for review",
 		"work_item", item.ID, "channel", channel, "attempts", attempts, "err", err)
@@ -91,6 +86,21 @@ func (s *Service) postHandIn(ctx context.Context, inst *domain.WorkflowInstance,
 			"error":                 truncate(err.Error(), 400),
 		}),
 	})
+}
+
+// sendNoticeRetrying sends n, which needs an idempotency key, and tries again
+// when that fails. It returns the number of attempts and the last error.
+func (s *Service) sendNoticeRetrying(ctx context.Context, inst *domain.WorkflowInstance, n domain.ChatNotice, itemID string) (attempts int, err error) {
+	attempts = len(s.handIns.retryDelays) + 1
+	for i := range attempts {
+		if i > 0 {
+			time.Sleep(s.handIns.retryDelays[i-1])
+		}
+		if _, err = s.sendNotice(ctx, inst, n, map[string]any{"work_item_id": itemID}); err == nil {
+			return i + 1, nil
+		}
+	}
+	return attempts, err
 }
 
 // handInReportChars is about how much of a hand-in report the chat notice

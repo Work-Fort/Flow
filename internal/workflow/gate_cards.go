@@ -344,20 +344,22 @@ func (s *Service) closeReplacedGateCards(ctx context.Context, replaced []*domain
 	return strings.Join(failed, "; ")
 }
 
-// closeIfLeftMeanwhile closes card if its item left the gate while the card was
-// being posted, which can take minutes with attachments: the move could not
-// close a card that was not stored yet. It returns the card as it is now.
+// closeIfLeftMeanwhile closes card if its item left the gate or was edited while
+// the card was being posted, which can take minutes with attachments: the move or
+// edit could not close a card that was not stored yet. It returns the card as it
+// is now.
 func (s *Service) closeIfLeftMeanwhile(ctx context.Context, tmpl *domain.WorkflowTemplate, inst *domain.WorkflowInstance, card *domain.GateCard) *domain.GateCard {
 	now, err := s.store.GetWorkItem(ctx, card.WorkItemID)
 	if err != nil {
 		log.Warn("work item not read after posting its gate card", "gate_card", card.ID, "work_item", card.WorkItemID, "err", err)
 		return card
 	}
+	// Whoever posts the card is not who moved or edited the item.
 	if now.CurrentStepID == card.StepID {
-		return card
+		s.withdrawStaleGateCards(ctx, inst, findStep(tmpl, card.StepID), now, "")
+	} else {
+		s.closeLeftGateCards(withGateDecision(ctx, gateDecision{}), tmpl, inst, now, card.StepID)
 	}
-	// Whoever posts the card is not who moved the item.
-	s.closeLeftGateCards(withGateDecision(ctx, gateDecision{}), tmpl, inst, now, card.StepID)
 	if stored, err := s.store.GetGateCardByMessageID(ctx, card.QuestionMessageID); err == nil {
 		return stored
 	}
@@ -718,7 +720,8 @@ const (
 // approval or rejection of the item, so guards, approver roles and
 // self-approval checks apply to the responder. It returns the outcome and
 // an error only when the answer could not be processed (a store failure);
-// refused answers are audited and leave the item where it is.
+// refused answers are audited and leave the item where it is. Who answers a
+// card whose item changed after it was posted is told so in the card's channel.
 func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (string, error) {
 	// Answers are applied one at a time, so two answers can't both act
 	// on the same card.
@@ -739,7 +742,10 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 	if card.Status == domain.GateCardResolved && card.ResolvedReplyMessageID == ans.ReplyMessageID {
 		return GateCardOutcomeDuplicate, nil
 	}
-	if card.Status != domain.GateCardOpen {
+	// A card withdrawn because its item was edited may still get the answer of
+	// someone who saw it open: they are told below that it did not count.
+	withdrawn := card.Status == domain.GateCardSuperseded && card.SubjectDigest != ""
+	if card.Status != domain.GateCardOpen && !withdrawn {
 		logger.Info("gate card answer ignored: card is not open", "status", card.Status)
 		return GateCardOutcomeStale, nil
 	}
@@ -796,6 +802,18 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 	} else if who = s.resolveResponder(ctx, exactHandle(ans.Responder), ans.ResponderType); who.refused != "" {
 		return deny(who.refused, nil)
 	}
+	if withdrawn {
+		missed, err := s.answerMissedEdit(ctx, card)
+		if err != nil {
+			return "", err
+		}
+		if !missed {
+			logger.Info("gate card answer ignored: a newer card shows the same")
+			return GateCardOutcomeStale, nil
+		}
+		s.tellAnswerNotApplied(ctx, inst, w, card, ans)
+		return deny(gateCardItemChanged, nil)
+	}
 
 	var action, transitionID, optionID string
 	comment := strings.TrimSpace(ans.OtherText)
@@ -838,6 +856,11 @@ func (s *Service) AnswerGateCard(ctx context.Context, ans GateCardAnswer) (strin
 			AuthMethod: who.authMethod, Approver: who.approver})
 	default:
 		return deny("unknown action "+action, nil)
+	}
+	if errors.Is(err, domain.ErrGateSubjectMismatch) && !IsRecordedButBlocked(err) {
+		s.withdrawGateCard(ctx, inst, card, "")
+		s.tellAnswerNotApplied(ctx, inst, w, card, ans)
+		return deny(gateCardItemChanged, err)
 	}
 	// An approval recorded whose advance was blocked (a hook failed) still
 	// resolves the card: approving again retries the advance.

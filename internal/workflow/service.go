@@ -565,8 +565,12 @@ func (s *Service) ApproveItem(ctx context.Context, req ApproveRequest) (*domain.
 		return nil, err
 	}
 	// Also an edit that Flow has not seen yet ends what was shown.
-	if subject, _, err = s.refreshContent(ctx, tmpl, inst, currentStep, w, subject, approver); err != nil {
+	var edited bool
+	if subject, edited, err = s.refreshContent(ctx, tmpl, inst, currentStep, w, subject, approver); err != nil {
 		return nil, err
+	}
+	if edited {
+		s.withdrawStaleGateCards(ctx, inst, currentStep, w, "")
 	}
 	if err := checkSubjectDigest(subject, req.SubjectDigest); err != nil {
 		return nil, err

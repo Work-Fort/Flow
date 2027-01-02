@@ -82,4 +82,21 @@ func RunGateCards(t *testing.T, open func(t *testing.T) domain.Store) {
 	if n, err := s.SupersedeOpenGateCards(ctx, "wi_1", "stp_gate"); err != nil || n != 0 {
 		t.Fatalf("supersede resolved = %d, %v", n, err)
 	}
+
+	for id, want := range map[string]bool{"gc_x": true, "gc_2": false, "gc_1": false, "gc_missing": false} {
+		if ok, err := s.SupersedeGateCard(ctx, id); err != nil || ok != want {
+			t.Fatalf("supersede %s = %t, %v, want %t", id, ok, err, want)
+		}
+	}
+	if ok, err := s.SupersedeGateCard(ctx, "gc_x"); err != nil || ok {
+		t.Fatalf("supersede twice = %t, %v", ok, err)
+	}
+	got, err = s.GetGateCardByMessageID(ctx, 104)
+	if err != nil || got.Status != domain.GateCardSuperseded {
+		t.Fatalf("superseded = %+v, %v", got, err)
+	}
+	got, err = s.GetGateCardByMessageID(ctx, 103)
+	if err != nil || got.Status != domain.GateCardOpen {
+		t.Fatalf("other card = %+v, %v", got, err)
+	}
 }

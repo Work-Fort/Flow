@@ -352,6 +352,9 @@ func (*minimalBotStore) ListGateCardsByWorkItem(context.Context, string) ([]*dom
 func (*minimalBotStore) ResolveGateCard(context.Context, string, int64, string, time.Time) error {
 	return nil
 }
+func (*minimalBotStore) SupersedeGateCard(context.Context, string) (bool, error) {
+	return false, nil
+}
 func (*minimalBotStore) SupersedeOpenGateCards(context.Context, string, string) (int64, error) {
 	return 0, nil
 }
